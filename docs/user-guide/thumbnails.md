@@ -21,8 +21,23 @@ Use the expand icon to fill the main window with the current folder or collectio
 - `Shift`-click selects a continuous range.
 - The first photograph in a two-to-four-photo selection becomes the driver when using **Photo > Edit Together**.
 - **Photo > Find in Thumbnails** scrolls to and flashes the active photograph.
+- **Photo > Select Photos**, also on a thumbnail's right-click menu, selects by what the photographs carry. See [Selecting by rating, flag or tag](#selecting-by-rating-flag-or-tag).
 
 Actions such as rating, flagging, adding to a collection, queuing, exporting, copying edits, stacking, and trashing use the thumbnail selection. Right-click inside a multi-selection to act on the selection; right-click outside it to act on that photograph.
+
+### Selecting by rating, flag or tag
+
+**Select Photos** takes every photograph that matches into the selection and leaves what the panel shows as it is, so selecting every pick does not mean filtering down to them first. It is in the **Photo** menu and on the right-click menu of a thumbnail, in the strip, the list and the expanded grid and table.
+
+- **Picks** and **Rejected** select by flag.
+- **5 Stars** down to **1 Star** select the photographs with exactly that rating, and **Unrated** the ones with none.
+- **Tagged** lists the tags in use in the catalog; choosing one selects the photographs carrying it. It is off while no photograph has a tag.
+
+A plain click makes the matches the selection. `Shift`-click adds them to the selection, and `Option`-click (`Alt` on Windows and Linux) takes them out of it. The match is made among the photographs the panel is showing, so a filter narrows it, and the status line says how many were taken. Where nothing matches, the selection stays as it was and the status line says so. Taking photographs out never leaves nothing selected.
+
+The photograph that is open stays open when it is one of the matches; otherwise the first match opens. What results is an ordinary selection: rating, flagging, collections, the export queue, copying and pasting edits and Move to Trash act on it as on one made by hand.
+
+The rows other than Tagged are also commands, under Culling in Preferences > Keyboard, with no keys until you give them some.
 
 ## Filtering
 
@@ -44,4 +59,4 @@ Click a column heading to sort; click again to reverse the order. Numeric fields
 
 ## Thumbnail context menu
 
-The context menu includes rating, flags, tags, collection and stacking actions (Stacking, Stitch to Panorama and Add to Stack), copy/paste edits, Edit Together, the link commands (Link Selected, Select Linked, Match to This Photo, Unlink and Pin out of Link), export queue and Quick Export, reset, Bake to Image, relink when missing, and Move to Trash where applicable. Disabled commands remain visible and their hint explains what selection or context enables them.
+The context menu includes rating, flags, tags, Select Photos, collection and stacking actions (Stacking, Stitch to Panorama and Add to Stack), copy/paste edits, Edit Together, the link commands (Link Selected, Select Linked, Match to This Photo, Unlink and Pin out of Link), export queue and Quick Export, reset, Bake to Image, relink when missing, and Move to Trash where applicable. Disabled commands remain visible and their hint explains what selection or context enables them.

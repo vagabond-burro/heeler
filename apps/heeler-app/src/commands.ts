@@ -12,6 +12,8 @@ import { activeFillLayer } from "./ui/filltoolparts";
 import { activeSmartMask } from "./ui/smarttoolparts";
 import { openPolish } from "./polishdoor";
 import { COMMANDS, type Scope } from "./hotkeys";
+import { selectPhotosBy } from "./photoselect";
+import { PHOTO_SELECT_COMMANDS } from "./photoselectlist";
 import { SECTIONS } from "./ui/simpledata";
 import { NAV_START } from "./keynav";
 import { BAKE_DIALOG_BACKUP_LINE, bakeBackupNotice } from "./bakedbackups";
@@ -398,6 +400,20 @@ export function runCommand(
     case "nav.prev_image":
       dispatch({ type: "step_image", delta: -1 });
       return true;
+
+    case "photos.select.picks":
+    case "photos.select.rejected":
+    case "photos.select.unrated":
+    case "photos.select.stars.1":
+    case "photos.select.stars.2":
+    case "photos.select.stars.3":
+    case "photos.select.stars.4":
+    case "photos.select.stars.5": {
+      const spec = PHOTO_SELECT_COMMANDS.find((c) => c.id === id);
+      if (!spec) return false;
+      selectPhotosBy(state, dispatch, spec.match);
+      return true;
+    }
 
     case "flag.pick":
       flag("pick");

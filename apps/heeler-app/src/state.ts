@@ -5685,7 +5685,13 @@ export type Command =
   | { type: "set_split"; changes: Partial<SplitConfig> }
   | { type: "set_compare_take"; id: string | null }
   | { type: "set_expanded_tile"; px: number }
-  | { type: "select_images"; ids: string[] }
+  | {
+      type: "select_images";
+      ids: string[];
+      /** the open photograph stays the open one where it is among the
+       * ids; without it the first id is opened */
+      keepActive?: boolean;
+    }
   | { type: "undo" }
   | { type: "redo" };
 
@@ -22309,7 +22315,11 @@ function reduceInner(s: State, cmd: Command): State {
       // are dropped, and none at all is a no-op.
       const ids = cmd.ids.filter((id) => s.images.some((i) => i.id === id));
       if (!ids.length) return s;
-      const first = reduce(s, { type: "select_image", id: ids[0] });
+      // A selection made by what the photographs carry (picks, a
+      // rating, a tag) leaves the open one open where it is one of them:
+      // asking for every pick is not asking to be taken to the first.
+      const lead = cmd.keepActive && ids.includes(s.activeImage) ? s.activeImage : ids[0];
+      const first = reduce(s, { type: "select_image", id: lead });
       return { ...first, imageSelection: ids };
     }
     case "set_split": {

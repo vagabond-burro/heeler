@@ -155,6 +155,8 @@ import { SuggestField } from "./suggestfield";
 import { canRedo, canUndo, redo, undo } from "../libraryundo";
 import { folderBehind, isWithin, leaveCollection, onFolderLeft, openCollection } from "./collectionnav";
 import { expandAllChildren, expandedPaths, listIntoTree, newFolderIn, refreshFolder, stopExpanding, treeContains } from "./foldertree";
+import { selectHowOf, selectPhotosBy, selectPhotosTagged, type SelectHow } from "../photoselect";
+import { PHOTO_SELECT_COMMANDS, PHOTO_SELECT_MODIFIERS } from "../photoselectlist";
 import { type D, askForgetMissingTrashed, askTrash, editCollectionMembership, flagSelection, leafName, mergeSelection, openFolderPlain, openFolderRemembering, rateSelection, refreshLibrary, relinkFrom, renameFolderTo, revealActiveThumb, stitchSelection, treeKeys, visibleFolderPaths } from "./chromeparts";
 import { NAVIGATOR_CORNERS } from "./viewaidsparts";
 export { GroupGlyph };
@@ -1214,6 +1216,18 @@ export function MenuBar({ state, dispatch }: { state: State; dispatch: D }) {
           "Selects every photograph linked with the open one, to see or act on them together.",
           "The open photograph is not linked.",
         ),
+        // Selecting by what the photographs carry lives here and on the
+        // thumbnails, where the photographs are: the Select menu is about
+        // selections on the canvas.
+        <SubMenu
+          key="select-photos"
+          label="Select Photos"
+          testid="menu-photo-select"
+          scroll={false}
+          hint="Select the photographs in the thumbnails that are picks, rejects, of a rating, or carry a tag, without changing what is shown."
+        >
+          <PhotoSelectRows state={state} dispatch={dispatch} prefix="menu-photo-select" done={close} />
+        </SubMenu>,
         // The deliberate sync: the link itself never copies values, it
         // moves every member by the same delta from where it is.
         item(
@@ -4042,6 +4056,77 @@ function TagMenu({ ids, dispatch }: { ids: string[]; dispatch: D }) {
   );
 }
 
+/** The rows of Select Photos, the same in the Photo menu and on a
+ * thumbnail's menu: picks, rejects, each rating and unrated, then the
+ * tags in use. A plain click makes the matches the selection; Shift
+ * adds them to it and Option (Alt) takes them out. Disabled rows stay
+ * in the list with the reason on them. */
+function PhotoSelectRows({
+  state,
+  dispatch,
+  prefix,
+  done,
+}: {
+  state: State;
+  dispatch: D;
+  /** test id prefix: the menu the rows are in */
+  prefix: string;
+  /** closes the menu the rows are in */
+  done: () => void;
+}) {
+  const [tags, setTags] = useState<string[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void allKeywords().then((all) => {
+      if (live) setTags(all);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const none = state.images.length === 0;
+  const why = "Open a folder of photographs first.";
+  const row = (testid: string, label: string, hint: string, run: (how: SelectHow) => void, cmd?: string) => (
+    <div key={testid} data-hint={`${hint}, ${PHOTO_SELECT_MODIFIERS}.${none ? ` ${why}` : ""}`}>
+      <button
+        data-testid={testid}
+        disabled={none}
+        onClick={(e) => {
+          run(selectHowOf(e));
+          done();
+        }}
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, width: "100%" }}
+      >
+        <span>{label}</span>
+        {cmd && <MenuKey binding={bindingFor(cmd, state.prefs.hotkeys)} />}
+      </button>
+    </div>
+  );
+  const fixed = (c: (typeof PHOTO_SELECT_COMMANDS)[number]) =>
+    row(`${prefix}-${c.id.replace("photos.select.", "").replace(".", "-")}`, c.menu, c.hint, (how) => selectPhotosBy(state, dispatch, c.match, how), c.id);
+  const flags = PHOTO_SELECT_COMMANDS.filter((c) => c.match.kind === "flag");
+  const stars = PHOTO_SELECT_COMMANDS.filter((c) => c.match.kind === "stars");
+  return (
+    <>
+      {flags.map(fixed)}
+      <div className="sep" />
+      {stars.map(fixed)}
+      <div className="sep" />
+      <SubMenu
+        label="Tagged"
+        testid={`${prefix}-tagged`}
+        disabled={none || tags === null || tags.length === 0}
+        hint="Select every photograph carrying a tag, among the photographs shown."
+        why={none ? why : "No photograph in the catalog has a tag yet."}
+      >
+        {(tags ?? []).map((t) =>
+          row(`${prefix}-tag-${t}`, t, `Select every photograph tagged "${t}"`, (how) => void selectPhotosTagged(state, dispatch, t, how)),
+        )}
+      </SubMenu>
+    </>
+  );
+}
+
 /** The right-click menu on a photograph, shared by the filmstrip and
  * the expanded catalog's grid and table. Every action follows one
  * selection rule: a click inside a multi-selection acts on all of it,
@@ -4390,6 +4475,16 @@ remove it from a photo."*/}
               }
               dispatch={dispatch}
             />
+          </SubMenu>
+          {/* Selecting by rating, flag or tag, where the photographs
+              are; the same rows as Photo > Select Photos. */}
+          <SubMenu
+            label="Select Photos"
+            testid="thumb-menu-select"
+            scroll={false}
+            hint="Select the photographs here that are picks, rejects, of a rating, or carry a tag, without changing what is shown"
+          >
+            <PhotoSelectRows state={state} dispatch={dispatch} prefix="thumb-menu-select" done={() => setThumbMenu(null)} />
           </SubMenu>
           {/* The same merges as the Photo menu, where the frames are.
               Right-clicking a selection is how anyone reaches for this

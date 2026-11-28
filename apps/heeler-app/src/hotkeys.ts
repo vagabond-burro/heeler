@@ -13,6 +13,7 @@
 
 import { NUDGE_KEYS } from "./keynav";
 import { isMac } from "./platform";
+import { PHOTO_SELECT_COMMANDS } from "./photoselectlist";
 
 export type Scope = "global" | "library" | "develop" | "graph" | "canvas" | "brush";
 
@@ -138,6 +139,10 @@ export const COMMANDS: CommandSpec[] = [
   { id: "flag.pick", label: "Pick", group: "Culling", scope: "global", binding: "P" },
   { id: "flag.reject", label: "Reject", group: "Culling", scope: "global", binding: "X" },
   { id: "flag.none", label: "Clear Flag", group: "Culling", scope: "global", binding: "U" },
+  // Selecting by what the photographs carry: no keys of their own, so
+  // they are reached from the menus and the command list until someone
+  // gives them one.
+  ...PHOTO_SELECT_COMMANDS.map((c) => ({ id: c.id, label: c.label, group: "Culling", scope: "global" as const, binding: "", blurb: `${c.hint}, among the photographs shown` })),
 
   // Tools These share [ and ] with the rating keys on purpose. They are
   // listed first so they get first refusal, and they decline unless the
