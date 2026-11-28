@@ -746,7 +746,7 @@ export function SelectionOverlay({
       autoClear &&
       gestureOp.current === op &&
       !sampling &&
-      clickedNothing(pts.current[0], pts.current[pts.current.length - 1])
+      wentNowhere(pts.current)
     ) {
       dispatch({ type: "clear_regions", id: node.id });
       pts.current = [];
@@ -773,6 +773,13 @@ export function SelectionOverlay({
     !!to &&
     Math.abs(to[0] - from[0]) <= 0.004 &&
     Math.abs(to[1] - from[1]) <= 0.004;
+
+  /** The same for a drawn outline, read from everywhere the pointer
+   * went and not from its two ends: a loop closed on its own start ends
+   * where it began, and by its ends alone it was a click, so the shape
+   * was dropped and nothing said so. */
+  const wentNowhere = (points: [number, number][]) =>
+    points.length > 0 && points.every((p) => clickedNothing(points[0], p));
 
   const poly = (points: [number, number][]) =>
     points.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");

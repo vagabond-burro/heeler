@@ -263,6 +263,60 @@ describe("a shape drawn with the selection tool on a live mask", () => {
   }
 });
 
+// A loop drawn round the part to mend and closed on its own start ends
+// where it began. Auto Clear on Click read a gesture by its two ends, so
+// the loop was a click that drew nothing: the shape was dropped, the
+// empty selection was cleared, and the mask never changed.
+describe("a freehand loop closed on its own start, with Auto Clear on Click on", () => {
+  const loop: [number, number][] = [[120, 40], [190, 40], [190, 160], [120, 160], [120, 40]];
+  const trace = (el: HTMLElement, pts: [number, number][]) => {
+    fireEvent.mouseDown(el, { button: 0, clientX: pts[0][0], clientY: pts[0][1] });
+    for (const [x, y] of pts.slice(1)) fireEvent.mouseMove(el, { buttons: 1, clientX: x, clientY: y });
+    const last = pts[pts.length - 1];
+    fireEvent.mouseUp(el, { clientX: last[0], clientY: last[1] });
+  };
+  const mounted = (op: SelectOp) => {
+    let s = run({ ...initialState(), panelTab: "layers" }, { type: "art_add_smart_layer" });
+    const mask = `art_m_${s.artActive}`;
+    s = armed(run(s, ...subject(mask)));
+    const sent: Command[] = [];
+    const view = render(
+      React.createElement(SelectionOverlay, {
+        node: activeSelectionMask(s)!,
+        dispatch: (c: Command) => sent.push(c),
+        method: "freehand",
+        op,
+        tolerance: 0.4,
+        smooth: 0,
+        autoClear: true,
+        imageId: s.activeImage,
+        state: s,
+      }),
+    );
+    const el = view.getByTestId("selection-overlay");
+    el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 200, right: 200, bottom: 200 }) as DOMRect;
+    return { s, mask, sent, el };
+  };
+
+  for (const op of ["add", "subtract"] as SelectOp[]) {
+    it(`lands on the Smart mask as one ${op} shape`, () => {
+      const { s, mask, sent, el } = mounted(op);
+      trace(el, loop);
+      expect(sent.some((c) => c.type === "clear_regions")).toBe(false);
+      const after = applied(s, sent);
+      expect(regionsOf(after, mask)).toHaveLength(1);
+      expect(regionsOf(after, mask)[0].op).toBe(op);
+    });
+  }
+
+  it("a press that goes nowhere is still a click, and adds nothing", () => {
+    const { sent, el } = mounted("add");
+    trace(el, [[120, 40], [120.4, 40.3], [120, 40]]);
+    expect(sent.some((c) => c.type === "add_region")).toBe(false);
+    expect(sent.some((c) => c.type === "clear_regions")).toBe(true);
+  });
+});
+
 describe("the Smart mask's Clear", () => {
   it("forgets the shapes drawn on it with the clicks, in one step", () => {
     let s = run({ ...initialState(), panelTab: "layers" }, { type: "art_add_smart_layer" });
