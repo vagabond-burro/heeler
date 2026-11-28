@@ -7,6 +7,11 @@
 - **Nikon High Efficiency RAW.** High Efficiency and High Efficiency★ NEFs from the Z8, Z9, Zf, Z6III, Z5II, Z50II and ZR now open and develop like any other NEF, at every image area the cameras offer. Until now they showed only the camera's preview. The sensor data Heeler reads from them was checked against a DNG conversion of the same files and matches it exactly. [RAW files Heeler cannot develop yet](user-guide/library.md#raw-files-heeler-cannot-develop-yet).
 - **Curve points from the keyboard.** The Curves editor and the Tone Profile's Custom curve can now be edited without a pointer, with the same keys in both. Tab moves between a curve's points and the focused one wears a ring; the arrow keys move it, a larger step with Shift; Enter adds a point on the curve halfway to the next one; Delete or Backspace removes it. Each press is one undo step, and so is a held key's whole run. A screen reader reads each point's place and position.
 
+### Fixes
+
+- **Undo after dragging a point in Recolor's graph.** A drag in the graph was kept as one undo step for every small move of the pointer, so one Undo took back only the last of them and looked like it did nothing. A drag is one step now, in every By and Adjust pair, and the same holds for the Black & White curves and a Color Set's curves, which had the same fault.
+- **A freehand loop closed on its own start.** With Auto Clear on Click on, a freehand shape brought back to where it began was read as a click and dropped without a word, which showed most when adding to or taking from a Smart mask's edge. It is a shape now, wherever it ends.
+
 ## 2026.7.2
 
 ### Fixes

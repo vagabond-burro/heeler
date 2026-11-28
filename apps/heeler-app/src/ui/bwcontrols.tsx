@@ -190,6 +190,7 @@ not a node param: a view's setting, like the view itself.*/}
             axisBackground="hue"
             spectrumBars
             points={pts}
+            pointsParam="hue_curve"
             onPoints={(next) => dispatch({ type: "set_text_param", id: bw.id, param: "hue_curve", value: serializeEqPoints(next) })}
             presets={recolorLayouts("hue")}
             helpInStatus
@@ -260,6 +261,7 @@ section that hosts the treatment.*/}
             xEndLabels={["NEAR", "FAR"]}
             points={depthPts}
             interpParam="depth_interp"
+            pointsParam="depth_curve"
             onPoints={(next) => dispatch({ type: "set_text_param", id: bw.id, param: "depth_curve", value: serializeEqPoints(next) })}
             helpInStatus
             minPoints={2}
@@ -342,6 +344,7 @@ drawn curve: the curve outranks the four stops, not the floor.*/}
                 spectrumBars
                 points={irStored ?? irPriorPoints(bw.params)}
                 interpParam="ir_interp"
+                pointsParam="ir_curve"
                 onPoints={(next) => dispatch({ type: "set_text_param", id: bw.id, param: "ir_curve", value: serializeEqPoints(next) })}
                 presets={recolorLayouts("hue")}
                 helpInStatus

@@ -229,6 +229,7 @@ export function EqEditor({
   yUnit = "",
   points,
   onPoints,
+  pointsParam = "points",
   noPresets = false,
   noInterp = false,
   interpParam,
@@ -294,6 +295,12 @@ export function EqEditor({
    * (Recolor stores six curves in one map) */
   points?: EqPoint[];
   onPoints?: (pts: EqPoint[]) => void;
+  /** the text param `onPoints` writes, where it is not the node's own
+   * `points`. An undo step is opened under the name of the param the
+   * edit lands in; opened as `points` while the host wrote `curves`, a
+   * drag's moves were never gathered, each was its own step, and one
+   * Undo took back only the last of them. */
+  pointsParam?: string;
   /** hide the Layout preset picker entirely (the Color Set expert
    * curves carry none) */
   noPresets?: boolean;
@@ -392,6 +399,8 @@ export function EqEditor({
   const pxX = (px: number) => domain[0] + ((px - PAD.l) / plotW) * (domain[1] - domain[0]);
   const pxY = (py: number) => yRange[0] + (1 - (py - PAD.t) / plotH) * (yRange[1] - yRange[0]);
 
+  const gestureKey = `${node.id}.${pointsParam}`;
+
   const write = (next: EqPoint[]) => {
     setEcho(next);
     if (onPoints) {
@@ -465,7 +474,7 @@ export function EqEditor({
     delete next[i].l;
     delete next[i].r;
     delete next[i].broken;
-    dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+    dispatch({ type: "begin_gesture", key: gestureKey });
     write(next);
     dispatch({ type: "end_gesture" });
     setEcho(null);
@@ -485,7 +494,7 @@ export function EqEditor({
     } else {
       p.y = Math.min(yRange[1], Math.max(yRange[0], v));
     }
-    dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+    dispatch({ type: "begin_gesture", key: gestureKey });
     write(next);
     dispatch({ type: "end_gesture" });
     setEcho(null);
@@ -510,7 +519,7 @@ export function EqEditor({
             resetHandle(selected);
             return;
           }
-          dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+          dispatch({ type: "begin_gesture", key: gestureKey });
           if (e.altKey || e.metaKey) {
             // ALT/CMD-click breaks the pair, and the break STAYS: the two
             // handles move independently from here until a CTRL-click mends them
@@ -531,7 +540,7 @@ export function EqEditor({
       if (e.altKey) {
         if (pts.length > minPoints) {
           setSelected(null);
-          dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+          dispatch({ type: "begin_gesture", key: gestureKey });
           write(pts.filter((_, k) => k !== i));
           dispatch({ type: "end_gesture" });
           setEcho(null);
@@ -540,7 +549,7 @@ export function EqEditor({
       }
       setSelected(i);
       dragging.current = { kind: "point", idx: i, startPx: [px, py] };
-      dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+      dispatch({ type: "begin_gesture", key: gestureKey });
       (e.target as Element).setPointerCapture?.(e.pointerId);
       return;
     }
@@ -653,7 +662,7 @@ export function EqEditor({
       delete next[i].r;
       // The broken flag goes with them: automatic handles are a pair.
       delete next[i].broken;
-      dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+      dispatch({ type: "begin_gesture", key: gestureKey });
       write(next);
       dispatch({ type: "end_gesture" });
       setEcho(null);
@@ -664,7 +673,7 @@ export function EqEditor({
     const next = [...pts.map((p) => ({ ...p })), { x, y: evalCurve(pts, x) }].sort(
       (a, b) => a.x - b.x,
     );
-    dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+    dispatch({ type: "begin_gesture", key: gestureKey });
     write(next);
     dispatch({ type: "end_gesture" });
     setEcho(null);
@@ -754,7 +763,7 @@ the eyedropper button").*/}
               onChange={(id) => {
                 const preset = presets.find((p) => p.id === id);
                 if (!preset) return;
-                dispatch({ type: "begin_gesture", key: `${node.id}.points` });
+                dispatch({ type: "begin_gesture", key: gestureKey });
                 write(preset.points.map((p) => ({ ...p })));
                 dispatch({ type: "end_gesture" });
                 setEcho(null);

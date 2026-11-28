@@ -295,6 +295,7 @@ export function RecolorBlock({
         xEndLabels={byDepth ? ["NEAR", "FAR"] : undefined}
         points={pts}
         onPoints={writeCell}
+        pointsParam="curves"
         // SHIFT-drag steps, from the tables beside the domains they
         // belong to: the BY axis brings the x step, the ADJUST axis the
         // y step, so a cell's snapping follows its two menus.

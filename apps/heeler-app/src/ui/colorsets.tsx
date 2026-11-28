@@ -380,6 +380,7 @@ function SetCurves({
         histChannel="hue"
         points={pts}
         onPoints={write}
+        pointsParam="curves"
         noPresets
         noInterp
       />
