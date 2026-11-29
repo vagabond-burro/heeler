@@ -95,6 +95,31 @@ describe("the keys of a curve's points", () => {
 
   for (const ed of EDITORS) {
     describe(`in ${ed.name}`, () => {
+      it("a press on a point gives it the keys, so the arrows carry on from the pointer", () => {
+        const e = ed.open();
+        expect(document.activeElement).not.toBe(e.point(1));
+        const box = { clientX: Number(e.point(1).getAttribute("cx")), clientY: Number(e.point(1).getAttribute("cy")) };
+        // The test's document has no pointer capture; the Custom plot
+        // asks for it on a press.
+        const proto = Element.prototype as unknown as Record<string, unknown>;
+        proto.setPointerCapture ??= () => {};
+        proto.releasePointerCapture ??= () => {};
+        // MouseEvents by hand: the pointer events the test library makes
+        // here carry no position.
+        for (const type of ["pointerdown", "pointerup"]) {
+          act(() => {
+            e.point(1).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...box }));
+          });
+        }
+        expect(document.activeElement).toBe(e.point(1));
+        expect(screen.getByTestId(ed.ring)).toBeInTheDocument();
+        const [x, y] = e.points()[1];
+        fireEvent.keyDown(e.point(1), { key: "ArrowUp" });
+        fireEvent.keyUp(e.point(1), { key: "ArrowUp" });
+        expect(e.points()[1][0]).toBeCloseTo(x, 6);
+        expect(e.points()[1][1]).toBeCloseTo(y + ed.step[1], 6);
+      });
+
       it("Tab reaches every point, and the focused one wears a ring", () => {
         const e = ed.open();
         const n = e.points().length;

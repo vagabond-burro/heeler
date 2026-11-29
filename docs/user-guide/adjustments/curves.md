@@ -15,7 +15,7 @@ Curves maps input tone to output tone. It can adjust all channels together or sh
 
 Every point can be edited without a pointer. The Tone Profile's Custom curve takes the same keys.
 
-- `Tab` moves to the next point and `Shift+Tab` to the one before; the focused point wears a ring.
+- To give a point the keys, click it, or press `Tab` to move to the next point and `Shift+Tab` to the one before; the focused point wears a ring. In Adjust by Key (`A`), the Curves section's letter opens the section and puts the keys on its first point.
 - The arrow keys move the focused point: Left and Right change its input, Up and Down its output, a hundredth of the plot at a press. Hold `Shift` for a step five times larger. The end points stay on the plot's edges, so only Up and Down move them. Each press is one undo step, and holding a key down is one step for the whole run.
 - `Enter` adds a point on the curve halfway to the next point (from the last point, halfway back to the one before) and moves the focus to it.
 - `Delete` or `Backspace` removes the focused point. The two end points stay.

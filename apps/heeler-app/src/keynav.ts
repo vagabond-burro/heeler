@@ -16,7 +16,17 @@
  * is its power switch. Landing on it and pressing the movement keys
  * flips the section on (d) or off (a), after which the section's real
  * controls exist to navigate. */
-export type NavKind = "slider" | "wheel" | "switch";
+/** "points" is a curve's own points: choosing it hands the keyboard to
+ * the curve, whose points take the arrow keys themselves (ui/curvekeys.ts),
+ * and the walk ends there. */
+export type NavKind = "slider" | "wheel" | "switch" | "points";
+
+/** The param a section's curve points go by in the map. */
+export const NAV_POINTS = "__points__";
+
+/** What the status row says once the keyboard is on a curve's points. */
+export const POINTS_LEGEND =
+  "Curve points · arrows move the point · shift for larger · tab next point · enter adds · delete removes";
 
 export interface NavTarget {
   section: string;
@@ -238,6 +248,7 @@ export function legend(nav: NavState): string {
     return `${nav.section} · letter to choose a control · esc cancels`;
   }
   const wheel = nav.target?.kind === "wheel";
+  if (nav.target?.kind === "points") return POINTS_LEGEND;
   if (nav.target?.kind === "switch") {
     return [`${nav.target.section} is off`, "d turns it on", "j k next", "backspace sections", "esc done"].join(" · ");
   }
@@ -278,7 +289,9 @@ export function handleKey(
   const key = normalizeKey(rawKey);
   if (key === "Escape") return { kind: "state", nav: null };
 
-  const all = flatten(sections);
+  // A curve's points are entered by their section's letter and never
+  // walked into: j and k step between controls the movement keys move.
+  const all = flatten(sections).filter((t) => t.kind !== "points");
 
   if (nav.mode === "sections") {
     const hints = assignHints(sections.map((s) => s.section));
@@ -317,7 +330,7 @@ export function handleKey(
   // F belongs to Fit now, in the mode and out of it, and Backspace is
   // the key that already means "step back".
   if (key === "Backspace") return { kind: "state", nav: NAV_START };
-  if (!nav.target) return null;
+  if (!nav.target || nav.target.kind === "points") return null;
 
   const nudge = (axis: "x" | "y", delta: number): NavAction => ({
     kind: "nudge",

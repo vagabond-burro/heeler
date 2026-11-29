@@ -99,7 +99,7 @@ import {
   paramRange,
   taggingTargets,
 } from "./state";
-import { handleKey, legend, moveWheel, quantize, stepFor } from "./keynav";
+import { POINTS_LEGEND, handleKey, legend, moveWheel, quantize, stepFor } from "./keynav";
 import { COMMANDS, bindingMap, bindingOf, keyBelongsToFocus, popoutGraphCommand } from "./hotkeys";
 import { inScope, runCommand } from "./commands";
 import { navSections, powerOnSection, SECTIONS } from "./ui/simpledata";
@@ -160,7 +160,7 @@ import { logMsg } from "./log";
 import { flashStatus, setHint } from "./ui/hints";
 import { logDebug, setLogHome, setLogLevel } from "./log";
 import { maskOfLayer } from "./layerids";
-import { landFrame, noFramesIfAny, settleSignature } from "./appparts";
+import { focusCurvePoints, landFrame, noFramesIfAny, settleSignature } from "./appparts";
 
 /** Crop/rotate geometry of the current graph as a string, so effects can
  * depend on it by value. A function of STATE, not of a render: the before
@@ -874,6 +874,15 @@ export function App() {
             }
           } else if (action.kind === "state") {
             dispatch({ type: "set_keynav", nav: action.nav });
+            // A curve's points take the keys themselves: the section
+            // opens (the dispatch above unfolds it), the first point is
+            // given the keyboard once it is drawn, and the walk is over.
+            if (action.nav?.target?.kind === "points") {
+              focusCurvePoints(action.nav.target.section, () => {
+                dispatch({ type: "set_keynav", nav: null });
+                flashStatus(POINTS_LEGEND, 8000);
+              });
+            }
           } else {
             const { target, axis, delta } = action;
             const node = st.nodes.find((n) => n.id === target.nodeId);

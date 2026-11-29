@@ -439,8 +439,13 @@ export function CurveEditor({
     latest.current.dispatch({ type: "end_gesture" });
   };
 
+  // The points' keys are set up further down; a drag reaches them here.
+  const keysRef = useRef<{ focus: (i: number) => void } | null>(null);
   const beginDrag = (idx: number) => {
     dragIdx.current = idx;
+    // The point in hand takes the keyboard, so the arrow keys carry on
+    // from where the drag leaves it.
+    keysRef.current?.focus(idx);
     dispatch({ type: "begin_gesture", key: `${node.id}.${channel}` });
     const move = (e: MouseEvent) => {
       if (dragIdx.current !== null) latest.current.setPoint(dragIdx.current, e.clientX, e.clientY);
@@ -563,6 +568,7 @@ export function CurveEditor({
     },
     remove: (i) => removePoint(i),
   });
+  keysRef.current = keys;
   const two = (v: number) => v.toFixed(2);
 
   return (

@@ -13,7 +13,7 @@ export const CURVE_KEY_BIG = 5;
 
 /** The keys, for the editors' help and the hint on a point. */
 export const CURVE_KEYS_HINT =
-  "Tab moves between the points. The arrow keys move the focused point, Shift for a larger step; Enter adds a point halfway to the next one; Delete removes it";
+  "Click a point or Tab to it. The arrow keys move the focused point, Shift for a larger step; Enter adds a point halfway to the next one; Delete removes it";
 
 export type CurveKeyAction =
   | { kind: "move"; dx: number; dy: number }
@@ -88,7 +88,9 @@ export function useCurvePointKeys(handlers: CurveKeyHandlers) {
     const el = els.current[wanted.current];
     if (!el) return;
     wanted.current = null;
-    el.focus();
+    // Without a scroll: the point is under the pointer or beside the
+    // one that had the keys, and the panel must not jump mid-drag.
+    el.focus({ preventScroll: true });
   });
   // An editor taken away mid-press closes its step.
   useEffect(() => () => {
@@ -135,5 +137,12 @@ export function useCurvePointKeys(handlers: CurveKeyHandlers) {
     },
   });
 
-  return { focused, props };
+  /** Gives point `i` the keyboard: one the pointer pressed, or one a
+   * click just added, which takes it once it is drawn. A press on a
+   * point is how the hand says which one the arrow keys should move. */
+  const focus = (i: number) => {
+    wanted.current = i;
+  };
+
+  return { focused, props, focus };
 }

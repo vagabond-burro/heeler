@@ -52,3 +52,23 @@ export function landFrame(snap: Pick<State, "gesture">, commit: () => void): voi
 export function noFramesIfAny(prev: Record<string, string>): Record<string, string> {
   return Object.keys(prev).length === 0 ? prev : {};
 }
+
+/** Gives the keyboard to the first point of the curve in a section of
+ * the panel, once the section has drawn it: the section may be folded
+ * when it is asked for, so the point is looked for over the next few
+ * frames. `then` runs when the point has the keys, and not at all where
+ * no curve turns up. */
+export function focusCurvePoints(section: string, then: () => void, tries = 30): void {
+  const quoted = section.replace(/["\\]/g, "\\$&");
+  const look = (left: number) => {
+    const point = document.querySelector<SVGElement>(`[data-section="${quoted}"] [aria-roledescription="curve point"]`);
+    if (point) {
+      point.focus();
+      point.scrollIntoView?.({ block: "nearest" });
+      then();
+      return;
+    }
+    if (left > 0) requestAnimationFrame(() => look(left - 1));
+  };
+  look(tries);
+}

@@ -435,8 +435,9 @@ function ToneCurveEditor({
       height={H}
       style={{ background: "var(--bg-app)", borderRadius: "var(--radius-btn)", touchAction: "none", cursor: "crosshair" }}
       onContextMenu={(e) => e.preventDefault()}
-      // As Curves' plot: a press moves or adds a point and leaves the
-      // keyboard's focus where it is.
+      // As Curves' plot: the press's own default is held back (selection,
+      // native drags), and the point pressed or added is given the keys
+      // by hand.
       onMouseDown={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -450,6 +451,8 @@ function ToneCurveEditor({
             return;
           }
           drag.current = hit;
+          // The point in hand takes the keyboard, as in Curves.
+          keys.focus(hit);
           dispatch({ type: "begin_gesture", key: `${nodeId}.tone_curve` });
           svg.current?.setPointerCapture(e.pointerId);
           return;
@@ -462,6 +465,7 @@ function ToneCurveEditor({
         const made = added([round4(x), round4(y)]);
         if (!made) return;
         drag.current = made.at;
+        keys.focus(made.at);
         dispatch({ type: "begin_gesture", key: `${nodeId}.tone_curve` });
         svg.current?.setPointerCapture(e.pointerId);
         onChange(made.curve);

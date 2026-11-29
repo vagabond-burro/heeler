@@ -156,3 +156,48 @@ describe("the whole gesture, F to a built section", () => {
     expect(screen.getAllByTestId("slider-radius").length).toBeGreaterThan(0);
   });
 });
+
+describe("a curve's points", () => {
+  /** The sample with Curves switched on, as its header's switch does. */
+  const curvesOn = () => {
+    let s = initialState();
+    const off = navSections(s).find((g) => g.section === "Curves")!;
+    if (off.targets[0].kind === "switch") {
+      const node = s.nodes.find((n) => n.id === "curves");
+      s = node ? { ...s, nodes: s.nodes.map((n) => (n.id === "curves" ? { ...n, enabled: true } : n)) } : s;
+    }
+    return s;
+  };
+
+  it("are what the Curves section's letter goes to, and j and k walk past them", () => {
+    const groups = navSections(curvesOn());
+    const curves = groups.find((g) => g.section === "Curves")!;
+    expect(curves.targets.map((t) => t.kind)).toEqual(["points"]);
+    const nav: NavState = { mode: "adjust", section: "Curves", target: curves.targets[0] };
+    expect(legend(nav)).toContain("arrows move the point");
+    // The movement keys are the points' own once they have the keyboard.
+    expect(handleKey(nav, groups, "d", false)).toBeNull();
+    // A walk with j from the control before never lands on the points.
+    const all = groups.flatMap((g) => g.targets);
+    const before = all[all.indexOf(curves.targets[0]) - 1];
+    const stepped = handleKey({ mode: "adjust", section: before.section, target: before }, groups, "j", false);
+    expect(stepped?.kind).toBe("state");
+    expect(stepped?.kind === "state" && stepped.nav?.target?.kind).not.toBe("points");
+  });
+
+  it("take the keyboard when the letter is pressed, and the walk ends", async () => {
+    const { focusCurvePoints } = await import("../appparts");
+    const host = document.createElement("div");
+    host.innerHTML =
+      '<div data-section="Curves"><svg><circle tabindex="0" aria-roledescription="curve point" data-testid="first"></circle><circle tabindex="0" aria-roledescription="curve point"></circle></svg></div>';
+    document.body.appendChild(host);
+    let done = 0;
+    focusCurvePoints("Curves", () => done++);
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="first"]'));
+    expect(done).toBe(1);
+    // A section with no curve drawn hands nothing over.
+    focusCurvePoints("Detail", () => done++, 0);
+    expect(done).toBe(1);
+    host.remove();
+  });
+});

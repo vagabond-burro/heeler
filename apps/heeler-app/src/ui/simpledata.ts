@@ -9,7 +9,7 @@ import type { Command, NodeCard, State } from "../state";
 import { NEUTRAL_PARAMS, REGISTRY_DEFAULTS, PARAM_TEXT_DEFAULT, migrateNodes, categoryPieceNode, BEND_FALLOFF_DEFAULT, PROFILE_DEFAULTS, toolNode, reduce } from "../state";
 import type { LayerMaskType, LayerToolKey } from "../state";
 import { CATEGORY_OF, TOOL_GROUP_DEFAULTS, CATEGORY_PIECES, denoisePieces, skyPieces, toCard, type Recipe, RECIPE_PREFIX } from "../recipes";
-import { buildTargets, type NavTarget, type SectionTargets } from "../keynav";
+import { NAV_POINTS, buildTargets, type NavTarget, type SectionTargets } from "../keynav";
 import { layerAdjOfNode, layerGroupPrefix, isLayerNode } from "../layerids";
 
 type D = (c: Command) => void;
@@ -468,6 +468,11 @@ export function navSections(state: State): SectionTargets[] {
           nodeId: node.id,
         });
       }
+    }
+    // Curves has no rows, only its curve: the section's letter goes to
+    // the curve's points, which take the keys themselves from there.
+    if (sec.title === "Curves") {
+      targets.push({ section: sec.title, label: "Points", param: NAV_POINTS, kind: "points", nodeId: node.id });
     }
     if (targets.length > 0) out.push({ section: sec.title, targets });
   }
