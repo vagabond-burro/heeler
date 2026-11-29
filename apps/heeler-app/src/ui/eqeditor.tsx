@@ -358,6 +358,15 @@ export function EqEditor({
     startPx: [number, number];
     lock?: { axis: "x" | "y" | null; baseX: number; baseY: number; engagePx: [number, number] };
   }>(null);
+  // An editor taken away mid-drag must close the step it opened, or the
+  // gesture stays live after the control that owns it has gone. The
+  // dispatch is read at that moment: a host handing down a new one
+  // mid-drag must not close the step under the pointer.
+  const sendLatest = useRef(dispatch);
+  sendLatest.current = dispatch;
+  useEffect(() => () => {
+    if (dragging.current) sendLatest.current({ type: "end_gesture" });
+  }, []);
   // What the pointer is over, for the shared curve-editor cursors.
   const [hover, setHover] = useState<"point" | "handle" | null>(null);
   const hist = useEvHistogram(histogramSrc, domain, histChannel);
@@ -801,6 +810,8 @@ the eyedropper button").*/}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
         onPointerLeave={() => {
           setHover(null);
           endDrag();

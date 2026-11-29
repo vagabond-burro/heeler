@@ -21,14 +21,23 @@ type Pt = [number, number];
 function mount(start: State, draw: (s: State, dispatch: (c: Command) => void) => React.ReactElement) {
   let s = start;
   const sent: Command[] = [];
+  let mounted = true;
   let view: ReturnType<typeof render>;
   const dispatch = (c: Command) => {
     sent.push(c);
     s = reduce(s, c);
-    view.rerender(draw(s, dispatch));
+    if (mounted) view.rerender(draw(s, dispatch));
   };
   view = render(draw(s, dispatch));
-  return { state: () => s, sent, steps: () => s.undoStack.length };
+  return {
+    state: () => s,
+    sent,
+    steps: () => s.undoStack.length,
+    unmount: () => {
+      mounted = false;
+      view.unmount();
+    },
+  };
 }
 
 const CURVES = "curves";
@@ -156,6 +165,25 @@ describe("the keys of a curve's points", () => {
         fireEvent.keyDown(e.point(1), { key: "ArrowUp" });
         expect(e.state().gesture).not.toBeNull();
         fireEvent.blur(e.point(1));
+        expect(e.state().gesture).toBeNull();
+        expect(e.sent.filter((c) => c.type === "end_gesture")).toHaveLength(1);
+      });
+
+      it("a key released after focus moved does not close the step twice", () => {
+        const e = ed.open();
+        fireEvent.keyDown(e.point(1), { key: "ArrowUp" });
+        fireEvent.blur(e.point(1));
+        fireEvent.focus(e.point(0));
+        fireEvent.keyUp(e.point(0), { key: "ArrowUp" });
+        expect(e.state().gesture).toBeNull();
+        expect(e.sent.filter((c) => c.type === "end_gesture")).toHaveLength(1);
+      });
+
+      it("an editor unmounted mid-press closes its step", () => {
+        const e = ed.open();
+        fireEvent.keyDown(e.point(1), { key: "ArrowUp" });
+        expect(e.state().gesture).not.toBeNull();
+        e.unmount();
         expect(e.state().gesture).toBeNull();
         expect(e.sent.filter((c) => c.type === "end_gesture")).toHaveLength(1);
       });

@@ -93,6 +93,49 @@ describe("a point dragged in Recolor's graph", () => {
     expect(drawn).toContain("depth_sat");
     expect(drawn.length).toBeGreaterThan(3);
   });
+
+  it("closes a drag on pointer cancellation and takes no later moves", () => {
+    render(<Harness start={recolorOn()} cell="depth_sat" />);
+    const svg = plot()!;
+    const at = document.querySelector<SVGCircleElement>('[data-testid="eq-point-1"]')!;
+    const [cx, cy] = [Number(at.getAttribute("cx")), Number(at.getAttribute("cy"))];
+    pointer(svg, "pointerdown", { clientX: cx, clientY: cy, button: 0 });
+    pointer(svg, "pointermove", { clientX: cx, clientY: cy - 20, buttons: 1 });
+    const after = cellOf(live, "depth_sat");
+    expect(live.gesture).toBe("recolor.curves");
+    act(() => {
+      svg.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true }));
+    });
+    expect(live.gesture).toBeNull();
+    pointer(svg, "pointermove", { clientX: cx + 30, clientY: cy + 30 });
+    expect(cellOf(live, "depth_sat")).toEqual(after);
+  });
+
+  it("closes a drag when its editor unmounts", () => {
+    let s = recolorOn();
+    const dispatch = (c: Parameters<typeof reduce>[1]) => {
+      s = reduce(s, c);
+    };
+    const view = render(
+      <RecolorBlock
+        node={s.nodes.find((n) => n.id === "recolor")!}
+        dispatch={dispatch}
+        cell="depth_sat"
+        onCell={() => {}}
+        clipboard={null}
+      />,
+    );
+    const svg = plot()!;
+    const at = document.querySelector<SVGCircleElement>('[data-testid="eq-point-1"]')!;
+    pointer(svg, "pointerdown", {
+      clientX: Number(at.getAttribute("cx")),
+      clientY: Number(at.getAttribute("cy")),
+      button: 0,
+    });
+    expect(s.gesture).toBe("recolor.curves");
+    view.unmount();
+    expect(s.gesture).toBeNull();
+  });
 });
 
 describe("every host that keeps the editor's points elsewhere", () => {

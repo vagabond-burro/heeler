@@ -1007,6 +1007,23 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_cut_at_any_byte_is_an_error() {
+        let (width, height) = (2, 4);
+        let f = frame(width, height);
+        let cs = encode([&f[0], &f[1], &f[2], &f[3]], width, height);
+        for n in 0..cs.len() {
+            let mut cut = cs[..n].to_vec();
+            // Keep the picture header's own length honest, so a cut deep
+            // in the stream reaches the parser instead of being refused
+            // against the original length at the header.
+            if n >= 16 {
+                cut[12..16].copy_from_slice(&(n as u32).to_be_bytes());
+            }
+            assert!(decode(&cut, width, height, height, None, |_, _| ()).is_err(), "cut at byte {n}");
+        }
+    }
+
+    #[test]
     fn a_magnitude_stands_for_its_planes_top() {
         // One plane above a truncation of 3: 1 stands for 8 * 4 / 3.
         assert_eq!(dequantize(1, 1, 3), 10);
