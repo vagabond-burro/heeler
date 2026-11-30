@@ -10,7 +10,7 @@
 // binning and the coordinate systems can be tested against known inputs
 // rather than eyeballed against a photograph.
 
-export type SpectrumKind = "histogram" | "parade" | "waveform" | "vector" | "chroma" | "harmony" | "profile";
+export type SpectrumKind = "histogram" | "parade" | "waveform" | "vector" | "chroma" | "harmony" | "profile" | "relief";
 
 /** The picker's six kinds.
  *
@@ -69,6 +69,12 @@ export const SPECTRUM_KINDS: {
     label: "Line Profile",
     short: "Line",
     blurb: "Brightness along a path you draw on the photograph",
+  },
+  {
+    id: "relief",
+    label: "Relief",
+    short: "3D",
+    blurb: "The photograph laid flat, each pixel raised by its level",
   },
 ];
 

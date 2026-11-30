@@ -160,6 +160,7 @@ import { logMsg } from "./log";
 import { flashStatus, setHint } from "./ui/hints";
 import { logDebug, setLogHome, setLogLevel } from "./log";
 import { maskOfLayer } from "./layerids";
+import { setReliefBefore } from "./ui/reliefparts";
 import { focusCurvePoints, landFrame, noFramesIfAny, settleSignature } from "./appparts";
 
 /** Crop/rotate geometry of the current graph as a string, so effects can
@@ -713,7 +714,7 @@ export function App() {
     // The Tone Equalizer window's histogram reads the same live frame the
     // spectrums do, so both windows are on this push.
     if (state.spectrumsPoppedOut || state.toolPopouts.toneeq || state.toolPopouts.recolor)
-      transport().send(FRAME_CHANNEL, { frame: spectrumFrame, engine: spectrumFromEngine });
+      transport().send(FRAME_CHANNEL, { frame: spectrumFrame, engine: spectrumFromEngine, before: reliefBeforeRef.current });
   }, [
     state.spectrumsPoppedOut,
     state.toolPopouts.toneeq,
@@ -730,6 +731,7 @@ export function App() {
         transport().send(FRAME_CHANNEL, {
           frame: spectrumFrameRef.current,
           engine: spectrumEngineRef.current,
+          before: reliefBeforeRef.current,
         });
       }),
     [],
@@ -1280,7 +1282,7 @@ export function App() {
   const beforeKey = `${state.activeImage}|${cropSig}|${beforeTake ?? "original"}`;
   useEffect(() => {
     if (!isTauri()) return;
-    if (!state.compare && !state.splitOn) return;
+    if (!state.compare && !state.splitOn && !state.relief.before) return;
     const key = beforeKey;
     if (original?.for === key) return;
     if (!state.activeImage) return;
@@ -1300,7 +1302,25 @@ export function App() {
         setOriginal({ url: result.url, for: key });
       }
     });
-  }, [state.compare, state.splitOn, state.activeImage, cropSig, beforeTake]);
+  }, [state.compare, state.splitOn, state.relief.before, state.activeImage, cropSig, beforeTake]);
+
+  // The Relief scope's Change reads the same before-frame. The browser
+  // build renders none, so there the photograph's own file stands in.
+  const reliefBefore = !state.relief.before
+    ? null
+    : original?.for === beforeKey
+      ? original.url
+      : isTauri()
+        ? null
+        : (state.images.find((i) => i.id === state.activeImage)?.src ?? null);
+  const reliefBeforeRef = useRef(reliefBefore);
+  reliefBeforeRef.current = reliefBefore;
+  useEffect(() => {
+    setReliefBefore(reliefBefore);
+    if (state.spectrumsPoppedOut)
+      transport().send(FRAME_CHANNEL, { frame: spectrumFrameRef.current, engine: spectrumEngineRef.current, before: reliefBefore });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reliefBefore]);
 
   // A transform drag paints its own pixels: TransformPreview draws the
   // layer through the quad locally, and this pump rendering per

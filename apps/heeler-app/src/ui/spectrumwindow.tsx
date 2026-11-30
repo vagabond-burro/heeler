@@ -6,6 +6,7 @@
 // looking at closely, and draggable outside the app for a second
 // monitor.
 
+import { setReliefBefore } from "./reliefparts";
 import { useEffect, useState } from "react";
 import { initialState } from "../data";
 import type { Command, State } from "../state";
@@ -36,8 +37,10 @@ export function SpectrumWindow() {
   useEffect(
     () =>
       transport().subscribe(FRAME_CHANNEL, (payload: unknown) => {
-        const p = payload as { frame?: string | null; engine?: boolean };
+        const p = payload as { frame?: string | null; engine?: boolean; before?: string | null };
         setFrame(p?.frame ?? null);
+        // The picture before the edit, for Relief's Change.
+        setReliefBefore(p?.before ?? null);
         // The main window sends the photograph's thumbnail when the
         // engine's own frame is not ready, which is what stops this
         // window sitting empty beside a panel that is plotting.

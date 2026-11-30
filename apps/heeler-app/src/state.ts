@@ -3717,6 +3717,14 @@ export interface StackMerge {
   full: boolean;
   elapsedMs: number;
 }
+/** What the Relief scope and the viewer share (State.relief). */
+export interface ReliefLink {
+  on: boolean;
+  before: boolean;
+  mark: [number, number] | null;
+  probe: [number, number] | null;
+}
+
 export interface State {
   mode: Mode;
   browserOpen: boolean;
@@ -3904,6 +3912,13 @@ export interface State {
   /** The point along the line under the cursor, 0 at its start and 1 at
    * its end, from the scope or the viewer, so each marks it in the other. */
   profileHover: number | null;
+  /** What the Relief scope and the viewer tell each other. A view
+   * setting, like the Line Profile's: never part of an edit. `on` while
+   * the scope is the one shown; `before` while it wants the picture as it
+   * was before the edit; `mark` the pixel clicked on the relief and
+   * `probe` the one under the pointer on the photograph, each 0..1
+   * across and down the frame. */
+  relief: ReliefLink;
   /** How far each side of the path the Line Profile reads, in the
    * photograph's pixels: 0 reads the pixels under it, 5 averages five
    * either side. A view setting, beside the path. */
@@ -5317,6 +5332,7 @@ export type Command =
   | { type: "toggle_profile_band" }
   /** The point along the line under the cursor, or null. */
   | { type: "set_profile_hover"; t: number | null }
+  | { type: "set_relief"; patch: Partial<ReliefLink> }
   /** Arm or put away the Inspect picker. */
   | { type: "toggle_depth_band_pick"; mask: string }
   | { type: "toggle_inspect_pick" }
@@ -19372,6 +19388,11 @@ function reduceInner(s: State, cmd: Command): State {
     }
     case "toggle_profile_band":
       return { ...s, profileBand: !s.profileBand };
+    case "set_relief": {
+      const next = { ...s.relief, ...cmd.patch };
+      const same = (a: [number, number] | null, b: [number, number] | null) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
+      return next.on === s.relief.on && next.before === s.relief.before && same(next.mark, s.relief.mark) && same(next.probe, s.relief.probe) ? s : { ...s, relief: next };
+    }
     case "set_profile_hover":
       return s.profileHover === cmd.t ? s : { ...s, profileHover: cmd.t === null ? null : Math.min(1, Math.max(0, cmd.t)) };
     case "toggle_depth_band_pick":

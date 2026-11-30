@@ -3,6 +3,7 @@ import { InspectLayer, InspectPanel } from "./inspect";
 import { DepthBandOverlay } from "./depthband";
 import { RecolorPairLayer } from "./recolorpairs";
 import { ProfileLineLayer } from "./profileline";
+import { ReliefMarkLayer } from "./reliefmark";
 import { usePickSessions } from "../picksession";
 // The image viewer: toolbar + image with live preview filter (mock bridge)
 // or engine-rendered data URL (Tauri).
@@ -3003,6 +3004,7 @@ until the second lands or Escape drops it.*/}
             <InspectLayer state={state} dispatch={dispatch} view={view} />
             <RecolorPairLayer state={state} dispatch={dispatch} view={view} />
             <ProfileLineLayer state={state} dispatch={dispatch} view={view} />
+            <ReliefMarkLayer state={state} dispatch={dispatch} view={view} />
             {state.bwSeparate && (
               <div
                 data-testid="bw-separate-overlay"

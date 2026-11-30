@@ -409,6 +409,14 @@ export function SpectrumIcon({ kind, size = 13 }: { kind: SpectrumKind; size?: n
           <path d="M2 9l2.6-4 2.6 3 2.6-5.5L12.4 6 14 4.5" />
         </svg>
       );
+    // A floor seen at an angle with a peak standing on it.
+    case "relief":
+      return (
+        <svg {...line} data-testid="icon-spectrum-relief">
+          <path d="M1.8 11.2l4.4-2.6 8 2.2-4.6 3z" />
+          <path d="M4.6 10.6L7.4 3l3 8.4" />
+        </svg>
+      );
   }
 }
 

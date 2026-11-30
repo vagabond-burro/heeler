@@ -28,6 +28,8 @@ import { ChannelChips } from "./channelchips";
 import { CHIP_METRICS, CHIP_METRICS_LARGE } from "./channelchipsparts";
 import { modLabel } from "../platform";
 import { useStatusReadout } from "./hints";
+import { ReliefControls, ReliefPlot } from "./relief";
+import { useRelief, useReliefBefore } from "./reliefparts";
 import { CHROMA_SPAN, type Frame, PARADE_INK_CHIP, drawEvScale, drawHistogram, framePixels, profileReadout, readout } from "./spectrumparts";
 
 type D = React.Dispatch<Command>;
@@ -759,12 +761,28 @@ export function Spectrums({
       return !was;
     });
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  // The Relief scope's settings and what is under its cursor.
+  const relief = useRelief();
+  const [reliefInfo, setReliefInfo] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const size = useCrispCanvas(canvasRef);
   // The Line Profile reads the frame at its own size, up to a limit: the
   // band it averages is measured in pixels, and a copy cut to the panel's
   // width would already have blended a dozen of the photograph's into one.
   const raw = usePixels(frame, state.previewNonce ?? 0, kind === "profile" ? Math.max(sample, PROFILE_SAMPLE) : sample);
+  // Relief tells the viewer it is the scope shown, so the two can mark
+  // each other's pixels, and asks the app for the picture before the
+  // edit while Change is on. Both are let go when the scope is not.
+  const reliefShown = kind === "relief";
+  const wantsBefore = reliefShown && relief.settings.change;
+  useEffect(() => {
+    if (!dispatch || !reliefShown) return;
+    dispatch({ type: "set_relief", patch: { on: true, before: wantsBefore } });
+    return () => dispatch({ type: "set_relief", patch: { on: false, before: false, probe: null } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reliefShown, wantsBefore, !!dispatch]);
+  const beforeUrl = useReliefBefore();
+  const beforeRaw = usePixels(wantsBefore ? beforeUrl : null, state.previewNonce ?? 0, sample);
   // The selection scope ("selection based spectrums... To
   // display histogram, RGB parade, waveform, etc data based on a
   // selected region only"). Everything outside the selection goes
@@ -842,6 +860,8 @@ export function Spectrums({
     // margin from HALF that: a negative arc radius is an exception, not
     // a drawing. At that size there is nothing worth showing anyway.
     if (Math.min(w, h) < 26 * dpr) return;
+    // The Relief scope draws itself, over this canvas.
+    if (kind === "relief") return;
 
     ctx.strokeStyle = "#232120";
     ctx.lineWidth = dpr;
@@ -898,8 +918,10 @@ export function Spectrums({
   // width of the window, while the cursor is on its plot or its path:
   // beside its five tools in the panel it stood a word to a line.
   const profileInfo = kind === "profile" ? profileReadout(profile, state.profileHover) : null;
-  useStatusReadout(profileInfo);
-  const info = kind === "profile" ? null : readout(kind, channel, data, hist, at, { inkHist: histInk, inkParade: paradeInk });
+  // So does the Relief's: under the plot it wrapped to three lines of
+  // small type and pushed the panel taller each time the pointer came on.
+  useStatusReadout(kind === "relief" ? reliefInfo : profileInfo);
+  const info = kind === "profile" || kind === "relief" ? null : readout(kind, channel, data, hist, at, { inkHist: histInk, inkParade: paradeInk });
   // The clipping figures keep meaning shadows (▼, level 0) and
   // highlights (▲, the top level) in every face. They sit in the order
   // the histogram's axis runs, so on the CMY face, where black is 100%
@@ -1018,7 +1040,7 @@ pushed a picker's width to the right of everything else in the panel.
           apply. The harmony wheel is the exception: it has a row of its
           own directly below, so reserving this one as well left a band
           of nothing between the kind buttons and its controls. */}
-      {!fill && kind !== "harmony" && (
+      {!fill && kind !== "harmony" && kind !== "relief" && (
         <div style={{ display: "flex", gap: 4, padding: "0 0 6px" }}>
           {(kind === "waveform" || kind === "parade") && (
             <EvChip on={evLines} onToggle={() => setEvLines((v) => !v)} />
@@ -1103,6 +1125,8 @@ the buttons got smaller.*/}
         </div>
       )}
 
+      {kind === "relief" && <ReliefControls relief={relief} fill={fill} metrics={box} canChange={!!dispatch} />}
+
       {/* flex: none in the panel, and deliberately. The Adjustments
           column is a flex column, so a plain `height` here is only a
           starting size: the box shrinks from it, and in a full panel it
@@ -1177,6 +1201,22 @@ the buttons got smaller.*/}
             cursor: "crosshair",
           }}
         />
+        {kind === "relief" && (
+          <ReliefPlot
+            ref={relief.handle}
+            frame={data}
+            before={beforeRaw}
+            settings={relief.settings}
+            picking={relief.picking}
+            onPicked={() => relief.setPicking(false)}
+            onReadout={setReliefInfo}
+            mark={state.relief?.mark ?? null}
+            probe={state.relief?.probe ?? null}
+            onMark={(at) => dispatch?.({ type: "set_relief", patch: { mark: at } })}
+            onTurned={() => relief.setLook("perspective")}
+            numbered={fill}
+          />
+        )}
       </div>
 
       {/* The status row: what is under the cursor when there is a cursor,

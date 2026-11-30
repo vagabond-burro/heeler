@@ -991,6 +991,7 @@ export function initialState(): State {
     profileEdit: false,
     profileLine: null,
     profileHover: null,
+    relief: { on: false, before: false, mark: null, probe: null },
     profileRadius: 0,
     profileBand: false,
     inspectPoint: null,
