@@ -34,4 +34,8 @@ pub(crate) struct ExportOptions<'a> {
     pub scale_percent: Option<f32>,
     pub allow_overwrite: bool,
     pub dpi: u32,
+    /// The color space the file's pixels are written in, for the
+    /// containers that are display-referred (JPEG, PNG, WebP, the
+    /// 16-bit TIFF); the scene-linear ones keep the working space.
+    pub space: heeler_io::OutputSpace,
 }

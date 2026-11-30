@@ -149,15 +149,15 @@ pub fn encode_jpeg_fast(buf: &ImageBuf, quality: u8) -> Result<Vec<u8>, IoError>
         return Err(MemoryError::Geometry("encoder pixels".into()).into());
     }
     let rgb = srgb_rows(buf)?;
-    compress(&rgb, buf.width, buf.height, quality)
+    compress(&rgb, buf.width, buf.height, quality, icc::srgb_profile())
 }
 
 /// Packed 8-bit RGB rows to a JPEG. A libjpeg error (it raises them
 /// through error_exit, which would otherwise exit the process) unwinds
 /// to the catch here and comes back as an IoError.
-pub(crate) fn compress(rgb: &[u8], w: usize, h: usize, quality: u8) -> Result<Vec<u8>, IoError> {
+pub(crate) fn compress(rgb: &[u8], w: usize, h: usize, quality: u8, profile: &[u8]) -> Result<Vec<u8>, IoError> {
     assert!(rgb.len() >= w * h * 3, "fewer rows than the frame");
-    let icc = icc_segment(icc::srgb_profile());
+    let icc = icc_segment(profile);
     let quality = quality.clamp(1, 100) as c_int;
 
     let mut err: jpeg_error_mgr = unsafe { std::mem::zeroed() };
@@ -398,7 +398,7 @@ mod tests {
     /// The image crate's encoder, which encode_jpeg used before 2026.6.
     fn old_encoder(img: &ImageBuf, quality: u8) -> Vec<u8> {
         let data = crate::to_srgb_u8(img, false).unwrap();
-        crate::jpeg_from_rgb8_scalar(&data, img.width, img.height, quality).unwrap()
+        crate::jpeg_from_rgb8_scalar(&data, img.width, img.height, quality, crate::OutputSpace::Srgb).unwrap()
     }
 
     #[test]
@@ -496,7 +496,7 @@ mod tests {
         // Past the guard above, libjpeg itself refuses an empty image
         // (JERR_EMPTY_IMAGE) through error_exit, whose default handler
         // would end the process.
-        let e = compress(&[], 0, 0, 94).unwrap_err().to_string();
+        let e = compress(&[], 0, 0, 94, icc::srgb_profile()).unwrap_err().to_string();
         assert!(e.contains("libjpeg error"), "{e}");
         // And the encoder is whole afterwards.
         assert!(encode_jpeg_fast(&frame(16, 16), 94).is_ok());

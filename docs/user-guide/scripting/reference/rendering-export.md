@@ -66,6 +66,7 @@ heeler.export_images(
     keep_metadata: bool = True,
     matte: bool = False,
     dpi: float | None = None,
+    space: str | None = None,
 )
 ```
 
@@ -82,6 +83,7 @@ Runs the same per-image export pipeline as the Export panel.
 - `keep_metadata`: retain supported EXIF/camera metadata when `True`.
 - `matte`: place the graph's Smart mask into the alpha channel. It applies to PNG, PNG 16, and TIFF (16-bit and 32-bit float) output.
 - `dpi`: print resolution in dots per inch, 300 when omitted. Finite numbers round to the nearest whole number and clamp to 1 through 65535. NaN and infinity use the default. It changes declared print size without changing pixels. Heeler does not apply this setting to DNG or EXR exports.
+- `space`: the color space the files are written in, with its profile embedded: `"srgb"` (the default when omitted), `"p3"` for Display P3 or `"rec2020"` for Rec. 2020. A name that is none of these exports sRGB. It applies to JPEG, WebP, PNG, PNG 16 and the 16-bit TIFF; the scene-linear formats (`"tiff32"`, `"dng"`) keep the working space.
 
 **Returns:** `{"written": list[str], "failed": list[dict]}`. Each failure dictionary has `name` and `error`. Duplicate generated names receive `-2`, `-3`, and later suffixes rather than overwriting.
 

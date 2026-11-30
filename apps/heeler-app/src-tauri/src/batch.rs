@@ -224,6 +224,7 @@ fn export_one(
     keep_metadata: bool,
     matte: bool,
     dpi: u32,
+    space: heeler_io::OutputSpace,
     taken: &mut std::collections::HashSet<String>,
 ) -> Result<String, String> {
     let (name, path, stars, flag) = {
@@ -304,6 +305,7 @@ fn export_one(
             // Batch mode has no dialog either; a taken name moves aside.
             allow_overwrite: false,
             dpi,
+            space,
         },
         |level, msg| eprintln!("export {level}: {name}: {msg}"),
     )
@@ -329,6 +331,8 @@ fn export_run(state: &BatchState, params: &serde_json::Value) -> Result<serde_js
     let matte = params.get("matte").and_then(|m| m.as_bool()).unwrap_or(false);
     // The print resolution the files declare, as the export panel's.
     let dpi = heeler_io::resolution::normalize_dpi(params.get("dpi").and_then(|d| d.as_f64()));
+    // The color space the files are written in: srgb, p3 or rec2020.
+    let space = heeler_io::OutputSpace::from_id(params.get("space").and_then(|s| s.as_str()).unwrap_or(""));
 
     // The run's targets: the ids asked for, or the open image, the way
     // the panel exports the selection or falls back to the active one.
@@ -350,7 +354,7 @@ fn export_run(state: &BatchState, params: &serde_json::Value) -> Result<serde_js
     for (i, id) in ids.iter().enumerate() {
         match export_one(
             state, id, i, total, dir, ext, template, format, quality, max_edge, keep_metadata,
-            matte, dpi, &mut taken,
+            matte, dpi, space, &mut taken,
         ) {
             Ok(dest) => written.push(dest),
             Err(e) => failed.push(serde_json::json!({ "name": id, "error": e })),

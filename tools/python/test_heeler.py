@@ -178,6 +178,14 @@ class ClientContract(unittest.TestCase):
         heeler.export_images("/tmp/default")
         self.assertNotIn("dpi", self.last_call()[1])
 
+    def test_export_carries_a_requested_color_space(self):
+        heeler.export_images("/tmp/out", space="rec2020")
+        method, params = self.last_call()
+        self.assertEqual(method, "export.run")
+        self.assertEqual(params["space"], "rec2020")
+        heeler.export_images("/tmp/default")
+        self.assertNotIn("space", self.last_call()[1])
+
     def test_export_speaks_the_panels_vocabulary(self):
         heeler.export_images("/tmp/out", ids=["a", "b"], format="tiff", max_edge=2048)
         method, params = self.last_call()

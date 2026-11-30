@@ -60,19 +60,20 @@ fn a_streamed_export_writes_the_whole_exports_file() {
     let graph: UiGraph = serde_json::from_str(include_str!("../tests/fixtures/finish_object_mask.json")).unwrap();
     let photo = photograph(237, 163);
     let dir = tempfile::tempdir().unwrap();
-    let write = |rows: usize, name: &str, format: &str, max_edge: Option<u32>| -> (Vec<u8>, usize) {
+    let write_in = |space: heeler_io::OutputSpace, rows: usize, name: &str, format: &str, max_edge: Option<u32>| -> (Vec<u8>, usize) {
         EXPORT_BAND_ROWS.with(|r| r.set(rows));
-        let dest = dir.path().join(format!("{rows}-{name}"));
+        let dest = dir.path().join(format!("{}-{rows}-{name}", space.id()));
         let written = finish_export(
             crate::ExportInput { graph: &graph, source_path: None, source: photo.clone(), smart: &HashMap::new(), keywords: &[], alpha: None, layers: Vec::new(), beauty: None, rows: None },
             &dest,
-            crate::ExportOptions { format, quality: 87, max_edge, keep_metadata: false, matte: false, scale_percent: None, allow_overwrite: false, dpi: heeler_io::DEFAULT_DPI },
+            crate::ExportOptions { format, quality: 87, max_edge, keep_metadata: false, matte: false, scale_percent: None, allow_overwrite: false, dpi: heeler_io::DEFAULT_DPI, space },
             |_, _| {},
         );
         let bands = EXPORT_BANDS_MADE.with(|b| b.get());
         EXPORT_BAND_ROWS.with(|r| r.set(0));
         (std::fs::read(written.unwrap()).unwrap(), bands)
     };
+    let write = |rows: usize, name: &str, format: &str, max_edge: Option<u32>| write_in(heeler_io::OutputSpace::Srgb, rows, name, format, max_edge);
     for (name, format, max_edge, streams) in [
         ("a.jpg", "jpeg", None, true),
         ("a.png", "png", None, true),
@@ -88,6 +89,21 @@ fn a_streamed_export_writes_the_whole_exports_file() {
         assert!(banded == whole, "{name}: the streamed file differs from the whole export's");
         if streams {
             assert_eq!(bands, 163usize.div_ceil(13), "{name}: streamed in bands of 13 rows");
+        }
+        // In a wider space the two paths still write one file: another
+        // file than sRGB's where the container is display-referred, and
+        // the same one where it is scene-linear.
+        for space in [heeler_io::OutputSpace::DisplayP3, heeler_io::OutputSpace::Rec2020] {
+            let (wide, _) = write_in(space, usize::MAX, name, format, max_edge);
+            let (wide_banded, _) = write_in(space, 13, name, format, max_edge);
+            assert!(wide_banded == wide, "{name} in {space:?}: the streamed file differs from the whole export's");
+            let linear = matches!(format, "dng" | "tiff32");
+            assert_eq!(wide == whole, linear, "{name} in {space:?}");
+            // Where the container holds the profile as it is (a PNG
+            // deflates its own, a WebP is tried in heeler-io).
+            if matches!(format, "jpeg" | "tiff") {
+                assert!(wide.windows(space.profile().len()).any(|w| w == space.profile()), "{name} carries the {space:?} profile");
+            }
         }
     }
 }
@@ -108,7 +124,7 @@ fn a_photograph_kept_as_its_codes_streams_the_same_file() {
     }
     for (what, ui) in [("as sent", &graph), ("every node on", &on)] {
         EXPORT_BAND_ROWS.with(|r| r.set(13));
-        let file = |source: Arc<ImageBuf>, rows| render_export_streamed(ui, source, &HashMap::new(), heeler_io::band_sink::SinkFormat::Png16, 0, rows).unwrap().expect("streams").png16().unwrap();
+        let file = |source: Arc<ImageBuf>, rows| render_export_streamed(ui, source, &HashMap::new(), heeler_io::band_sink::SinkFormat::Png16, heeler_io::OutputSpace::Srgb, 0, rows).unwrap().expect("streams").png16().unwrap();
         let want = file(whole.clone(), None);
         let kept = heeler_io::decode_rows_with(&path, heeler_io::RawSourceOpts::default()).unwrap().expect("kept");
         let got = file(Arc::new(ImageBuf { width: whole.width, height: whole.height, data: Vec::new() }), Some(kept));
@@ -192,7 +208,7 @@ fn measure_a_heavy_48_mp_export() {
             (photo(), None)
         };
         let started = std::time::Instant::now();
-        let sink = render_export_streamed(&graph, photo, &HashMap::new(), heeler_io::band_sink::SinkFormat::Jpeg, 0, kept).unwrap().expect("streams");
+        let sink = render_export_streamed(&graph, photo, &HashMap::new(), heeler_io::band_sink::SinkFormat::Jpeg, heeler_io::OutputSpace::Srgb, 0, kept).unwrap().expect("streams");
         let rendered = started.elapsed();
         let bands = EXPORT_BANDS_MADE.with(|b| b.get());
         let (w, h) = sink.size();
@@ -279,4 +295,47 @@ fn the_alpha_and_layers_render_with_the_beauty_in_bands() {
             assert_eq!(a.alpha.as_ref().map(bits_of), b.alpha.as_ref().map(bits_of), "{name}: layer {} alpha", a.name);
         }
     }
+}
+
+/// A color outside Rec. 709 through the Tone Profile every photograph
+/// starts with, written in each space and read back through the profile
+/// the file carries: sRGB cuts it to the edge of its triangle, and the
+/// wider spaces hand back a color still outside it.
+#[test]
+fn a_wide_export_keeps_a_color_the_tone_profile_carried() {
+    let mut graph: UiGraph = serde_json::from_str(include_str!("../tests/fixtures/finish_object_mask.json")).unwrap();
+    let on = ["heeler.image_source", "heeler.group", "heeler.merge", "heeler.tone_profile", "heeler.output"];
+    for n in graph.nodes.iter_mut() {
+        n.enabled = on.contains(&n.node_type.as_str());
+    }
+    // The Rec. 2020 green at a third of its full light, in Rec. 709.
+    let mut photo = ImageBuf::new(48, 32);
+    for px in photo.data.chunks_exact_mut(4) {
+        px.copy_from_slice(&[-0.196, 0.378, -0.033, 1.0]);
+    }
+    let photo = Arc::new(photo);
+    let dir = tempfile::tempdir().unwrap();
+    let read = |space: heeler_io::OutputSpace| -> [f32; 3] {
+        let dest = dir.path().join(format!("{}.png", space.id()));
+        let written = finish_export(
+            crate::ExportInput { graph: &graph, source_path: None, source: photo.clone(), smart: &HashMap::new(), keywords: &[], alpha: None, layers: Vec::new(), beauty: None, rows: None },
+            &dest,
+            crate::ExportOptions { format: "png16", quality: 90, max_edge: None, keep_metadata: false, matte: false, scale_percent: None, allow_overwrite: true, dpi: heeler_io::DEFAULT_DPI, space },
+            |_, _| {},
+        )
+        .unwrap();
+        let back = heeler_io::decode_any(std::path::Path::new(&written)).unwrap();
+        let p = &back.data[(16 * 48 + 24) * 4..];
+        [p[0], p[1], p[2]]
+    };
+    let srgb = read(heeler_io::OutputSpace::Srgb);
+    let p3 = read(heeler_io::OutputSpace::DisplayP3);
+    let rec = read(heeler_io::OutputSpace::Rec2020);
+    // Sixteen bits and the profile's table leave a rounding either side
+    // of zero.
+    assert!(srgb[0] > -1e-3 && srgb[2] > -1e-3, "sRGB holds nothing outside itself: {srgb:?}");
+    assert!(p3[0] < -0.1, "Display P3 keeps what it reaches: {p3:?}");
+    assert!(rec[0] < p3[0] - 0.1 && rec[2] < -0.02, "Rec. 2020 keeps more: {rec:?}");
+    // The sample that was never under zero is the same light in all three.
+    assert!((srgb[1] - rec[1]).abs() < 0.02 && (srgb[1] - p3[1]).abs() < 0.02, "{srgb:?} {p3:?} {rec:?}");
 }

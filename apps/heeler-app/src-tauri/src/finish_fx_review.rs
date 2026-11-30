@@ -105,6 +105,7 @@ fn every_adjustment_mask_writes_to_exr_and_tiff_without_an_adjustment_picture() 
                     scale_percent: None,
                     allow_overwrite: true,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |_,_|{},
             ).unwrap();
@@ -174,6 +175,7 @@ fn every_effect_writes_its_alpha_to_exr_and_tiff() {
                     scale_percent: None,
                     allow_overwrite: true,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |_,_|{},
             ).unwrap();

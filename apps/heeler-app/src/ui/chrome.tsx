@@ -7,7 +7,7 @@ import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react
 import { panePropsEqual } from "./viewmemo";
 import { createPortal } from "react-dom";
 import type { Mode, State, TreeNode } from "../state";
-import { exportDpi, photoFlipBlocked, photoFlips, photoTurnBlocked, layerMaskToggleTarget } from "../state";
+import { EXPORT_SPACES, exportDpi, exportSpace, photoFlipBlocked, photoFlips, photoTurnBlocked, layerMaskToggleTarget } from "../state";
 import { ART_CONTENT_KINDS, ART_KINDS, CINEMA_FROM, CROP_RATIOS, DOC_SEL_ID, cropRatioList, LAYER_MASK_TYPES, SELECT_METHODS, availableMaskTypes, activeSelectionMask, bakeable, filtersActive, folderHasEdits, parseAspect, selectionHasContent, selectionLoadSource, stackAppendTargets, taggingTargets, thumbCell, visibleImages, duplicable } from "../state";
 import { layerActionHint, layerActions, maskToggleItem } from "../layeractions";
 import { bakeMaskRaster } from "../bridge";
@@ -25,6 +25,7 @@ import { linkHint, linkPhotos, unlinkPhotos } from "../links";
 import { LinkIcon } from "./linkicon";
 import { quickExport } from "../export";
 import { TrackSlider, ValueField } from "./track";
+import { MenuField } from "./menufield";
 import exportResolution from "../../../../crates/heeler-io/export-resolution.json";
 import { DateRangeFields, ShotDateRunner } from "./datefields";
 import { TakeRangeFields } from "./takefields";
@@ -2231,6 +2232,7 @@ function ExportButton({ state, dispatch }: { state: State; dispatch: D }) {
         scalePercent: p.quickResize === "percent" ? p.quickPercent : null,
         keepMetadata: p.exportKeepMetadata ?? true,
         dpi: exportDpi(p.quickDpi),
+        space: exportSpace(p.quickSpace),
       }));
       if (path) logMsg("info", `Exported ${path}`);
     } catch (e) {
@@ -2368,6 +2370,19 @@ sure its in the quick export").*/}
               display={String}
               step={1}
               onCommit={(v) => setPref({ quickDpi: exportDpi(v) })}
+            />
+          </div>
+          {/* The space the file's colors are written in, as the Export
+              panel's. */}
+          <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 8 }}>
+            <span style={{ fontSize: 10, color: "var(--text-faint)", width: 44 }}>Color</span>
+            <MenuField
+              testid="quick-space"
+              label="Quick export color space"
+              hint="The color space the file is written in, with its profile. sRGB suits every screen; choose a wider one when the destination asks for it"
+              value={exportSpace(p.quickSpace)}
+              options={EXPORT_SPACES}
+              onChange={(space) => setPref({ quickSpace: exportSpace(space) })}
             />
           </div>
           <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>

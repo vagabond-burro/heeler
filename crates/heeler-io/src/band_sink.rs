@@ -22,7 +22,7 @@ use heeler_engine::memory;
 use heeler_engine::{EngineError, ImageBuf, SourceImage, Value};
 use heeler_graph::Graph;
 
-use crate::{linear_to_srgb, srgb_u8, Exif, IoError, TiffExportOptions};
+use crate::{linear_to_srgb, srgb_u8, Exif, IoError, OutputSpace, TiffExportOptions};
 
 /// What a sink writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,7 @@ pub struct BandSink {
     linear: Vec<f32>,
     alpha: bool,
     peak: f32,
+    space: OutputSpace,
 }
 
 impl BandSink {
@@ -85,7 +86,17 @@ impl BandSink {
             SinkFormat::Dng => (Vec::new(), memory::vector(memory::bytes(width, height, 3, 1)?, 0.0f32, "export samples")?),
             _ => (memory::vector(memory::bytes(width, height, format.bytes_per_pixel(), 1)?, 0u8, "export samples")?, Vec::new()),
         };
-        Ok(BandSink { format, width, height, rows: 0, samples, linear, alpha: false, peak: 0.0 })
+        Ok(BandSink { format, width, height, rows: 0, samples, linear, alpha: false, peak: 0.0, space: OutputSpace::Srgb })
+    }
+
+    /// The sink writing its colors in `space`, for the formats whose
+    /// samples are display-referred; the scene-linear DNG keeps the
+    /// working space. Set before the first band.
+    pub fn in_space(mut self, space: OutputSpace) -> BandSink {
+        if self.format != SinkFormat::Dng {
+            self.space = space;
+        }
+        self
     }
 
     /// The next band's rows, which must start where the last band ended.
@@ -107,23 +118,27 @@ impl BandSink {
         };
         let at = y0 * w;
         let end = (y0 + band.height) * w;
+        let m = self.space.from_working();
         match self.format {
             // to_srgb_u8, without and with the alpha.
             SinkFormat::Jpeg => px(&mut self.samples[at * 3..end * 3], 3, &|s, o| {
+                let v = OutputSpace::rgb(m, s);
                 for c in 0..3 {
-                    o[c] = srgb_u8(s[c]);
+                    o[c] = srgb_u8(v[c]);
                 }
             }),
             SinkFormat::Png8 | SinkFormat::Webp => px(&mut self.samples[at * 4..end * 4], 4, &|s, o| {
+                let v = OutputSpace::rgb(m, s);
                 for c in 0..3 {
-                    o[c] = srgb_u8(s[c]);
+                    o[c] = srgb_u8(v[c]);
                 }
                 o[3] = (s[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             }),
             // encode_png16's samples, in native byte order.
             SinkFormat::Png16 => px(&mut self.samples[at * 8..end * 8], 8, &|s, o| {
+                let rgb = OutputSpace::rgb(m, s);
                 for c in 0..3 {
-                    let v = linear_to_srgb(s[c]).clamp(0.0, 1.0);
+                    let v = linear_to_srgb(rgb[c]).clamp(0.0, 1.0);
                     o[c * 2..c * 2 + 2].copy_from_slice(&((v * 65535.0).round() as u16).to_ne_bytes());
                 }
                 let a = (s[3].clamp(0.0, 1.0) * 65535.0).round() as u16;
@@ -133,8 +148,9 @@ impl BandSink {
             // when no pixel had one.
             SinkFormat::Tiff16 => {
                 px(&mut self.samples[at * 8..end * 8], 8, &|s, o| {
+                    let rgb = OutputSpace::rgb(m, s);
                     for c in 0..3 {
-                        let v = linear_to_srgb(s[c].clamp(0.0, 1.0));
+                        let v = linear_to_srgb(rgb[c].clamp(0.0, 1.0));
                         o[c * 2..c * 2 + 2].copy_from_slice(&((v * 65535.0).round() as u16).to_le_bytes());
                     }
                     let a = s[3].clamp(0.0, 1.0);
@@ -167,28 +183,28 @@ impl BandSink {
     pub fn jpeg(self, quality: u8) -> Result<Vec<u8>, IoError> {
         self.expect(SinkFormat::Jpeg)?;
         let _job = memory::Job::admit(self.format.encoding_bytes(self.width, self.height)?, "streamed image encoding and output")?;
-        crate::jpeg_from_rgb8(&self.samples, self.width, self.height, quality)
+        crate::jpeg_from_rgb8(&self.samples, self.width, self.height, quality, self.space)
     }
 
     /// The 8-bit PNG.
     pub fn png8(self) -> Result<Vec<u8>, IoError> {
         self.expect(SinkFormat::Png8)?;
         let _job = memory::Job::admit(self.format.encoding_bytes(self.width, self.height)?, "streamed image encoding and output")?;
-        crate::png_from_samples(&self.samples, self.width, self.height, image::ExtendedColorType::Rgba8)
+        crate::png_from_samples(&self.samples, self.width, self.height, image::ExtendedColorType::Rgba8, self.space)
     }
 
     /// The 16-bit PNG.
     pub fn png16(self) -> Result<Vec<u8>, IoError> {
         self.expect(SinkFormat::Png16)?;
         let _job = memory::Job::admit(self.format.encoding_bytes(self.width, self.height)?, "streamed image encoding and output")?;
-        crate::png_from_samples(&self.samples, self.width, self.height, image::ExtendedColorType::Rgba16)
+        crate::png_from_samples(&self.samples, self.width, self.height, image::ExtendedColorType::Rgba16, self.space)
     }
 
     /// The WebP, at `quality` 1 to 100.
     pub fn webp(self, quality: u8) -> Result<Vec<u8>, IoError> {
         self.expect(SinkFormat::Webp)?;
         let _job = memory::Job::admit(self.format.encoding_bytes(self.width, self.height)?, "streamed image encoding and output")?;
-        crate::webp_from_rgba8(&self.samples, self.width, self.height, quality)
+        crate::webp_from_rgba8(&self.samples, self.width, self.height, quality, self.space)
     }
 
     /// The 16-bit TIFF export.
@@ -205,7 +221,7 @@ impl BandSink {
             }
             self.samples.truncate(n * 6);
         }
-        crate::bake::tiff16_export_from_pixels(&self.samples, self.width, self.height, self.alpha, options.exif, options.xmp, options.dpi)
+        crate::bake::tiff16_export_from_pixels(&self.samples, self.width, self.height, self.alpha, options.exif, options.xmp, options.dpi, self.space)
     }
 
     /// The scene-linear DNG.
@@ -344,9 +360,22 @@ pub fn render_into_sink(
     band_rows: usize,
     format: SinkFormat,
 ) -> Result<Option<(BandSink, BandedReport)>, IoError> {
+    render_into_sink_in(graph, terminal, sources, band_rows, format, OutputSpace::Srgb)
+}
+
+/// render_into_sink with the sink writing its colors in `space`
+/// (BandSink::in_space).
+pub fn render_into_sink_in(
+    graph: &Graph,
+    terminal: &str,
+    sources: &HashMap<String, SourceImage>,
+    band_rows: usize,
+    format: SinkFormat,
+    space: OutputSpace,
+) -> Result<Option<(BandSink, BandedReport)>, IoError> {
     let Some((w, h, kept)) = sink_bytes(graph, terminal, sources, format)? else { return Ok(None) };
     let _job = memory::Job::admit(kept, "export samples")?;
-    let mut sink = BandSink::new(format, w, h)?;
+    let mut sink = BandSink::new(format, w, h)?.in_space(space);
     let mut failed: Option<IoError> = None;
     let rendered = banded::render_banded(graph, &[terminal], sources, band_rows, &mut |_, y0, v| match v {
         Value::Image(band) => sink.put(y0, &band).map_err(|e| {
@@ -440,8 +469,8 @@ mod tests {
             .collect()
     }
 
-    fn sink(format: SinkFormat, img: &ImageBuf) -> BandSink {
-        let mut s = BandSink::new(format, img.width, img.height).unwrap();
+    fn sink(format: SinkFormat, img: &ImageBuf, space: OutputSpace) -> BandSink {
+        let mut s = BandSink::new(format, img.width, img.height).unwrap().in_space(space);
         for (y, b) in bands(img, 7) {
             s.put(y, &b).unwrap();
         }
@@ -454,16 +483,39 @@ mod tests {
     fn a_band_sink_writes_the_whole_frames_file() {
         for opaque in [true, false] {
             let img = frame(53, 38, opaque);
-            assert_eq!(sink(SinkFormat::Jpeg, &img).jpeg(88).unwrap(), crate::encode_jpeg(&img, 88).unwrap(), "jpeg");
-            assert_eq!(sink(SinkFormat::Png8, &img).png8().unwrap(), crate::encode_png(&img).unwrap(), "png8");
-            assert_eq!(sink(SinkFormat::Png16, &img).png16().unwrap(), crate::encode_png16(&img).unwrap(), "png16");
-            assert_eq!(sink(SinkFormat::Webp, &img).webp(80).unwrap(), crate::encode_webp(&img, 80).unwrap(), "webp");
+            assert_eq!(sink(SinkFormat::Jpeg, &img, OutputSpace::Srgb).jpeg(88).unwrap(), crate::encode_jpeg(&img, 88).unwrap(), "jpeg");
+            assert_eq!(sink(SinkFormat::Png8, &img, OutputSpace::Srgb).png8().unwrap(), crate::encode_png(&img).unwrap(), "png8");
+            assert_eq!(sink(SinkFormat::Png16, &img, OutputSpace::Srgb).png16().unwrap(), crate::encode_png16(&img).unwrap(), "png16");
+            assert_eq!(sink(SinkFormat::Webp, &img, OutputSpace::Srgb).webp(80).unwrap(), crate::encode_webp(&img, 80).unwrap(), "webp");
             assert_eq!(
-                sink(SinkFormat::Tiff16, &img).tiff16(Default::default()).unwrap(),
+                sink(SinkFormat::Tiff16, &img, OutputSpace::Srgb).tiff16(Default::default()).unwrap(),
                 crate::encode_tiff16_export(&img, Default::default()).unwrap(),
                 "tiff16, opaque {opaque}"
             );
-            assert_eq!(sink(SinkFormat::Dng, &img).dng(None, None).unwrap(), crate::encode_dng_with_xmp(&img, None, None).unwrap(), "dng");
+            assert_eq!(sink(SinkFormat::Dng, &img, OutputSpace::Srgb).dng(None, None).unwrap(), crate::encode_dng_with_xmp(&img, None, None).unwrap(), "dng");
+        }
+    }
+
+    /// The same in a wider space: the sink's file is the whole-frame
+    /// encoder's in that space, and the DNG, scene-linear, takes none.
+    #[test]
+    fn a_band_sink_in_a_wider_space_writes_the_whole_frames_file() {
+        for space in [OutputSpace::DisplayP3, OutputSpace::Rec2020] {
+            for opaque in [true, false] {
+                let img = frame(53, 38, opaque);
+                let sink = |format| sink(format, &img, space);
+                assert_eq!(sink(SinkFormat::Jpeg).jpeg(88).unwrap(), crate::encode_jpeg_in(&img, 88, space).unwrap(), "jpeg");
+                assert_eq!(sink(SinkFormat::Png8).png8().unwrap(), crate::encode_png_in(&img, space).unwrap(), "png8");
+                assert_eq!(sink(SinkFormat::Png16).png16().unwrap(), crate::encode_png16_in(&img, space).unwrap(), "png16");
+                assert_eq!(sink(SinkFormat::Webp).webp(80).unwrap(), crate::encode_webp_in(&img, 80, space).unwrap(), "webp");
+                assert_eq!(
+                    sink(SinkFormat::Tiff16).tiff16(Default::default()).unwrap(),
+                    crate::encode_tiff16_export_in(&img, Default::default(), space).unwrap(),
+                    "tiff16, opaque {opaque}"
+                );
+                assert_eq!(sink(SinkFormat::Dng).dng(None, None).unwrap(), crate::encode_dng_with_xmp(&img, None, None).unwrap(), "dng");
+                assert_ne!(sink(SinkFormat::Png16).png16().unwrap(), crate::encode_png16(&img).unwrap(), "{space:?} is not sRGB");
+            }
         }
     }
 

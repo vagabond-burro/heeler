@@ -911,6 +911,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1047,6 +1048,7 @@ pub(crate) mod tests {
                     scale_percent: None,
                     allow_overwrite: false,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |l, m| log.push(format!("{l}: {m}")),
             )
@@ -1083,6 +1085,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |l, m| log.push(format!("{l}: {m}")),
         )
@@ -1130,6 +1133,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1173,6 +1177,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1342,6 +1347,7 @@ pub(crate) mod tests {
                     scale_percent: None,
                     allow_overwrite: false,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |_, _| {},
             ).unwrap();
@@ -1394,6 +1400,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         ).unwrap();
@@ -1431,6 +1438,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |level, msg| logged.push(format!("{level}: {msg}")),
         )
@@ -1475,6 +1483,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1591,6 +1600,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1658,6 +1668,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1700,6 +1711,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1747,6 +1759,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1794,6 +1807,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -1830,6 +1844,7 @@ pub(crate) mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )

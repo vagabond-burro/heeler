@@ -12,7 +12,7 @@
 // listener awaits handleApiAsync; tests call both without a transport.
 
 import type { Command, ExportSettings, ImageEntry, State } from "./state";
-import { DEFAULT_EXPORT_SETTINGS, exportDpi, freshGraphFor } from "./state";
+import { DEFAULT_EXPORT_SETTINGS, exportDpi, exportSpace, freshGraphFor } from "./state";
 import {
   bakeComposite,
   loadGraph,
@@ -281,6 +281,7 @@ export async function handleApiAsync(
         ...(typeof p.matte === "boolean" ? { matte: p.matte } : {}),
         ...(typeof p.exportLayers === "boolean" ? { exportLayers: p.exportLayers } : {}),
         dpi: exportDpi(typeof p.dpi === "number" ? p.dpi : undefined),
+        ...(typeof p.space === "string" ? { space: exportSpace(p.space) } : {}),
       };
       // The panel's own pipeline: per-image graphs, template naming,
       // collision suffixes, ICC and EXIF treatment, and failures

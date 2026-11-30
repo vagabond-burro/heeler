@@ -13191,6 +13191,9 @@ async fn export_image(
     allow_overwrite: Option<bool>,
     // The print resolution the file declares; absent is 300.
     dpi: Option<u32>,
+    // The color space the file is written in (heeler_io::OutputSpace's
+    // ids); absent is sRGB.
+    space: Option<String>,
 ) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
@@ -13304,6 +13307,7 @@ async fn export_image(
                 // guard costs a suffix.
                 allow_overwrite: allow_overwrite.unwrap_or(false),
                 dpi: dpi.unwrap_or(heeler_io::DEFAULT_DPI),
+                space: heeler_io::OutputSpace::from_id(space.as_deref().unwrap_or("")),
             },
             |level, msg| emit_log(&app, level, format!("{image_id}: {msg}")),
         ))
@@ -20034,6 +20038,8 @@ async fn export_to(
     matte: Option<bool>,
     // The print resolution the file declares; absent is 300.
     dpi: Option<u32>,
+    // The color space the file is written in; absent is sRGB.
+    space: Option<String>,
     // The Export panel's Layers switch: false leaves the graph's Export
     // Layers out of a TIFF or EXR; absent writes them, as before.
     export_layers: Option<bool>,
@@ -20143,6 +20149,7 @@ async fn export_to(
                 // file is somebody's and the export moves to a free name.
                 allow_overwrite: false,
                 dpi: dpi.unwrap_or(heeler_io::DEFAULT_DPI),
+                space: heeler_io::OutputSpace::from_id(space.as_deref().unwrap_or("")),
             },
             |level, msg| emit_log(&app, level, format!("{image_id}: {msg}")),
         ))
@@ -20227,6 +20234,7 @@ fn render_export_streamed(
     source: Arc<ImageBuf>,
     extra: &HashMap<String, SourceImage>,
     format: heeler_io::band_sink::SinkFormat,
+    space: heeler_io::OutputSpace,
     max_edge: usize,
     rows: Option<Arc<dyn heeler_engine::banded::SourceRows>>,
 ) -> Result<Option<heeler_io::band_sink::BandSink>, String> {
@@ -20242,7 +20250,7 @@ fn render_export_streamed(
             .collect(),
         None => HashMap::new(),
     };
-    heeler_engine::banded::with_row_sources(lazy, || render_export_streamed_with(ui, source, extra, format, max_edge))
+    heeler_engine::banded::with_row_sources(lazy, || render_export_streamed_with(ui, source, extra, format, space, max_edge))
 }
 
 fn render_export_streamed_with(
@@ -20250,6 +20258,7 @@ fn render_export_streamed_with(
     source: Arc<ImageBuf>,
     extra: &HashMap<String, SourceImage>,
     format: heeler_io::band_sink::SinkFormat,
+    space: heeler_io::OutputSpace,
     max_edge: usize,
 ) -> Result<Option<heeler_io::band_sink::BandSink>, String> {
     memory::catch(|| {
@@ -20268,7 +20277,7 @@ fn render_export_streamed_with(
         }
         let kept = memory::bytes(w, h, format.bytes_per_pixel(), 1).map_err(|e| e.to_string())?;
         let Some(rows) = export_band_rows(&g, &[terminal.as_str()], &sources, kept)? else { return Ok(None) };
-        match heeler_io::band_sink::render_into_sink(&g, &terminal, &sources, rows, format).map_err(|e| e.to_string())? {
+        match heeler_io::band_sink::render_into_sink_in(&g, &terminal, &sources, rows, format, space).map_err(|e| e.to_string())? {
             Some((sink, report)) => {
                 EXPORT_BANDS_MADE.with(|b| b.set(report.bands));
                 EXPORT_PATH.with(|p| p.set(Some(("streamed", report.bands, rows))));
@@ -20378,7 +20387,7 @@ fn finish_export_admitted(
     mut log: impl FnMut(&str, &str),
 ) -> Result<String, String> {
     let ExportInput { graph, source_path, source, smart, keywords, alpha, layers, beauty, rows } = input;
-    let ExportOptions { format, quality, max_edge, keep_metadata, matte, scale_percent, allow_overwrite, dpi } = options;
+    let ExportOptions { format, quality, max_edge, keep_metadata, matte, scale_percent, allow_overwrite, dpi, space } = options;
     let _job = Job::admit(memory::bytes(source.width, source.height, 1, 64).map_err(|e| e.to_string())?, "export render, resize and encoding").map_err(|e| e.to_string())?;
     // NEVER over the photograph being exported. No flag reaches this,
     // no dialog can authorize it, and it is checked before anything is
@@ -20435,6 +20444,17 @@ fn finish_export_admitted(
     // "png16" matches no arm below, so a 16-bit PNG asked for by a
     // name with no extension was written as a JPEG.
     let ext = export_container(dest, format);
+    // A wider space is for the display-referred containers. The
+    // scene-linear ones (the DNG, the float TIFF, the EXR) hold the
+    // working space's own samples, unclipped, and say so by what they
+    // are; the layers written beside a TIFF stay sRGB.
+    if space != heeler_io::OutputSpace::Srgb {
+        if matches!(ext.as_str(), "dng" | "exr") || (format == "tiff32" && matches!(ext.as_str(), "tif" | "tiff")) {
+            log("info", &format!("this format is scene-linear and keeps the working space; {} was not applied", space.label()));
+        } else if !layers.is_empty() && matches!(ext.as_str(), "tif" | "tiff") {
+            log("info", &format!("the picture is written in {}; the layers beside it are sRGB", space.label()));
+        }
+    }
     // Whether the file written can hold an alpha: by its container, which
     // the extension picks, as the layers go. Asked by the format, a
     // "jpeg" export named .tif wrote a TIFF without its alpha and said
@@ -20455,7 +20475,7 @@ fn finish_export_admitted(
     // samples: the f32 frame is never held, the file is the same.
     let streamed = if beauty.is_none() && alpha.is_none() && !(matte && holds_alpha) && layers.is_empty() && !scale_percent.is_some_and(|p| p > 0.0 && p < 100.0) {
         match streamed_encoding(&ext, format) {
-            Some(sink) => render_export_streamed(graph, source.clone(), smart, sink, max_edge.unwrap_or(0) as usize, rows.clone())?,
+            Some(sink) => render_export_streamed(graph, source.clone(), smart, sink, space, max_edge.unwrap_or(0) as usize, rows.clone())?,
             None => None,
         }
     } else {
@@ -20584,12 +20604,12 @@ fn finish_export_admitted(
                     } else {
                         None
                     };
-                    heeler_io::encode_tiff16_export(&image, heeler_io::TiffExportOptions { exif: exif.as_ref(), xmp: xmp.as_deref(), dpi: dpi })
+                    heeler_io::encode_tiff16_export_in(&image, heeler_io::TiffExportOptions { exif: exif.as_ref(), xmp: xmp.as_deref(), dpi: dpi }, space)
                 }
                 // png16 shares the .png extension, so the format string breaks
                 // the tie the extension cannot.
-                "png" if format == "png16" => heeler_io::encode_png16(&image),
-                "png" => heeler_io::encode_png(&image),
+                "png" if format == "png16" => heeler_io::encode_png16_in(&image, space),
+                "png" => heeler_io::encode_png_in(&image, space),
                 // The DNG's camera record goes in at encode time, the same
                 // bargain the TIFF makes: a metadata-keeping export of a camera
                 // file still says which camera, and a bake (None) writes exactly
@@ -20602,8 +20622,8 @@ fn finish_export_admitted(
                     };
                     heeler_io::encode_dng_with_xmp(&image, exif.as_ref(), xmp.as_deref())
                 }
-                "webp" => heeler_io::encode_webp(&image, quality.clamp(1, 100)),
-                _ => heeler_io::encode_jpeg(&image, quality.clamp(1, 100)),
+                "webp" => heeler_io::encode_webp_in(&image, quality.clamp(1, 100), space),
+                _ => heeler_io::encode_jpeg_in(&image, quality.clamp(1, 100), space),
             }
             .map_err(|e| e.to_string())?;
             (bytes, (image.width, image.height))
@@ -24648,6 +24668,7 @@ mod tests {
                     scale_percent: None,
                     allow_overwrite: false,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |_, _| {},
             ).unwrap_err();
@@ -30218,7 +30239,7 @@ mod tests {
         let export = |dest: &Path| finish_export(
             ExportInput { graph: &graph, source_path: None, source: source.clone(), smart: &HashMap::new(), keywords: &[], alpha: None, layers: Vec::new(), beauty: None, rows: None },
             dest,
-            ExportOptions { format: "jpeg", quality: 90, max_edge: None, keep_metadata: false, matte: false, scale_percent: None, allow_overwrite: true, dpi: heeler_io::DEFAULT_DPI },
+            ExportOptions { format: "jpeg", quality: 90, max_edge: None, keep_metadata: false, matte: false, scale_percent: None, allow_overwrite: true, dpi: heeler_io::DEFAULT_DPI, space: heeler_io::OutputSpace::Srgb },
             |_, _| {},
         );
         EXPORT_BAND_ROWS.with(|r| r.set(usize::MAX));
@@ -35272,6 +35293,7 @@ mod tests {
                         scale_percent: None,
                         allow_overwrite: true,
                         dpi: 240,
+                        space: heeler_io::OutputSpace::Srgb,
                     },
                     |_, _| {},
                 )
@@ -35304,6 +35326,7 @@ mod tests {
                 scale_percent: None,
                 allow_overwrite: true,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         ).unwrap();
@@ -35358,6 +35381,7 @@ mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -35394,6 +35418,7 @@ mod tests {
                 scale_percent: None,
                 allow_overwrite: true,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -35486,6 +35511,7 @@ mod tests {
                     scale_percent: None,
                     allow_overwrite: allow,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |_, _| {},
             )
@@ -35523,6 +35549,7 @@ mod tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -35565,6 +35592,7 @@ mod tests {
                 scale_percent: None,
                 allow_overwrite: true,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -35623,6 +35651,7 @@ mod tests {
                     scale_percent: None,
                     allow_overwrite: true,
                     dpi: heeler_io::DEFAULT_DPI,
+                    space: heeler_io::OutputSpace::Srgb,
                 },
                 |_, _| {},
             )
@@ -35693,6 +35722,7 @@ mod tests {
                 scale_percent: None,
                 allow_overwrite: true,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -38373,6 +38403,7 @@ mod file_depth_tests {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )

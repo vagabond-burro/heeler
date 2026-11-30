@@ -228,7 +228,13 @@ fn wants_alpha(buf: &ImageBuf) -> bool {
 /// A row per task: the arithmetic per sample is the same as one pixel
 /// at a time, so the bytes are too.
 fn srgb16_pixels(buf: &ImageBuf, alpha: bool) -> Result<Vec<u8>, IoError> {
+    pixels16_in(buf, alpha, crate::OutputSpace::Srgb)
+}
+
+/// srgb16_pixels with the colors written in `space`.
+fn pixels16_in(buf: &ImageBuf, alpha: bool, space: crate::OutputSpace) -> Result<Vec<u8>, IoError> {
     use rayon::prelude::*;
+    let m = space.from_working();
     let stride = if alpha { 8 } else { 6 };
     let mut pixels = crate::encode_capacity(buf, stride)?;
     let count = heeler_engine::memory::bytes(buf.width, buf.height, 1, stride)?;
@@ -238,8 +244,9 @@ fn srgb16_pixels(buf: &ImageBuf, alpha: bool) -> Result<Vec<u8>, IoError> {
     }
     pixels.par_chunks_mut(buf.width * stride).zip(buf.data.par_chunks(buf.width * 4)).for_each(|(row, src)| {
         for (px, s) in row.chunks_exact_mut(stride).zip(src.chunks_exact(4)) {
+            let rgb = crate::OutputSpace::rgb(m, s);
             for c in 0..3 {
-                let v = linear_to_srgb(s[c].clamp(0.0, 1.0));
+                let v = linear_to_srgb(rgb[c].clamp(0.0, 1.0));
                 px[c * 2..c * 2 + 2].copy_from_slice(&((v * 65535.0).round() as u16).to_le_bytes());
             }
             if alpha {
@@ -285,7 +292,13 @@ fn encode_tiff16_admitted(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
 /// record into the encoded bytes after the fact; a TIFF's metadata lives
 /// in its own directory structure, so it is written on the way out.
 pub fn encode_tiff16_export(buf: &ImageBuf, options: TiffExportOptions<'_>) -> Result<Vec<u8>, IoError> {
-    heeler_engine::memory::catch(|| encode_tiff16_export_admitted(buf, options.exif, options.xmp, options.dpi)).map_err(IoError::from).and_then(|v| v)
+    encode_tiff16_export_in(buf, options, crate::OutputSpace::Srgb)
+}
+
+/// encode_tiff16_export with the colors written in `space` and its
+/// profile embedded.
+pub fn encode_tiff16_export_in(buf: &ImageBuf, options: TiffExportOptions<'_>, space: crate::OutputSpace) -> Result<Vec<u8>, IoError> {
+    heeler_engine::memory::catch(|| encode_tiff16_export_admitted(buf, options.exif, options.xmp, options.dpi, space)).map_err(IoError::from).and_then(|v| v)
 }
 
 /// Metadata and print settings for a display-referred TIFF export.
@@ -302,24 +315,25 @@ impl Default for TiffExportOptions<'_> {
     }
 }
 
-fn encode_tiff16_export_admitted(buf: &ImageBuf, exif: Option<&Exif>, xmp: Option<&str>, dpi: u32) -> Result<Vec<u8>, IoError> {
+fn encode_tiff16_export_admitted(buf: &ImageBuf, exif: Option<&Exif>, xmp: Option<&str>, dpi: u32, space: crate::OutputSpace) -> Result<Vec<u8>, IoError> {
     let _job = heeler_engine::memory::Job::admit(heeler_engine::memory::sum([heeler_engine::memory::bytes(buf.width, buf.height, 1, 32)?, 64 * 1024])?, "TIFF/DNG encode and metadata")?;
     if buf.width == 0 || buf.height == 0 {
         return Err(IoError::UnsupportedFormat);
     }
     strip_len(buf.width, buf.height)?;
     let alpha = wants_alpha(buf);
-    let pixels = srgb16_pixels(buf, alpha)?;
-    tiff16_export_from_pixels(&pixels, buf.width, buf.height, alpha, exif, xmp, dpi)
+    let pixels = pixels16_in(buf, alpha, space)?;
+    tiff16_export_from_pixels(&pixels, buf.width, buf.height, alpha, exif, xmp, dpi, space)
 }
 
 /// The export TIFF of display-referred 16-bit samples (little-endian,
 /// RGB or with an alpha), `width` by `height`: what the 16-bit TIFF
 /// export and a band sink's TIFF (band_sink.rs) write.
-pub(crate) fn tiff16_export_from_pixels(pixels: &[u8], width: usize, height: usize, alpha: bool, exif: Option<&Exif>, xmp: Option<&str>, dpi: u32) -> Result<Vec<u8>, IoError> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tiff16_export_from_pixels(pixels: &[u8], width: usize, height: usize, alpha: bool, exif: Option<&Exif>, xmp: Option<&str>, dpi: u32, space: crate::OutputSpace) -> Result<Vec<u8>, IoError> {
     let mut fields = common(width, height, pixels.len(), 2, if alpha { 4 } else { 3 }, 16, 1); // RGB
     fields.push(ascii(270, "Exported by Heeler"));
-    fields.push(undefined(34675, crate::icc::srgb_profile()));
+    fields.push(undefined(34675, space.profile()));
     // Print pipelines read their resolution and their camera from the
     // FIRST directory; the Exif one only holds the shooting details.
     // Orientation and Software are already in common(), so they are not

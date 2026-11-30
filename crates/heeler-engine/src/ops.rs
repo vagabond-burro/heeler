@@ -1567,6 +1567,32 @@ fn shoulder(d: f32, amount: f32) -> f32 {
     knee + span * (1.0 - (-(d - knee) / span).exp())
 }
 
+/// A tone curve carried below zero. A color outside Rec. 709 is a sample
+/// under zero here, and a curve from scene light to display has nothing
+/// to say about it: cut off at zero, the color is pulled onto the edge
+/// of the triangle and a wider export has nothing left to keep. The
+/// curve is mirrored through its own black instead, so a sample as far
+/// under zero as another is over it moves as far the other way. At zero
+/// and above it is `f` itself, to the bit, so no color inside Rec. 709
+/// moves; and it stays continuous and rising across zero, whatever
+/// black the curve has.
+#[inline]
+fn carried_below_zero(v: f32, f: impl Fn(f32) -> f32) -> f32 {
+    if v < 0.0 {
+        2.0 * f(0.0) - f(-v)
+    } else {
+        f(v)
+    }
+}
+
+/// The colorfulness factor's floor for one sample: zero for a sample at
+/// or over it, as it always was, and the sample itself under it, so the
+/// factor does not pull a color outside Rec. 709 back to the edge.
+#[inline]
+fn chroma_floor(v: f32) -> f32 {
+    if v < 0.0 { v } else { 0.0 }
+}
+
 fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
     let src = image_input(inputs, "in", &node.id)?;
     let mode = node
@@ -1618,12 +1644,12 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
         let out = map_rgb(src, |r, g, b| {
             let mut px = [r, g, b];
             for v in &mut px {
-                *v = stock.display(v.max(0.0) * gain, n, strength);
+                *v = carried_below_zero(*v, |v| stock.display(v.max(0.0) * gain, n, strength));
             }
             if color != 1.0 {
                 let y = luma(px[0], px[1], px[2]);
                 for v in &mut px {
-                    *v = (y + (*v - y) * color).max(0.0);
+                    *v = (y + (*v - y) * color).max(chroma_floor(*v));
                 }
             }
             px
@@ -1654,15 +1680,17 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
         let out = map_rgb(src, |r, g, b| {
             let mut px = [r, g, b];
             for v in &mut px {
-                let scene = v.max(0.0) * gain;
-                let d = to_display(scene.min(1.0));
-                let c = table.as_ref().map_or(d, |t| t.at_scene(scene));
-                *v = to_scene((d + (c - d) * strength).clamp(0.0, 1.0));
+                *v = carried_below_zero(*v, |v| {
+                    let scene = v.max(0.0) * gain;
+                    let d = to_display(scene.min(1.0));
+                    let c = table.as_ref().map_or(d, |t| t.at_scene(scene));
+                    to_scene((d + (c - d) * strength).clamp(0.0, 1.0))
+                });
             }
             if color != 1.0 {
                 let y = luma(px[0], px[1], px[2]);
                 for v in &mut px {
-                    *v = (y + (*v - y) * color).max(0.0);
+                    *v = (y + (*v - y) * color).max(chroma_floor(*v));
                 }
             }
             px
@@ -1676,19 +1704,21 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
     let out = map_rgb(src, |r, g, b| {
         let mut px = [r, g, b];
         for v in &mut px {
-            let d = shoulder(to_display(v.max(0.0) * gain), rolloff);
-            // Smoothstep is the S; mixing keeps the curve monotone and
-            // anchors black and white exactly.
-            let s = d * d * (3.0 - 2.0 * d);
-            let mut curved = (d + (s - d) * s_amount + toe * (1.0 - d)).clamp(0.0, 1.0);
-            let f = 1.0 - curved;
-            curved -= crush * curved * f * f * f;
-            *v = to_scene(curved);
+            *v = carried_below_zero(*v, |v| {
+                let d = shoulder(to_display(v.max(0.0) * gain), rolloff);
+                // Smoothstep is the S; mixing keeps the curve monotone and
+                // anchors black and white exactly.
+                let s = d * d * (3.0 - 2.0 * d);
+                let mut curved = (d + (s - d) * s_amount + toe * (1.0 - d)).clamp(0.0, 1.0);
+                let f = 1.0 - curved;
+                curved -= crush * curved * f * f * f;
+                to_scene(curved)
+            });
         }
         if color != 1.0 {
             let y = luma(px[0], px[1], px[2]);
             for v in &mut px {
-                *v = (y + (*v - y) * color).max(0.0);
+                *v = (y + (*v - y) * color).max(chroma_floor(*v));
             }
         }
         px
@@ -5701,6 +5731,95 @@ mod tests {
         test_util::set_num(&mut node, "colorfulness", 0.0);
         let same = test_util::run_on(&node, img.clone()).unwrap();
         assert_eq!(same.as_image().unwrap().data, img.data);
+    }
+
+    /// Every way the profile renders (the two built-in curves, the
+    /// straight one, a film stock, a custom curve), at the shipped
+    /// defaults: a sample under zero comes out under the curve's black
+    /// by what the same sample over zero comes out over it, a color
+    /// with no sample under zero comes out as it always did whatever
+    /// its neighbors are, and the curve rises across zero without a
+    /// step.
+    #[test]
+    fn tone_profile_carries_a_color_outside_rec709_through_its_curve() {
+        let profiles: Vec<(&str, Node)> = {
+            let base = || {
+                let mut n = make_node("heeler.tone_profile");
+                set_num(&mut n, "contrast", 100.0);
+                set_num(&mut n, "baseline_ev", 1.3);
+                set_num(&mut n, "shadow_toe", 50.0);
+                set_num(&mut n, "highlight_rolloff", 25.0);
+                n
+            };
+            let mut film = base();
+            set_text(&mut film, "mode", "film");
+            let mut linear = base();
+            set_text(&mut linear, "mode", "linear");
+            let mut stock = base();
+            set_text(&mut stock, "film", "hp5");
+            let mut custom = base();
+            set_text(&mut custom, "mode", "custom");
+            set_text(&mut custom, "curve", r#"{"points":[[-8,0.02],[-3,0.2],[0,0.46],[2.5,0.98]]}"#);
+            let mut colorful = base();
+            set_num(&mut colorful, "colorfulness", 30.0);
+            vec![("standard", base()), ("film", film), ("linear", linear), ("stock", stock), ("custom", custom), ("colorful", colorful)]
+        };
+        let one = |node: &Node, px: [f32; 3]| -> [f32; 3] {
+            let out = run_on(node, ImageBuf::filled(1, 1, [px[0], px[1], px[2], 1.0])).unwrap();
+            let p = out.as_image().unwrap().pixel(0, 0);
+            [p[0], p[1], p[2]]
+        };
+        for (name, node) in &profiles {
+            let gray = |v: f32| one(node, [v, v, v])[0];
+            let black = gray(0.0);
+            if *name != "colorful" {
+                for v in [0.002f32, 0.02, 0.08, 0.3] {
+                    let (over, under) = (gray(v), gray(-v));
+                    assert!(((over - black) + (under - black)).abs() < 1e-6, "{name} at {v}: {over} and {under} about {black}");
+                    assert!(under <= black, "{name} at {v}");
+                }
+                // No step at zero, and rising through it.
+                let mut last = gray(-0.05);
+                for i in 1..=100 {
+                    let v = -0.05 + 0.001 * i as f32;
+                    let now = gray(v);
+                    assert!(now >= last - 1e-7 && now - last < 0.02, "{name} at {v}: {last} then {now}");
+                    last = now;
+                }
+            }
+            // A green outside Rec. 709 keeps its samples under zero, and
+            // the sample over zero is what it is beside zeros.
+            let wide = one(node, [-0.08, 0.7, -0.01]);
+            let edge = one(node, [0.0, 0.7, 0.0]);
+            assert!(wide[0] < black.min(0.0) + 1e-6 || wide[0] < edge[0], "{name}: red was pulled to the edge: {wide:?} vs {edge:?}");
+            assert!(wide[0] < edge[0] && wide[2] < edge[2], "{name}: {wide:?} vs {edge:?}");
+            if *name != "colorful" {
+                assert_eq!(wide[1], edge[1], "{name}: the sample over zero moved");
+            }
+            assert!(wide.iter().all(|v| v.is_finite()), "{name}: {wide:?}");
+            // Not a number in, the curve's black out, as before.
+            let nan = one(node, [f32::NAN, 0.5, 0.5]);
+            assert!(nan[0].is_finite(), "{name}: {nan:?}");
+        }
+    }
+
+    /// The colorfulness factor still stops at zero for a color inside
+    /// Rec. 709, as it always did, and no longer pulls one outside it
+    /// back to the edge.
+    #[test]
+    fn colorfulness_keeps_its_floor_inside_rec709_and_frees_it_outside() {
+        let mut node = make_node("heeler.tone_profile");
+        set_text(&mut node, "mode", "linear");
+        set_num(&mut node, "colorfulness", 100.0);
+        let px = |c: [f32; 3]| {
+            let out = run_on(&node, ImageBuf::filled(1, 1, [c[0], c[1], c[2], 1.0])).unwrap();
+            out.as_image().unwrap().pixel(0, 0)
+        };
+        let inside = px([0.02, 0.8, 0.05]);
+        assert_eq!((inside[0], inside[2]), (0.0, 0.0), "{inside:?}");
+        let outside = px([-0.08, 0.8, 0.05]);
+        assert!(outside[0] <= -0.08, "{outside:?}");
+        assert_eq!(outside[2], 0.0, "the sample over zero keeps its floor");
     }
 
     /// A stock in `film` renders the profile through its curve: scene

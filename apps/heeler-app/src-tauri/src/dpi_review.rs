@@ -60,6 +60,7 @@ fn export_writer_keeps_resize_alpha_and_metadata_settings() {
                 scale_percent: scale,
                 allow_overwrite: false,
                 dpi: 240,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         ).unwrap();
@@ -92,6 +93,7 @@ fn export_writer_keeps_resize_alpha_and_metadata_settings() {
             scale_percent: None,
             allow_overwrite: true,
             dpi: 240,
+            space: heeler_io::OutputSpace::Srgb,
         },
         |_, _| {},
     ).unwrap_err();
@@ -131,6 +133,7 @@ fn tiff_siblings_share_the_beautys_print_resolution() {
                 scale_percent: None,
                 allow_overwrite: false,
                 dpi: 240,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         ).unwrap();

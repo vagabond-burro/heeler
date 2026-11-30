@@ -314,6 +314,7 @@ def export_images(
     keep_metadata: bool = True,
     matte: bool = False,
     dpi: float | None = None,
+    space: str | None = None,
 ):
     """The Export panel as a call: dest is the destination folder, ids a
     list of image ids (the selection or the open image when omitted).
@@ -322,6 +323,8 @@ def export_images(
     ({name}, {n}, {stars}, {flag}); keep_metadata carries EXIF across;
     matte puts the Smart mask into the alpha channel (png, png16, tiff).
     dpi declares print resolution, 300 when omitted or non-finite, without resizing.
+    space is the color space the files are written in, with its profile
+    embedded: srgb (the default), p3 or rec2020.
 
     Returns {"written": [paths], "failed": [{"name", "error"}]}: one bad
     image never stops the run. Works in batch mode too."""
@@ -337,6 +340,8 @@ def export_images(
     # Non-finite values are not JSON numbers. The bridge owns the default.
     if dpi is not None and math.isfinite(dpi):
         params["dpi"] = dpi
+    if space is not None:
+        params["space"] = space
     if ids is not None:
         params["ids"] = [ids] if isinstance(ids, str) else list(ids)
     return rpc("export.run", _timeout=3600, **params)

@@ -117,6 +117,78 @@ pub fn set_png_dpi(png: &mut Vec<u8>, dpi: u32) {
     }
 }
 
+/// Puts `profile` into a WebP as its ICCP chunk, for a picture written
+/// in a space nothing would guess. The chunk belongs to the extended
+/// form and comes straight after its header, ahead of the picture: a
+/// simple file (one VP8 or VP8L chunk) is turned into that form as
+/// set_webp_dpi turns it, its canvas `width` by `height`. A profile
+/// already there is replaced. No-op on anything that is not a WebP whose
+/// chunks read cleanly.
+pub(crate) fn set_webp_profile(webp: &mut Vec<u8>, profile: &[u8], width: u32, height: u32) {
+    if webp.len() < 20 || &webp[0..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
+        return;
+    }
+    let riff_size = u32::from_le_bytes(webp[4..8].try_into().unwrap()) as usize;
+    if riff_size.checked_add(8) != Some(webp.len()) || width == 0 || height == 0 || width > 1 << 24 || height > 1 << 24 {
+        return;
+    }
+    let mut chunks: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut at = 12usize;
+    while at + 8 <= webp.len() {
+        let len = u32::from_le_bytes(webp[at + 4..at + 8].try_into().unwrap()) as usize;
+        let Some(body_end) = at.checked_add(8).and_then(|n| n.checked_add(len)).filter(|end| *end <= webp.len()) else {
+            return;
+        };
+        let Some(next) = body_end.checked_add(len & 1).filter(|end| *end <= webp.len()) else {
+            return;
+        };
+        let fourcc = &webp[at..at + 4];
+        if fourcc != b"ICCP" {
+            chunks.push((fourcc, &webp[at + 8..body_end]));
+        }
+        at = next;
+    }
+    if at != webp.len() || chunks.iter().enumerate().any(|(i, (f, b))| *f == b"VP8X" && (i != 0 || b.len() != 10)) {
+        return;
+    }
+    const ICC_FLAG: u8 = 0x20;
+    const ALPHA_FLAG: u8 = 0x10;
+    let mut out = Vec::with_capacity(webp.len() + profile.len() + 32);
+    out.extend_from_slice(b"RIFF\0\0\0\0WEBP");
+    let push = |out: &mut Vec<u8>, fourcc: &[u8], body: &[u8]| {
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        if body.len() & 1 == 1 {
+            out.push(0);
+        }
+    };
+    let rest = match chunks.first() {
+        Some((b"VP8X", body)) => {
+            let mut vp8x = body.to_vec();
+            vp8x[0] |= ICC_FLAG;
+            push(&mut out, b"VP8X", &vp8x);
+            &chunks[1..]
+        }
+        _ => {
+            let alpha = chunks.iter().any(|(f, b)| *f == b"VP8L" && b.len() >= 5 && b[4] & 0x10 != 0);
+            let (w, h) = (width - 1, height - 1);
+            let mut vp8x = vec![ICC_FLAG | if alpha { ALPHA_FLAG } else { 0 }, 0, 0, 0];
+            vp8x.extend_from_slice(&w.to_le_bytes()[..3]);
+            vp8x.extend_from_slice(&h.to_le_bytes()[..3]);
+            push(&mut out, b"VP8X", &vp8x);
+            &chunks[..]
+        }
+    };
+    push(&mut out, b"ICCP", profile);
+    for (fourcc, body) in rest {
+        push(&mut out, fourcc, body);
+    }
+    let riff = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&riff.to_le_bytes());
+    *webp = out;
+}
+
 /// Writes `dpi` into a WebP as an EXIF chunk holding only the
 /// resolution. WebP has no resolution field of its own; EXIF is where
 /// the format's readers look. A simple file (one VP8 or VP8L chunk) is

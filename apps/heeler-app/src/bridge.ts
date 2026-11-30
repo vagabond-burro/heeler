@@ -12,7 +12,7 @@ import { nextSaveRevision, observeSaveRevision } from "./saverevision";
 import type { ImageEntry, NodeCard, State, ViewState, PresetFile } from "./state";
 import { frameLook, lookPreviewState, mainConversion, maskOverlayWanted, previewEdgeFor,
   settleJpegQuality, previewTarget, renderedSource, bornRendered, isRenderedSource, needsRenderedBypass, type FilePasses } from "./state";
-import { ART_ID, ART_KINDS, ART_FX, BEND_FALLOFF_DEFAULT, artGroupMembers, cropPreviewGraph, exportDpi, exportWrittenName, flattenGroups, freshGraphFor, groupMembersReadBelow, isLayerEffect, isPictureWarp, spliceIn, thumbnailGraphFor } from "./state";
+import { ART_ID, ART_KINDS, ART_FX, BEND_FALLOFF_DEFAULT, artGroupMembers, cropPreviewGraph, exportDpi, exportSpace, exportWrittenName, flattenGroups, freshGraphFor, groupMembersReadBelow, isLayerEffect, isPictureWarp, spliceIn, thumbnailGraphFor } from "./state";
 
 import { addLogCatalogRoot, logDebug } from "./log";
 import { awaitFullPass } from "./fullpass";
@@ -1477,14 +1477,14 @@ export function mockResetOps(): void {
  * where there is nothing to write. */
 /** Mock export ledger: what would have been written, and the folder the
  * mock picker answers with, so export flows are testable headless. */
-const mockExports: { imageId: string; dest: string; format: string; dpi: number }[] = [];
+const mockExports: { imageId: string; dest: string; format: string; dpi: number; space: string }[] = [];
 let mockExportFolder: string | null = null;
 
 export function mockSetExportFolder(path: string | null): void {
   mockExportFolder = path;
 }
 
-export function mockExportedLog(): { imageId: string; dest: string; format: string; dpi: number }[] {
+export function mockExportedLog(): { imageId: string; dest: string; format: string; dpi: number; space: string }[] {
   return mockExports;
 }
 
@@ -1505,11 +1505,12 @@ export async function exportTo(
     keepMetadata?: boolean;
     matte?: boolean;
     dpi?: number;
+    space?: string;
     exportLayers?: boolean;
   }
 ): Promise<string | null> {
   if (!isTauri()) {
-    mockExports.push({ imageId, dest, format: settings.format, dpi: exportDpi(settings.dpi) });
+    mockExports.push({ imageId, dest, format: settings.format, dpi: exportDpi(settings.dpi), space: exportSpace(settings.space) });
     return dest;
   }
   return call<string>("export_to", {
@@ -1522,6 +1523,7 @@ export async function exportTo(
     keepMetadata: settings.keepMetadata ?? true,
     matte: settings.matte ?? false,
     dpi: exportDpi(settings.dpi),
+    space: exportSpace(settings.space),
     exportLayers: settings.exportLayers ?? true,
   });
 }
@@ -4109,6 +4111,8 @@ export interface ExportOptions {
   keepMetadata: boolean;
   /** the print resolution the file declares; absent is 300 */
   dpi?: number;
+  /** the color space the file is written in; absent is sRGB */
+  space?: string;
 }
 
 /** Exports the active image through the full graph at full resolution.
@@ -4118,7 +4122,7 @@ export interface ExportOptions {
 export async function exportImage(state: State, opts: ExportOptions): Promise<string | null> {
   if (!isTauri()) {
     const dest = `${state.activeImage}.${opts.format === "png" ? "png" : "jpg"}`;
-    mockExports.push({ imageId: state.activeImage, dest, format: opts.format, dpi: exportDpi(opts.dpi) });
+    mockExports.push({ imageId: state.activeImage, dest, format: opts.format, dpi: exportDpi(opts.dpi), space: exportSpace(opts.space) });
     return dest;
   }
   return call<string | null>("export_image", {
@@ -4130,6 +4134,7 @@ export async function exportImage(state: State, opts: ExportOptions): Promise<st
     scalePercent: opts.scalePercent ?? null,
     keepMetadata: opts.keepMetadata,
     dpi: exportDpi(opts.dpi),
+    space: exportSpace(opts.space),
     // The save dialog has already asked Replace?, so a yes CAN be
     // honored here. Whether it is, is the user's standing preference:
     // it ships on, because an accepted Replace? is still a file gone

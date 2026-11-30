@@ -147,6 +147,8 @@ export interface Prefs {
   quickEdge: number;
   /** the print resolution a quick export declares (exportDpi) */
   quickDpi: number;
+  /** the color space a quick export is written in (exportSpace) */
+  quickSpace: ExportSpace;
   /** percent of the frame, used when quickResize is "percent" */
   quickPercent: number;
   /** share links as bare ip:port, no access token in the address. The
@@ -297,6 +299,7 @@ export const DEFAULT_PREFS: Prefs = {
   quickResize: "full",
   quickEdge: 2048,
   quickDpi: exportResolution.defaultDpi,
+  quickSpace: "srgb",
   quickPercent: 50,
   // Off by default: the token link is the safer stranger-on-the-wifi
   // default, and simple links are one preference away. "I
@@ -2821,6 +2824,11 @@ export interface ExportSettings {
   /** the print resolution the file declares, in dots per inch; absent
    * (a preset saved before the setting) reads as 300 (exportDpi) */
   dpi?: number;
+  /** the color space the file's pixels are written in, with its profile
+   * embedded; absent (a preset saved before the setting) is sRGB
+   * (exportSpace). The scene-linear formats keep the working space
+   * whatever this says (exportSpaceApplies). */
+  space?: ExportSpace;
   /** matte the photograph onto transparency through the graph's Smart
    * mask; alpha formats only, quietly ignored elsewhere*/
   matte?: boolean;
@@ -2850,6 +2858,31 @@ export function exportDpi(dpi: number | null | undefined): number {
   return Math.min(exportResolution.maxDpi, Math.max(1, Math.round(dpi)));
 }
 
+/** Where an export's colors are written. A color that reaches the
+ * encoder outside sRGB is cut off there by an sRGB export and kept by a
+ * wider one. One reaches it from a photograph that came in wide or an
+ * edit that went past sRGB, through the Tone Profile; raw development
+ * and the display-referred nodes clamp to sRGB's range. */
+export type ExportSpace = "srgb" | "p3" | "rec2020";
+
+export const EXPORT_SPACES: { id: ExportSpace; label: string }[] = [
+  { id: "srgb", label: "sRGB" },
+  { id: "p3", label: "Display P3" },
+  { id: "rec2020", label: "Rec. 2020" },
+];
+
+/** The space a setting names: sRGB when unset or not one of the three. */
+export function exportSpace(space: unknown): ExportSpace {
+  return EXPORT_SPACES.some((s) => s.id === space) ? (space as ExportSpace) : "srgb";
+}
+
+/** Whether `format` is written in the chosen space. The DNG, the float
+ * TIFF and the EXR are scene-linear and hold the working space's own
+ * samples, unclipped. */
+export function exportSpaceApplies(format: string): boolean {
+  return format !== "dng" && format !== "tiff32" && format !== "exr";
+}
+
 export function exportSettingsFromPrefs(prefs: Partial<Prefs>): ExportSettings {
   const resize = prefs.quickResize ?? DEFAULT_PREFS.quickResize;
   return {
@@ -2862,6 +2895,7 @@ export function exportSettingsFromPrefs(prefs: Partial<Prefs>): ExportSettings {
     template: prefs.exportTemplate?.trim() || DEFAULT_PREFS.exportTemplate,
     keepMetadata: prefs.exportKeepMetadata ?? DEFAULT_PREFS.exportKeepMetadata,
     dpi: exportDpi(prefs.quickDpi ?? DEFAULT_PREFS.quickDpi),
+    space: exportSpace(prefs.quickSpace),
   };
 }
 

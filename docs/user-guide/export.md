@@ -82,6 +82,25 @@ JPEG exports keep their print density consistent even when other header metadata
 
 Some WebP readers ignore its EXIF print resolution. On the Windows codec checked for this release, Explorer reports 72 DPI even when the file declares another value. For a print workflow that reads Windows properties, use JPEG, PNG or TIFF.
 
+### Color
+
+The color space the file's colors are written in: **sRGB** unless you change it, or **Display P3** or **Rec. 2020**. The matching profile is embedded in the file, so a program that reads profiles shows the same picture whichever you choose. A color inside sRGB is the same color in all three.
+
+sRGB is what every screen, browser and print lab expects, and the safe choice for anything you share. Choose a wider space when whoever receives the file asks for one, or when the file goes on to another editor that works in it.
+
+What a wider space holds today:
+
+- A color more saturated than sRGB is kept where the photograph has one and the edit carries it as far as the export. A raw file does not have one yet: Heeler's raw development brings the camera's colors into sRGB's range before the edit begins. A photograph that arrives in a wider space does (a phone's Display P3 picture, an Adobe RGB or ProPhoto file, an EXR), and so does an edit that pushes saturation past sRGB.
+- The Tone Profile carries those colors through its curve. The Finish tab's layers, Sharpening, Skin Softening, Halation and Print limit their result to sRGB's range; with any of those on, a wider export holds the same colors as the sRGB one, placed correctly inside the wider space.
+- The canvas, the thumbnails and the scopes show the sRGB picture, so a color outside sRGB cannot be judged in Heeler. The clipping marks and the histogram describe sRGB.
+- A program that ignores profiles shows a wide file dull and off in hue. Use sRGB for anywhere you cannot be sure.
+- JPEG, WebP and the 8-bit PNG spread 256 steps over the wider space, so smooth gradients band a little sooner in Rec. 2020. For Rec. 2020, PNG 16 and the 16-bit TIFF are the better containers.
+- All three are written with the sRGB tone curve, which their profiles declare.
+
+The row is grayed for DNG, the 32-bit TIFF and EXR. Those are scene-linear: they hold every color as the edit left it, and take no color space. Layer and mask files written beside a TIFF stay sRGB.
+
+Presets remember their color space, and a preset saved before this setting existed loads as sRGB. Quick Export has the same choice in its menu.
+
 ### Metadata
 
 **Keep** includes available camera and exposure metadata. **Strip** removes camera, location, and capture-time metadata from the output. This choice does not change the original.

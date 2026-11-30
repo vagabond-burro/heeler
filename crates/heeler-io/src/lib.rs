@@ -29,10 +29,12 @@ pub mod resolution;
 pub use resolution::{set_jpeg_dpi, set_png_dpi, set_webp_dpi, DEFAULT_DPI};
 
 pub mod icc;
+pub mod output_space;
 mod fast_jpeg;
 pub use fast_jpeg::encode_jpeg_fast;
 pub mod input_color;
 pub use icc::srgb_profile;
+pub use output_space::OutputSpace;
 
 pub mod sidecar;
 pub use sidecar::{read_sidecar, write_sidecar, Sidecar, TakeNote};
@@ -41,7 +43,7 @@ pub mod bake;
 pub mod band_sink;
 mod raw_tiff;
 pub use bake::{
-    baked_exposure, encode_baked_dng, encode_dng, encode_dng_with_xmp, encode_tiff16, encode_tiff16_export,
+    baked_exposure, encode_baked_dng, encode_dng, encode_dng_with_xmp, encode_tiff16, encode_tiff16_export, encode_tiff16_export_in,
     TiffExportOptions, FloatTiffOptions, encode_tiff16_display_untagged, encode_tiff16_grey, encode_tiff16_layer, encode_tiff16_layer_display,
     encode_tiff32f, encode_tiff32f_grey,
     encode_tiff32f_layer, linear_headroom,
@@ -2066,7 +2068,13 @@ fn encode_capacity(buf: &ImageBuf, bytes_per_pixel: usize) -> Result<Vec<u8>, Io
 }
 
 fn to_srgb_u8(buf: &ImageBuf, include_alpha: bool) -> Result<Vec<u8>, IoError> {
+    to_u8_in(buf, include_alpha, OutputSpace::Srgb)
+}
+
+/// The 8-bit samples of `buf` in `space`, under the sRGB transfer.
+fn to_u8_in(buf: &ImageBuf, include_alpha: bool, space: OutputSpace) -> Result<Vec<u8>, IoError> {
     use rayon::prelude::*;
+    let m = space.from_working();
     let channels = if include_alpha { 4 } else { 3 };
     let mut out = encode_capacity(buf, channels)?;
     let count = memory::bytes(buf.width, buf.height, 1, channels)?;
@@ -2076,8 +2084,9 @@ fn to_srgb_u8(buf: &ImageBuf, include_alpha: bool) -> Result<Vec<u8>, IoError> {
     }
     out.par_chunks_mut(buf.width * channels).zip(buf.data.par_chunks(buf.width * 4)).for_each(|(row, src)| {
         for (px, s) in row.chunks_exact_mut(channels).zip(src.chunks_exact(4)) {
+            let v = OutputSpace::rgb(m, s);
             for c in 0..3 {
-                px[c] = srgb_u8(s[c]);
+                px[c] = srgb_u8(v[c]);
             }
             if include_alpha {
                 px[3] = (s[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -2092,19 +2101,25 @@ fn to_srgb_u8(buf: &ImageBuf, include_alpha: bool) -> Result<Vec<u8>, IoError> {
 /// assumes sRGB" stops being true exactly where it matters, in print
 /// pipelines and on wide-gamut displays.
 pub fn encode_png(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
-    // 17.4 bytes a pixel measured on noise.
-    let _job = Job::admit(encode_admission(buf, 22)?, "image encoding, metadata and output")?;
-    let data = to_srgb_u8(buf, true)?;
-    png_from_samples(&data, buf.width, buf.height, ExtendedColorType::Rgba8)
+    encode_png_in(buf, OutputSpace::Srgb)
 }
 
-/// The sRGB-tagged PNG of `data` (8-bit RGBA, or 16-bit RGBA in native
-/// byte order), `width` by `height`: what encode_png, encode_png16 and a
-/// band sink's PNG (band_sink.rs) write.
-pub(crate) fn png_from_samples(data: &[u8], width: usize, height: usize, color: ExtendedColorType) -> Result<Vec<u8>, IoError> {
+/// encode_png with the colors written in `space` and its profile
+/// embedded.
+pub fn encode_png_in(buf: &ImageBuf, space: OutputSpace) -> Result<Vec<u8>, IoError> {
+    // 17.4 bytes a pixel measured on noise.
+    let _job = Job::admit(encode_admission(buf, 22)?, "image encoding, metadata and output")?;
+    let data = to_u8_in(buf, true, space)?;
+    png_from_samples(&data, buf.width, buf.height, ExtendedColorType::Rgba8, space)
+}
+
+/// The PNG of `data` (8-bit RGBA, or 16-bit RGBA in native byte order),
+/// `width` by `height`, tagged with `space`'s profile: what encode_png,
+/// encode_png16 and a band sink's PNG (band_sink.rs) write.
+pub(crate) fn png_from_samples(data: &[u8], width: usize, height: usize, color: ExtendedColorType, space: OutputSpace) -> Result<Vec<u8>, IoError> {
     let mut bytes = Encoded::default();
     let mut enc = PngEncoder::new(&mut bytes);
-    enc.set_icc_profile(icc::srgb_profile().to_vec())
+    enc.set_icc_profile(space.profile().to_vec())
         .map_err(|e| IoError::Image(image::ImageError::Unsupported(e)))?;
     enc.write_image(data, width as u32, height as u32, color)?;
     Ok(bytes.0)
@@ -2194,18 +2209,26 @@ pub fn encode_png16_raw(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
 /// expects for 16-bit writes; it does the big-endian swap the PNG spec
 /// calls for on the way out.
 pub fn encode_png16(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
+    encode_png16_in(buf, OutputSpace::Srgb)
+}
+
+/// encode_png16 with the colors written in `space` and its profile
+/// embedded.
+pub fn encode_png16_in(buf: &ImageBuf, space: OutputSpace) -> Result<Vec<u8>, IoError> {
+    let m = space.from_working();
     let _job = Job::admit(memory::sum([memory::bytes(buf.width, buf.height, 1, 48)?, 64 * 1024])?, "image encoding, metadata and output")?;
     let mut data = encode_capacity(buf, 8)?;
     for px in 0..buf.width * buf.height {
         let i = px * 4;
+        let rgb = OutputSpace::rgb(m, &buf.data[i..i + 3]);
         for c in 0..3 {
-            let v = linear_to_srgb(buf.data[i + c]).clamp(0.0, 1.0);
+            let v = linear_to_srgb(rgb[c]).clamp(0.0, 1.0);
             data.extend_from_slice(&((v * 65535.0).round() as u16).to_ne_bytes());
         }
         let a = (buf.data[i + 3].clamp(0.0, 1.0) * 65535.0).round() as u16;
         data.extend_from_slice(&a.to_ne_bytes());
     }
-    png_from_samples(&data, buf.width, buf.height, ExtendedColorType::Rgba16)
+    png_from_samples(&data, buf.width, buf.height, ExtendedColorType::Rgba16, space)
 }
 
 /// Encodes to lossy WebP (8-bit sRGB, alpha kept), quality 1 to 100.
@@ -2214,6 +2237,15 @@ pub fn encode_png16(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
 /// tag: libwebp's simple API has nowhere to put one, and untagged sRGB
 /// is what every browser assumes of a WebP anyway.
 pub fn encode_webp(buf: &ImageBuf, quality: u8) -> Result<Vec<u8>, IoError> {
+    encode_webp_in(buf, quality, OutputSpace::Srgb)
+}
+
+/// encode_webp with the colors written in `space`. A wider space is
+/// tagged, since nothing would guess it: the profile goes in the
+/// extended container's ICCP chunk (resolution.rs). sRGB stays the
+/// untagged file it was.
+pub fn encode_webp_in(buf: &ImageBuf, quality: u8, space: OutputSpace) -> Result<Vec<u8>, IoError> {
+    let m = space.from_working();
     // 6.1 bytes a pixel measured on noise.
     let _job = Job::admit(encode_admission(buf, 8)?, "image encoding, metadata and output")?;
     if buf.width == 0 || buf.height == 0 {
@@ -2222,53 +2254,63 @@ pub fn encode_webp(buf: &ImageBuf, quality: u8) -> Result<Vec<u8>, IoError> {
     let mut data = encode_capacity(buf, 4)?;
     for px in 0..buf.width * buf.height {
         let i = px * 4;
+        let rgb = OutputSpace::rgb(m, &buf.data[i..i + 3]);
         for c in 0..3 {
-            data.push(srgb_u8(buf.data[i + c]));
+            data.push(srgb_u8(rgb[c]));
         }
         data.push((buf.data[i + 3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
     }
-    webp_from_rgba8(&data, buf.width, buf.height, quality)
+    webp_from_rgba8(&data, buf.width, buf.height, quality, space)
 }
 
-/// The WebP of 8-bit sRGB RGBA samples: what encode_webp and a band
-/// sink's WebP (band_sink.rs) write.
-pub(crate) fn webp_from_rgba8(data: &[u8], width: usize, height: usize, quality: u8) -> Result<Vec<u8>, IoError> {
+/// The WebP of 8-bit RGBA samples in `space`: what encode_webp and a
+/// band sink's WebP (band_sink.rs) write.
+pub(crate) fn webp_from_rgba8(data: &[u8], width: usize, height: usize, quality: u8, space: OutputSpace) -> Result<Vec<u8>, IoError> {
     let enc = webp::Encoder::from_rgba(data, width as u32, height as u32);
     let encoded = enc.encode(quality.clamp(1, 100) as f32);
     let mut bytes = memory::vector(encoded.len(), 0u8, "WebP encoded output")?;
     bytes.copy_from_slice(&encoded);
+    if space != OutputSpace::Srgb {
+        resolution::set_webp_profile(&mut bytes, space.profile(), width as u32, height as u32);
+    }
     Ok(bytes)
 }
 
 /// Encodes to 8-bit sRGB JPEG (no alpha), quality 1 to 100, with the
 /// sRGB profile embedded (ICC APP2 segment).
 pub fn encode_jpeg(buf: &ImageBuf, quality: u8) -> Result<Vec<u8>, IoError> {
-    // 10.0 bytes a pixel measured on noise.
-    let _job = Job::admit(encode_admission(buf, 13)?, "image encoding, metadata and output")?;
-    let data = to_srgb_u8(buf, false)?;
-    jpeg_from_rgb8(&data, buf.width, buf.height, quality)
+    encode_jpeg_in(buf, quality, OutputSpace::Srgb)
 }
 
-/// The JPEG of 8-bit sRGB RGB samples, `width` by `height`: what
+/// encode_jpeg with the colors written in `space` and its profile
+/// embedded.
+pub fn encode_jpeg_in(buf: &ImageBuf, quality: u8, space: OutputSpace) -> Result<Vec<u8>, IoError> {
+    // 10.0 bytes a pixel measured on noise.
+    let _job = Job::admit(encode_admission(buf, 13)?, "image encoding, metadata and output")?;
+    let data = to_u8_in(buf, false, space)?;
+    jpeg_from_rgb8(&data, buf.width, buf.height, quality, space)
+}
+
+/// The JPEG of 8-bit RGB samples in `space`, `width` by `height`: what
 /// encode_jpeg and a band sink's JPEG (band_sink.rs) both write. Since
 /// 2026.6 it is the viewer's SIMD encoder (fast_jpeg.rs), the same
 /// baseline 4:4:4 JPEG at the same quality as the image crate's, which
 /// took about three times as long (219 ms for a 24 MP export); the image
 /// crate's stays for a frame libjpeg refuses.
-pub(crate) fn jpeg_from_rgb8(data: &[u8], width: usize, height: usize, quality: u8) -> Result<Vec<u8>, IoError> {
+pub(crate) fn jpeg_from_rgb8(data: &[u8], width: usize, height: usize, quality: u8, space: OutputSpace) -> Result<Vec<u8>, IoError> {
     if width > 0 && height > 0 && width <= 65_500 && height <= 65_500 && data.len() >= width * height * 3 {
-        if let Ok(bytes) = fast_jpeg::compress(data, width, height, quality) {
+        if let Ok(bytes) = fast_jpeg::compress(data, width, height, quality, space.profile()) {
             return Ok(bytes);
         }
     }
-    jpeg_from_rgb8_scalar(data, width, height, quality)
+    jpeg_from_rgb8_scalar(data, width, height, quality, space)
 }
 
 /// The image crate's JPEG of the same samples.
-pub(crate) fn jpeg_from_rgb8_scalar(data: &[u8], width: usize, height: usize, quality: u8) -> Result<Vec<u8>, IoError> {
+pub(crate) fn jpeg_from_rgb8_scalar(data: &[u8], width: usize, height: usize, quality: u8, space: OutputSpace) -> Result<Vec<u8>, IoError> {
     let mut bytes = Encoded::default();
     let mut enc = JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100));
-    enc.set_icc_profile(icc::srgb_profile().to_vec())
+    enc.set_icc_profile(space.profile().to_vec())
         .map_err(|e| IoError::Image(image::ImageError::Unsupported(e)))?;
     enc.write_image(data, width as u32, height as u32, ExtendedColorType::Rgb8)?;
     Ok(bytes.0)

@@ -102,6 +102,7 @@ fn export_alpha(dest: &Path, format: &str, layers: Vec<ExportLayer>, keep_metada
             scale_percent: None,
             allow_overwrite,
             dpi: DPI,
+            space: heeler_io::OutputSpace::Srgb,
         },
         |level, msg| log.push(format!("{level}: {msg}")),
     )

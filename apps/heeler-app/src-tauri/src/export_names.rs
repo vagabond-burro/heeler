@@ -84,6 +84,7 @@ fn an_export_checkbox_writes_the_plain_name_into_exr_and_tiff_for_new_and_old_ca
                 scale_percent: None,
                 allow_overwrite: true,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )
@@ -122,6 +123,7 @@ fn an_export_checkbox_writes_the_plain_name_into_exr_and_tiff_for_new_and_old_ca
                 scale_percent: None,
                 allow_overwrite: true,
                 dpi: heeler_io::DEFAULT_DPI,
+                space: heeler_io::OutputSpace::Srgb,
             },
             |_, _| {},
         )

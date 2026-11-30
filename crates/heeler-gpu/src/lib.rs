@@ -270,6 +270,15 @@ fn split_tone(
 // op's sRGB transfer pair. Baseline gain in scene space first, toe crush
 // in display space last. p0 = (s_amount, toe, rolloff, gain),
 // p1 = (crush, colorfulness_factor, 0, 0)
+fn profile_curve(v: f32) -> f32 {
+    let d = shoulder(to_display(max(v, 0.0) * u.p0.w), u.p0.z);
+    let s = d * d * (3.0 - 2.0 * d);
+    var curved = clamp(d + (s - d) * u.p0.x + u.p0.y * (1.0 - d), 0.0, 1.0);
+    let f = 1.0 - curved;
+    curved = curved - u.p1.x * curved * f * f * f;
+    return to_scene(curved);
+}
+
 @compute @workgroup_size(256)
 fn tone_profile(
     @builtin(workgroup_id) wg: vec3<u32>,
@@ -281,18 +290,22 @@ fn tone_profile(
     let i = px * 4u;
     var o = vec3<f32>(0.0);
     for (var c = 0u; c < 3u; c = c + 1u) {
-        let d = shoulder(to_display(max(src[i + c], 0.0) * u.p0.w), u.p0.z);
-        let s = d * d * (3.0 - 2.0 * d);
-        var curved = clamp(d + (s - d) * u.p0.x + u.p0.y * (1.0 - d), 0.0, 1.0);
-        let f = 1.0 - curved;
-        curved = curved - u.p1.x * curved * f * f * f;
-        o[c] = to_scene(curved);
+        // A sample under zero (a color outside Rec. 709) is carried
+        // through the curve mirrored about its black, as the CPU op's
+        // carried_below_zero does.
+        let v = src[i + c];
+        if (v < 0.0) {
+            o[c] = 2.0 * profile_curve(0.0) - profile_curve(-v);
+        } else {
+            o[c] = profile_curve(v);
+        }
     }
     // Colorfulness: constant chroma factor around Rec.709 luma, the
-    // exact arithmetic of the CPU op.
+    // exact arithmetic of the CPU op, its floor zero or the sample
+    // already under it.
     if (u.p1.y != 1.0) {
         let y = dot(o, vec3<f32>(0.2126, 0.7152, 0.0722));
-        o = max(vec3<f32>(0.0), vec3<f32>(y) + (o - vec3<f32>(y)) * u.p1.y);
+        o = max(min(o, vec3<f32>(0.0)), vec3<f32>(y) + (o - vec3<f32>(y)) * u.p1.y);
     }
     dst[i] = o.x;
     dst[i + 1u] = o.y;
@@ -976,10 +989,22 @@ mod tests {
     }
 
     fn assert_parity(node: &Node, tolerance: f32) {
+        assert_parity_on(node, &test_image(), tolerance);
+    }
+
+    /// test_image with samples under zero: colors outside Rec. 709.
+    fn wide_image() -> ImageBuf {
+        let mut img = test_image();
+        for (i, px) in img.data.chunks_exact_mut(4).enumerate() {
+            px[i % 3] = -px[i % 3] * 0.3;
+        }
+        img
+    }
+
+    fn assert_parity_on(node: &Node, src: &ImageBuf, tolerance: f32) {
         let Some(gpu) = gpu() else { return };
-        let src = test_image();
-        let cpu = cpu_reference(node, &src);
-        let gpu_out = gpu.run_node(node, &src).unwrap();
+        let cpu = cpu_reference(node, src);
+        let gpu_out = gpu.run_node(node, src).unwrap();
         assert_eq!(cpu.data.len(), gpu_out.data.len());
         let mut max_diff = 0f32;
         for (a, b) in cpu.data.iter().zip(gpu_out.data.iter()) {
@@ -1154,6 +1179,24 @@ mod tests {
             node.params
                 .insert("mode".into(), heeler_graph::ParamValue::Text(mode.into()));
             assert_parity(&node, 5e-4);
+        }
+    }
+
+    /// Colors outside Rec. 709, samples under zero, go through the
+    /// curve mirrored about its black on both sides alike, at the
+    /// shipped defaults and with the colorfulness factor on.
+    #[test]
+    fn tone_profile_parity_below_zero() {
+        for mode in ["standard", "film", "linear"] {
+            for color in [0.0, 40.0, -40.0] {
+                let mut node = node_with(
+                    "heeler.tone_profile",
+                    &[("baseline_ev", 1.3), ("shadow_toe", 50.0), ("highlight_rolloff", 25.0), ("colorfulness", color)],
+                );
+                node.params
+                    .insert("mode".into(), heeler_graph::ParamValue::Text(mode.into()));
+                assert_parity_on(&node, &wide_image(), 5e-4);
+            }
         }
     }
 

@@ -65,6 +65,8 @@ pub const ACES_AP0: Primaries = Primaries { red: [0.7347, 0.2653], green: [0.0, 
 /// ACEScg, the rendering working space (AP1).
 pub const ACES_AP1: Primaries = Primaries { red: [0.713, 0.293], green: [0.165, 0.830], blue: [0.128, 0.044], white: [0.32168, 0.33767] };
 pub const REC2020: Primaries = Primaries { red: [0.708, 0.292], green: [0.170, 0.797], blue: [0.131, 0.046], white: [0.3127, 0.3290] };
+/// Display P3: the DCI primaries at a D65 white.
+pub const DISPLAY_P3: Primaries = Primaries { red: [0.680, 0.320], green: [0.265, 0.690], blue: [0.150, 0.060], white: [0.3127, 0.3290] };
 impl Primaries {
     /// Within the tolerance a file writer's rounding leaves.
     pub fn close_to(&self, other: &Primaries) -> bool {
@@ -77,7 +79,7 @@ impl Primaries {
             .into_iter().find(|(p, _)| self.close_to(p)).map(|(_, n)| n)
     }
     /// A white as XYZ with Y = 1.
-    fn white_xyz(xy: [f64; 2]) -> [f64; 3] {
+    pub(crate) fn white_xyz(xy: [f64; 2]) -> [f64; 3] {
         // A white at y = 0 (a corrupt or hand-typed header) would make
         // a NaN matrix that passes the determinant check and paints a
         // NaN picture; D65 stands in for it.
@@ -128,7 +130,7 @@ impl Primaries {
 }
 /// Bradford chromatic adaptation from one white to another, both as XYZ
 /// with Y = 1.
-fn bradford(from: [f64; 3], to: [f64; 3]) -> Option<Matrix> {
+pub(crate) fn bradford(from: [f64; 3], to: [f64; 3]) -> Option<Matrix> {
     const B: Matrix = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]];
     let (s, d) = (mul(B, from), mul(B, to));
     let scale = [[d[0] / s[0], 0.0, 0.0], [0.0, d[1] / s[1], 0.0], [0.0, 0.0, d[2] / s[2]]];

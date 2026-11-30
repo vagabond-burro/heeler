@@ -19,7 +19,7 @@ import {
   type ExportPreset,
   type ExportSettings,
 } from "../export";
-import { ART_ID, exportDpi } from "../state";
+import { ART_ID, EXPORT_SPACES, exportDpi, exportSpace, exportSpaceApplies } from "../state";
 import { loadExportPresets, pickExportFolder, saveExportPresets } from "../bridge";
 import { logMsg } from "../log";
 import { TrackSlider, ValueField } from "./track";
@@ -228,7 +228,7 @@ export function ExportPanel({ state, dispatch }: { state: State; dispatch: D }) 
               // the matte existed load with it off. Both still set the
               // field: a saved spread carries matte, and leaving it out
               // here kept whatever the tab happened to have.
-              if (p) setSettings({ format: p.format, quality: p.quality, maxEdge: p.maxEdge, template: p.template, keepMetadata: p.keepMetadata ?? true, matte: p.matte ?? false, dpi: exportDpi(p.dpi), exportLayers: p.exportLayers ?? true });
+              if (p) setSettings({ format: p.format, quality: p.quality, maxEdge: p.maxEdge, template: p.template, keepMetadata: p.keepMetadata ?? true, matte: p.matte ?? false, dpi: exportDpi(p.dpi), space: exportSpace(p.space), exportLayers: p.exportLayers ?? true });
             }}
           />
         )}
@@ -260,6 +260,30 @@ export function ExportPanel({ state, dispatch }: { state: State; dispatch: D }) 
                         : "What the finished file is: JPEG for sharing, the rest for archives and other software"
             }
             onChange={(format) => setSettings({ ...settings, format: format as typeof settings.format })}
+          />
+        )}
+
+        {/* The space the file's colors are written in. Always there, as
+            Quality is, and grayed for the scene-linear formats, which
+            hold the working space's own samples whatever it says. */}
+        {row(
+          "Color",
+          <MenuField
+            testid="export-space"
+            label="Export color space"
+            size="regular"
+            disabled={!exportSpaceApplies(settings.format)}
+            value={exportSpace(settings.space)}
+            options={EXPORT_SPACES}
+            fitLabels={EXPORT_SPACES.map((s) => s.label)}
+            hint={
+              !exportSpaceApplies(settings.format)
+                ? "This format is scene-linear: it keeps every color as the edit left it, and takes no color space"
+                : exportSpace(settings.space) === "srgb"
+                  ? "sRGB: what every screen and program expects, and the choice for anything shared"
+                  : "Written in the wider space with its profile. Keeps colors past sRGB from a wide-gamut photograph or a strong edit; a raw file has none yet"
+            }
+            onChange={(space) => setSettings({ ...settings, space: exportSpace(space) })}
           />
         )}
 

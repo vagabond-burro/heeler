@@ -1,4 +1,5 @@
-//! The sRGB profile Heeler embeds in exports.
+//! The profiles Heeler embeds in exports: sRGB, and the two wider
+//! spaces an export may be written in (output_space.rs).
 //!
 //! Generated, not shipped as an asset, and definitely not read from the
 //! OS: the ubiquitous Windows "sRGB Color Space Profile.icm" is the one
@@ -13,6 +14,12 @@
 //!
 //! Everything here is fixed data, so the profile bytes are identical on
 //! every run and every machine, which is what makes them testable.
+//!
+//! The wider profiles are the same construction with other primaries,
+//! worked out from their chromaticities and adapted to D50 by Bradford,
+//! and the same transfer table: the curve is the one the encoders
+//! already apply, so a wider space costs an export one matrix and no
+//! second table. A reader that honors the profile draws either right.
 
 use std::sync::OnceLock;
 
@@ -21,7 +28,7 @@ pub(crate) const R_XYZ: [f64; 3] = [0.436081, 0.222504, 0.013931];
 pub(crate) const G_XYZ: [f64; 3] = [0.385071, 0.716888, 0.097077];
 pub(crate) const B_XYZ: [f64; 3] = [0.143082, 0.060608, 0.713949];
 /// D50 white point, the ICC PCS illuminant.
-const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
+pub(crate) const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
 
 const DESC: &str = "Heeler sRGB (IEC 61966-2-1)";
 const CPRT: &str = "No copyright, use freely";
@@ -82,16 +89,29 @@ fn text_tag(text: &str) -> Vec<u8> {
 }
 
 fn build() -> Vec<u8> {
+    build_with(DESC, [R_XYZ, G_XYZ, B_XYZ])
+}
+
+/// The profile of an encoding with `primaries` (D65 white) under the
+/// sRGB transfer, named `desc`.
+pub(crate) fn build_for(desc: &str, primaries: crate::input_color::Primaries) -> Option<Vec<u8>> {
+    use crate::input_color::{bradford, matrix, Primaries};
+    let to_d50 = bradford(Primaries::white_xyz(primaries.white), D50)?;
+    let m = matrix(to_d50, primaries.rgb_to_xyz()?);
+    Some(build_with(desc, [0, 1, 2].map(|c| [m[0][c], m[1][c], m[2][c]])))
+}
+
+fn build_with(desc: &str, columns: [[f64; 3]; 3]) -> Vec<u8> {
     // Tag payloads first; offsets fall out of their sizes. The three TRC
     // tags share one payload, which is allowed and keeps the file small.
     let curve = curv_tag();
     let payloads: Vec<(&[u8; 4], Vec<u8>)> = vec![
-        (b"desc", desc_tag(DESC)),
+        (b"desc", desc_tag(desc)),
         (b"cprt", text_tag(CPRT)),
         (b"wtpt", xyz_tag(D50)),
-        (b"rXYZ", xyz_tag(R_XYZ)),
-        (b"gXYZ", xyz_tag(G_XYZ)),
-        (b"bXYZ", xyz_tag(B_XYZ)),
+        (b"rXYZ", xyz_tag(columns[0])),
+        (b"gXYZ", xyz_tag(columns[1])),
+        (b"bXYZ", xyz_tag(columns[2])),
     ];
     let trc_sigs: [&[u8; 4]; 3] = [b"rTRC", b"gTRC", b"bTRC"];
     let tag_count = payloads.len() + trc_sigs.len();

@@ -52,6 +52,7 @@ fn export_exr(ui: &UiGraph, photo: &Arc<ImageBuf>, extra: &HashMap<String, Sourc
             scale_percent: None,
             allow_overwrite: true,
             dpi: heeler_io::DEFAULT_DPI,
+            space: heeler_io::OutputSpace::Srgb,
         },
         |_, _| {},
     )
