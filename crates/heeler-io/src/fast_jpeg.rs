@@ -26,7 +26,7 @@
 //! measured at the jpeg-encoder crate's speed on this Mac, still ahead of
 //! the image crate: slower than it could be, never broken.
 
-use crate::{icc, srgb_u8, IoError, OutputSpace};
+use crate::{srgb_u8, IoError, OutputSpace};
 use heeler_engine::memory::{self, Job, MemoryError};
 use heeler_engine::ImageBuf;
 use mozjpeg_sys::*;
@@ -313,6 +313,7 @@ pub(crate) fn decode_reduced(bytes: &[u8], edge: usize) -> Result<Option<(usize,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icc;
 
     #[test]
     fn a_progressive_jpeg_admits_native_workspace_before_starting() {

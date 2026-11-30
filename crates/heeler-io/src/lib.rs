@@ -2067,6 +2067,7 @@ fn encode_capacity(buf: &ImageBuf, bytes_per_pixel: usize) -> Result<Vec<u8>, Io
     Ok(v)
 }
 
+#[cfg(test)]
 fn to_srgb_u8(buf: &ImageBuf, include_alpha: bool) -> Result<Vec<u8>, IoError> {
     to_u8_in(buf, include_alpha, OutputSpace::Srgb)
 }
