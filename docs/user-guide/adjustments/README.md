@@ -64,7 +64,7 @@ When the open photograph is [linked](../menus.md#photo) to others, right-click a
 
 ## Scopes
 
-The panel above the sections shows the scopes: histogram, RGB parade, waveform, vectorscope, chromaticity, the harmony wheel and the line profile, with a channel row for the histogram and a pop-out button for a larger window. The readout under the plot names what is under the cursor, and the arrows at the right report the share of the frame clipped to pure black and pure white.
+The panel above the sections shows the scopes: histogram, RGB parade, waveform, vectorscope, chromaticity, the harmony wheel, the line profile and the relief, with a channel row for the histogram and a pop-out button for a larger window. The readout under the plot names what is under the cursor, and the arrows at the right report the share of the frame clipped to pure black and pure white.
 
 The button at the readout's left, a small histogram wrapped in a marquee rectangle, scopes them to the current selection: with it on, every scope reads the selected region only, and the readout says so. It waits disabled until a selection exists; any selection works, drawn or smart. Turn it off to read the whole frame again.
 
@@ -83,6 +83,35 @@ The plot runs from the path's first point at the left to its last at the right, 
 Point at the plot and a ring marks that place on the path in the viewer; point along the path in the viewer and the plot marks it, while the status line at the bottom of the window gives how far along it is and its levels. Where the path crosses the empty edge of a warp, the trace breaks rather than dropping to black. The path reads the whole frame the other scopes read, including a probed node's output; the selection button is not there, since a path is not a region, and the path's buttons and radius sit in its place at the bottom left.
 
 The path, its radius and the band are only a view: they are not part of the edit, so they never reach a Take, the history or an export, and they stay put as you move between photographs so two can be read along the same path.
+
+### Relief
+
+The relief lays the photograph flat and raises each pixel by one measure of it, so the picture is its own graph: where the other scopes show how the levels are spread, this one shows where in the frame they sit. It follows the edit as the other scopes do, and reads the selection only when the selection button is on.
+
+The row over the plot chooses what is drawn:
+
+- **Height from** is the measure: **Luminance**; **Peak**, the highest of the three channels, which is the one that clips first; **Saturation**; **Hue**; **Warm / Cool**, red against blue; or **Red**, **Green** or **Blue** alone.
+- **Draw as** (a hill) steps through a lit **Surface**, **Ridges** drawn along the rows, and **Points**, one a pixel. Click it for the next.
+- **Detail** (a mesh) steps through **Draft**, **Normal** and **Fine**: how many heights the mesh takes across the frame. Fine shows more in the pop-out window, where the scope has more of the photograph to read.
+- **More** opens the rest, and **Less** puts it away. The choice and every setting are remembered.
+
+Turn the view with a drag. **Shift-drag** or a right-drag slides it, and the wheel zooms. A double-click makes the point under the pointer the center the view turns around. Point at the relief and the status line at the bottom of the window gives that pixel's red, green and blue, its measure, and how far across and down the frame it is.
+
+Under **More**:
+
+- **Height** is how tall the full scale stands, **Shading** how much the slopes are lit from one side, and **Smooth** averages each height with its neighbors so noise and fine texture give way to the broad shape. **Option-click** (**Alt-click** on Windows and Linux) a slider to put it back.
+- **Range** stretches one part of the scale to the full height, so small differences inside it show; the reading keeps the true value. Drag the handle at either end of the strip. On **Hue** the strip is the color circle, and taking the first handle past the second runs the range through red. On **Warm / Cool**, and with **Change** on, the middle stays where it is and one reach is set either side of it. Option-click the strip for the whole scale again; choosing another measure does the same.
+- **Plane** stands a see-through plane at one level of the scale: what rises through it is above that level, and what shows tinted under it is below. **Band** stands a second, and only what lies between the two keeps its color.
+- **Ramp** colors by height in place of the photograph's own colors. **Clip** marks pure white in red and pure black in blue. **Lines** draws a contour at every tenth of the scale. **Stops** runs the scale in stops around middle gray, six under it up to pure white, for the measures that are levels of light; the planes, the range and the reading speak in stops with it, and Lines falls on every stop.
+- **Change** raises each pixel by how far the edit moved it from the original, for the measure chosen: the middle of the scale is no change, above it lifted and below it lowered. With Ramp on, lifted reads amber and lowered blue.
+- **View** steps through **Perspective**, **Top**, **Front** and **Side**. The last three are drawn without perspective: from the top the frame is a map of its heights, and square on from the front or the side the relief reads as a waveform by column or by row. Turning the view by hand brings perspective back.
+- **Pick Center** makes the next click on the relief the center the view turns around, **Center 0, 0, 0** puts it back at the middle of the photograph, the eye shows or hides its orange mark, and **Reset View** returns to the opening view.
+
+Each button's name comes up as a tooltip, and the status line says what it does.
+
+Click a point on the relief to mark it: a white mark stands there, and a ring shows the same pixel on the photograph. Click the mark, or anywhere off the relief, to clear it. Going the other way, the pixel under the pointer on the photograph is marked on the relief in blue. In the pop-out window the scale at the back corner is numbered.
+
+The relief needs the computer's graphics card, and says so in place of the plot where it cannot be drawn. Like the line profile's path, its view and its mark are only a way of looking and are not part of the edit.
 
 ### Reading the histogram as ink
 

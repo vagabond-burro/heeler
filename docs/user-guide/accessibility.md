@@ -55,6 +55,13 @@ behavior that automated DOM tests cannot certify.
   control's name and each segmented button's state. Use Bring it back and the
   native close control separately. Focus returns to the control in the main
   window that opened the pop-out.
+- [ ] **Relief scope:** in Spectrums choose Relief and open More. Tab reaches
+  every control. Hear each picture button's name; the ones that stay down say
+  whether they are pressed, and View, Draw as and Detail say the state they are
+  in and change it on Enter or Space. The range's two handles are sliders: the
+  arrow keys move them and Home and End take them to the ends. The plot itself
+  is turned, slid and zoomed with a pointer only, and its reading under the
+  pointer has no keyboard equivalent yet.
 - [ ] **Menus and context menus:** reach a top menu with Tab, open it with
   Enter, move with Up and Down, then activate a command with Enter or Space.
   Hear menu item names and submenu state. Press Shift+F10 on a thumbnail to
