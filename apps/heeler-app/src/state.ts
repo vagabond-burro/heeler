@@ -511,7 +511,9 @@ export const PREVIEW_SPACES: readonly { id: PreviewSpace; label: string; hint: s
   { id: "p3", label: "Display P3", hint: "Always Display P3, whatever the screen reports: colors sRGB cannot hold are sent to it" },
 ];
 /** The space the canvas, the scopes and the gamut marks are in now. */
-export function viewSpace(s: { prefs: { previewSpace?: PreviewSpace }; screenWide?: boolean }): ViewSpace {
+export function viewSpace(s: { prefs: { previewSpace?: PreviewSpace }; screenWide?: boolean; softProof?: boolean }): ViewSpace {
+  // The soft proof is over the preference: sRGB while it is on.
+  if (s.softProof) return "srgb";
   const want = s.prefs.previewSpace ?? "auto";
   if (want === "srgb" || want === "p3") return want;
   return s.screenWide ? "p3" : "srgb";
@@ -4014,6 +4016,10 @@ export interface State {
    * color-gamut media query, kept current by the app). False until
    * the page has asked, and wherever the query does not exist. */
   screenWide: boolean;
+  /** Soft proof: the canvas held in sRGB over the Preview color
+   * preference, to see what an sRGB export keeps. A viewing mode for
+   * the session, like the gamut warning: not saved, and not undone. */
+  softProof: boolean;
   /** Scopes read the selected region only ("selection based
    * spectrums... To display histogram, RGB parade, waveform, etc data
    * based on a selected region only"). A viewing mode, no undo; with
@@ -5312,6 +5318,7 @@ export type Command =
   | { type: "restore_settled"; id: string }
   | { type: "toggle_gamut_view" }
   | { type: "set_screen_wide"; wide: boolean }
+  | { type: "toggle_soft_proof" }
   | { type: "toggle_tone_eq_pick"; id: string }
   | { type: "arm_wb_pick"; id: string | null }
   | { type: "toggle_recolor_pick"; id: string }
@@ -18623,6 +18630,8 @@ function reduceInner(s: State, cmd: Command): State {
       return { ...s, gamutView: !s.gamutView };
     case "set_screen_wide":
       return s.screenWide === cmd.wide ? s : { ...s, screenWide: cmd.wide };
+    case "toggle_soft_proof":
+      return { ...s, softProof: !s.softProof };
     case "toggle_tone_eq_pick":
       // Same node again disarms; a different node re-aims the picker.
       return { ...s, toneEqPick: s.toneEqPick === cmd.id ? null : cmd.id, toneEqHoverX: null };

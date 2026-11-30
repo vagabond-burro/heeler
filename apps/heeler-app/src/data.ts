@@ -933,6 +933,7 @@ export function initialState(): State {
     restorePending: [],
     gamutView: false,
     screenWide: false,
+    softProof: false,
     toneEqPick: null,
     toneEqHoverX: null,
   wbPick: null,

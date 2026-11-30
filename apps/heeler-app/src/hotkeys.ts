@@ -116,6 +116,9 @@ export const COMMANDS: CommandSpec[] = [
   { id: "view.fit", label: "Fit the Photograph", group: "View", scope: "develop", binding: "F", blurb: "The frame key, viewer flavor; Ctrl+0 works in every workspace" },
   { id: "view.before_after", label: "Before / After", group: "View", scope: "global", binding: "" },
   { id: "view.split", label: "Split View", group: "View", scope: "global", binding: "" },
+  // Unbound: a proof left on by a stray key would have a person
+  // judging color on a canvas held back to sRGB.
+  { id: "view.soft_proof", label: "Soft Proof in sRGB", group: "View", scope: "global", binding: "", blurb: "Shows the canvas, the scopes and the gamut marks in sRGB, as an sRGB export will look, until it is turned off" },
   // The canvas header's two viewing aids. L for the Loupe, free in every
   // workspace (Shift+L is the Library). While it is up the zoom keys
   // change its magnification rather than the canvas's, and with Shift

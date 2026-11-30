@@ -140,6 +140,7 @@ For operations on existing nodes, use the graph context menu. See [Graph canvas]
 
 - **Navigator** shows or hides the canvas's map of the whole photograph; see [Navigator and Loupe](image-viewport.md#navigator-and-loupe).
 - **Navigator Position** chooses the canvas corner the Navigator draws in: **Top Left**, **Top Right**, **Bottom Left** or **Bottom Right**.
+- **Soft Proof in sRGB** holds the canvas, the scopes and the gamut warning in sRGB, as an sRGB export will look, whatever the Preview color preference is set to; a badge on the canvas says while it is on. See [Preview color](image-viewport.md#preview-color).
 - **Loupe** (`L`) shows or hides the magnifying glass under the pointer, the toolbar's Loupe button. While it is up, the zoom keys change its magnification and `Cmd+Shift+=` and `Cmd+Shift+-` (`Ctrl+Shift+=` and `Ctrl+Shift+-` on Windows) its size, and `Esc` puts it down.
 
 Option-Shift-click (Alt+Shift-click on Windows) limits the gesture to sections with the same on/off state. Both commands appear in Find a Control and accept custom shortcuts. These actions do not change undo history.
@@ -427,6 +428,7 @@ These are the shipped menu choices. **None** means no default key; assign one in
 | View > Expand All Sections | None |
 | View > Loupe | `L` |
 | View > Navigator | None |
+| View > Soft Proof in sRGB | None |
 | Window > Adjustments filter > All | None |
 | Window > Adjustments filter > Free | None |
 | Window > Adjustments filter > On | None |

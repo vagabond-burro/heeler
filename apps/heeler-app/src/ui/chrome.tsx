@@ -1779,6 +1779,7 @@ export function MenuBar({ state, dispatch }: { state: State; dispatch: D }) {
             check(c.label, state.prefs.navigatorCorner === c.id, () => dispatch({ type: "set_prefs", prefs: { navigatorCorner: c.id } }), `menu-view-navigator-${c.id}`, `The Navigator in the canvas's ${c.label.toLowerCase()} corner`),
           )}
         </SubMenu>,
+        check("Soft Proof in sRGB", state.softProof, () => runCommand("view.soft_proof", state, dispatch), "menu-view-soft-proof", "Holds the canvas, the scopes and the gamut marks in sRGB, as an sRGB export will look, over the Preview color setting. No change on an sRGB canvas.", "view.soft_proof"),
         check("Loupe", state.prefs.loupeOn, () => runCommand("view.loupe", state, dispatch), "menu-view-loupe", "A magnifying glass under the pointer; while it is up the wheel and the zoom keys change its magnification", "view.loupe"),
       ],
     },

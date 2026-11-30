@@ -1455,7 +1455,7 @@ function SettingsCategory({
                   ))}
                 </div>
                 <span data-testid="prefs-preview-space-now" style={{ fontSize: 11, opacity: 0.7 }}>
-                  Showing {VIEW_SPACE_LABEL[viewSpace(state)]} now
+                  Showing {VIEW_SPACE_LABEL[viewSpace(state)]} now{state.softProof ? ", held by View > Soft Proof in sRGB" : ""}
                 </span>
               </div>
             }

@@ -393,6 +393,9 @@ export function runCommand(
     case "view.split":
       dispatch({ type: "toggle_split" });
       return true;
+    case "view.soft_proof":
+      dispatch({ type: "toggle_soft_proof" });
+      return true;
 
     case "nav.next_image":
       dispatch({ type: "step_image", delta: 1 });

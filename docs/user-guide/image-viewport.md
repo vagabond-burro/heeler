@@ -53,6 +53,8 @@ The canvas is drawn in the color space of the screen it is on: **Display P3** on
 
 **Preferences > Interface > Preview color** holds the choice. **Automatic** is the behavior above. **sRGB** keeps the canvas in sRGB on any screen: use it to see what an sRGB export will look like, the colors sRGB cannot hold cut back as the export cuts them. **Display P3** sends the wider picture whatever the screen reports. The line under the buttons says which of the two is showing now.
 
+**View > Soft Proof in sRGB** holds the canvas in sRGB without changing the preference: turn it on to see what an sRGB export will look like, and off to go back to the wider picture. While it is on, a **PROOF · sRGB** badge sits in the canvas's top left corner; a click on the badge turns the proof off. The scopes, the numbers under the pointer and the gamut warning follow it, so with the warning on, the red marks are the colors the sRGB export will cut. The proof lasts until you turn it off or quit, and has no key until you give it one in **Preferences > Hotkeys**. On a canvas already in sRGB it changes nothing.
+
 The scopes, the numbers under the pointer and the gamut warning all read the picture in that same space. A level of 255 on the histogram is the most the screen is sent in the space showing, so on a Display P3 canvas a saturated color that would clip in sRGB plots inside the scale.
 
 What it does not cover:

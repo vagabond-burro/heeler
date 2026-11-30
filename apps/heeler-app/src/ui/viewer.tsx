@@ -1654,6 +1654,23 @@ armed has settings to show.*/}
             </button>
           )}
           <GamutBadge state={state} dispatch={dispatch} />
+          {state.softProof && (
+            <button
+              data-testid="soft-proof-badge"
+              data-hint="The canvas is held in sRGB, as an sRGB export will look; click to return to the Preview color setting"
+              data-hint-cmd="view.soft_proof"
+              onClick={() => dispatch({ type: "toggle_soft_proof" })}
+              style={{
+                display: "flex", alignItems: "center", gap: 6,
+                background: "var(--bg-panel)", border: "1px solid var(--accent)",
+                color: "var(--accent)", fontSize: 9, letterSpacing: ".14em",
+                padding: "3px 9px", cursor: "pointer",
+              }}
+            >
+              PROOF · sRGB
+              <span style={{ color: "var(--text-faint)" }}>×</span>
+            </button>
+          )}
         </div>
         {/* Over the viewer only where no right panel is on screen to hold
             it; Develop's panel and Graph's Inspector dock it at their foot. */}
