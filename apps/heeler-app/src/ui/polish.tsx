@@ -15,6 +15,7 @@
 // take the photograph out of the room while you judge an edge against it.
 
 import { isPrimaryPress, primaryHeld } from "./pointerguard";
+import { shownContext } from "./picturecanvas";
 import React, { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { panePropsEqual } from "./viewmemo";
 import { REFINE_EDGE_GLYPH } from "./paneliconsparts";
@@ -503,7 +504,7 @@ export function PolishOverlay({
     const dpr = window.devicePixelRatio || 1;
     el.width = Math.round(w * dpr);
     el.height = Math.round(h * dpr);
-    const ctx = el.getContext("2d");
+    const ctx = shownContext(el);
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -516,7 +517,7 @@ export function PolishOverlay({
       const scratch = document.createElement("canvas");
       scratch.width = Math.max(1, Math.round(w));
       scratch.height = Math.max(1, Math.round(h));
-      const sctx = scratch.getContext("2d", { willReadFrequently: true });
+      const sctx = shownContext(scratch, { willReadFrequently: true });
       if (!sctx) return;
       sctx.drawImage(img, 0, 0, scratch.width, scratch.height);
       let data: ImageData;

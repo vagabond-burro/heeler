@@ -14,8 +14,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { usePressedHere } from "./pointerguard";
-import type { Command, CurveChannel, State } from "../state";
-import { PROFILE_RADIUS_MAX, activeSelectionMask } from "../state";
+import type { Command, CurveChannel, State, ViewSpace } from "../state";
+import { PROFILE_RADIUS_MAX, activeSelectionMask, viewSpace } from "../state";
 import { useEngineMask } from "./selectionparts";
 import { FIELD, selectionField } from "./selectionfield";
 import { LEVELS, SPECTRUM_KINDS, clipPct, clipping, clippingHint, histogram, scopeToSelection, chromaCloud, cctToXy, D65_XY, HUE_BINS, hueHistogram, luma8, skinLine, SPECTRAL_LOCUS, SRGB_TRIANGLE, vectorCloud, waveform, type HistChannel, type SpectrumKind, lineProfile, pathLength, pathStops, type Profile } from "../spectrums";
@@ -44,6 +44,7 @@ function usePixels(
   src: string | null | undefined,
   nonce: number,
   sample: number,
+  space: ViewSpace,
 ): Frame | null {
   const [data, setData] = useState<Frame | null>(null);
   useEffect(() => {
@@ -52,13 +53,13 @@ function usePixels(
       return;
     }
     let live = true;
-    void framePixels(src, sample).then((f) => {
+    void framePixels(src, sample, space).then((f) => {
       if (live) setData(f);
     });
     return () => {
       live = false;
     };
-  }, [src, nonce, sample]);
+  }, [src, nonce, sample, space]);
   return data;
 }
 
@@ -769,7 +770,7 @@ export function Spectrums({
   // The Line Profile reads the frame at its own size, up to a limit: the
   // band it averages is measured in pixels, and a copy cut to the panel's
   // width would already have blended a dozen of the photograph's into one.
-  const raw = usePixels(frame, state.previewNonce ?? 0, kind === "profile" ? Math.max(sample, PROFILE_SAMPLE) : sample);
+  const raw = usePixels(frame, state.previewNonce ?? 0, kind === "profile" ? Math.max(sample, PROFILE_SAMPLE) : sample, viewSpace(state));
   // Relief tells the viewer it is the scope shown, so the two can mark
   // each other's pixels, and asks the app for the picture before the
   // edit while Change is on. Both are let go when the scope is not.
@@ -782,7 +783,7 @@ export function Spectrums({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reliefShown, wantsBefore, !!dispatch]);
   const beforeUrl = useReliefBefore();
-  const beforeRaw = usePixels(wantsBefore ? beforeUrl : null, state.previewNonce ?? 0, sample);
+  const beforeRaw = usePixels(wantsBefore ? beforeUrl : null, state.previewNonce ?? 0, sample, viewSpace(state));
   // The selection scope ("selection based spectrums... To
   // display histogram, RGB parade, waveform, etc data based on a
   // selected region only"). Everything outside the selection goes

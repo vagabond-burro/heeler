@@ -2,7 +2,7 @@
 // app.tsx exports components alone and Vite can refresh it in place as
 // it is edited instead of reloading the window.
 import { startTransition } from "react";
-import { maskOverlayWanted, previewTarget, settleJpegQuality } from "./state";
+import { maskOverlayWanted, previewTarget, settleJpegQuality, viewSpace } from "./state";
 import type { State } from "./state";
 import { serializeGraph } from "./bridge";
 
@@ -25,6 +25,7 @@ export function settleSignature(s: State): string {
     serializeGraph(s),
     previewTarget(s) ?? "",
     s.gamutView,
+    viewSpace(s),
     maskOverlayWanted(s),
     s.prefs.maskOverlayColor ?? "red",
     s.brushOverlayStrength ?? 0.5,

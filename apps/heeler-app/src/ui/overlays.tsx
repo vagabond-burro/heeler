@@ -3,6 +3,7 @@
 // resolution-independent, matching the backend's stroke and crop formats.
 
 import { isPrimaryPress } from "./pointerguard";
+import { shownContext } from "./picturecanvas";
 import { getLogLevel, logDebug, logMsg } from "../log";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shapeOutline, svgPoints } from "./maskshapes";
@@ -1112,7 +1113,7 @@ function BrushCursor({
         // The picture, seen through the dab's own shape. Coverage
         // becomes a stencil rather than the thing being shown.
         paintCoverage(el, data, size, [255, 255, 255], 1);
-        const ctx = el.getContext("2d");
+        const ctx = shownContext(el);
         if (!ctx) return;
         // The engine samples from p + (dx, dy), so the picture goes down shifted
         // by MINUS the offset: a clone source to the right of the brush shows on
@@ -1682,7 +1683,7 @@ export function BrushOverlay({
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
-    const ctx = canvas.getContext("2d");
+    const ctx = shownContext(canvas);
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -1748,7 +1749,7 @@ export function BrushOverlay({
           // completed the stroke." Same trick as the clone preview below, with a
           // flat color in place of the picture.
           const scratch = scratchOf(w, h);
-          const sctx = scratch.getContext("2d");
+          const sctx = shownContext(scratch);
           if (!sctx) return;
           // A reused canvas keeps its last composite mode; start clean.
           sctx.globalCompositeOperation = "source-over";
@@ -1766,7 +1767,7 @@ export function BrushOverlay({
           // engine is going to do, shown before it does it, rather than a
           // color that means "something happened here".
           const scratch = scratchOf(w, h);
-          const sctx = scratch.getContext("2d");
+          const sctx = shownContext(scratch);
           if (!sctx) return;
           sctx.globalCompositeOperation = "source-over";
           sctx.globalAlpha = 1;
@@ -1828,7 +1829,7 @@ export function BrushOverlay({
           // and cutting it out afterwards is the only way to get the
           // tip's own softness and texture onto real pixels.
           const scratch = scratchOf(w, h);
-          const sctx = scratch.getContext("2d");
+          const sctx = shownContext(scratch);
           if (!sctx) return;
           // A reused canvas keeps its last composite mode; start clean.
           sctx.globalCompositeOperation = "source-over";
@@ -1869,7 +1870,7 @@ export function BrushOverlay({
                 const ground = document.createElement("canvas");
                 ground.width = bw;
                 ground.height = bh;
-                const gctx = ground.getContext("2d", { willReadFrequently: true });
+                const gctx = shownContext(ground, { willReadFrequently: true });
                 if (gctx) {
                   gctx.drawImage(sourceImg, -bx, -by, w, h);
                   const below = gctx.getImageData(0, 0, bw, bh);
@@ -1955,7 +1956,7 @@ export function BrushOverlay({
       // paints with, erases cut it the way they cut the mask, and the
       // strength is applied once to the finished thing.
       const cov = scratchOf(w, h);
-      const cctx = cov.getContext("2d");
+      const cctx = shownContext(cov);
       if (cctx) {
         cctx.globalCompositeOperation = "source-over";
         cctx.clearRect(0, 0, cov.width, cov.height);
@@ -1977,7 +1978,7 @@ export function BrushOverlay({
             // (the stamps are white, the red tint comes later), so it is
             // the alpha that blends.
             const one = strokeScratchOf(cov.width, cov.height);
-            const octx = one.getContext("2d");
+            const octx = shownContext(one);
             if (!octx) return;
             octx.globalCompositeOperation = "source-over";
             octx.globalAlpha = 1;
@@ -2034,7 +2035,7 @@ export function BrushOverlay({
           // report: "When I had the brush opacity at 50 shouldn't the
           // overlay should have been at like 25?" It should, and now is.
           const one = strokeScratchOf(cov.width, cov.height);
-          const octx = one.getContext("2d");
+          const octx = shownContext(one);
           if (!octx) return;
           octx.globalCompositeOperation = "source-over";
           octx.globalAlpha = 1;

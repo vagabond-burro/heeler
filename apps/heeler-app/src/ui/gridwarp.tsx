@@ -1,4 +1,5 @@
 import { isPrimaryPress } from "./pointerguard";
+import { shownContext } from "./picturecanvas";
 import { modLabel } from "../platform";
 // Grid Warp's tool: the handles over the frame, the heat of a drag's
 // reach, the drag itself, and the picture bending under the pointer.
@@ -603,7 +604,7 @@ export function GridWarpPreview({
       canvas.width = cw;
       canvas.height = ch;
     }
-    const ctx = canvas.getContext("2d");
+    const ctx = shownContext(canvas);
     if (!ctx) return;
     ctx.setTransform(cw / iw, 0, 0, ch / ih, 0, 0);
     ctx.clearRect(0, 0, iw, ih);

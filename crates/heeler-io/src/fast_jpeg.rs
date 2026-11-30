@@ -26,7 +26,7 @@
 //! measured at the jpeg-encoder crate's speed on this Mac, still ahead of
 //! the image crate: slower than it could be, never broken.
 
-use crate::{icc, srgb_u8, IoError};
+use crate::{icc, srgb_u8, IoError, OutputSpace};
 use heeler_engine::memory::{self, Job, MemoryError};
 use heeler_engine::ImageBuf;
 use mozjpeg_sys::*;
@@ -116,9 +116,11 @@ fn icc_segment(profile: &[u8]) -> Vec<u8> {
     seg
 }
 
-/// The linear buffer as 8-bit sRGB RGB rows, one rayon task per band of
-/// rows: the table lookup is per sample and the rows are independent.
-fn srgb_rows(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
+/// The linear buffer as 8-bit RGB rows in `space`, one rayon task per
+/// band of rows: the table lookup is per sample and the rows are
+/// independent. sRGB takes no matrix and is the rows it always was.
+fn srgb_rows(buf: &ImageBuf, space: OutputSpace) -> Result<Vec<u8>, IoError> {
+    let matrix = space.from_working();
     let count = memory::bytes(buf.width, buf.height, 1, 3)?;
     let mut out = memory::vector(count, 0u8, "encoder pixels")?;
     let (w, h) = (buf.width, buf.height);
@@ -129,9 +131,10 @@ fn srgb_rows(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
         .zip(buf.data.par_chunks(w * 4))
         .for_each(|(row, src)| {
             for (o, s) in row.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
-                o[0] = srgb_u8(s[0]);
-                o[1] = srgb_u8(s[1]);
-                o[2] = srgb_u8(s[2]);
+                let c = OutputSpace::rgb(matrix, s);
+                o[0] = srgb_u8(c[0]);
+                o[1] = srgb_u8(c[1]);
+                o[2] = srgb_u8(c[2]);
             }
         });
     Ok(out)
@@ -141,6 +144,13 @@ fn srgb_rows(buf: &ImageBuf) -> Result<Vec<u8>, IoError> {
 /// sRGB profile embedded, quality 1 to 100) through libjpeg-turbo's SIMD
 /// encoder. For the viewer's frames; exports keep encode_jpeg.
 pub fn encode_jpeg_fast(buf: &ImageBuf, quality: u8) -> Result<Vec<u8>, IoError> {
+    encode_jpeg_fast_in(buf, quality, OutputSpace::Srgb)
+}
+
+/// encode_jpeg_fast in an output space: its primaries ahead of the same
+/// curve, and its profile embedded. For a viewer frame on a screen
+/// wider than sRGB.
+pub fn encode_jpeg_fast_in(buf: &ImageBuf, quality: u8, space: OutputSpace) -> Result<Vec<u8>, IoError> {
     let _job = Job::admit(memory::sum([memory::bytes(buf.width, buf.height, 1, 48)?, 64 * 1024])?, "image encoding, metadata and output")?;
     if buf.width == 0 || buf.height == 0 || buf.width > 65_500 || buf.height > 65_500 {
         return Err(MemoryError::Geometry("JPEG dimensions".into()).into());
@@ -148,8 +158,8 @@ pub fn encode_jpeg_fast(buf: &ImageBuf, quality: u8) -> Result<Vec<u8>, IoError>
     if buf.data.len() < buf.width * buf.height * 4 {
         return Err(MemoryError::Geometry("encoder pixels".into()).into());
     }
-    let rgb = srgb_rows(buf)?;
-    compress(&rgb, buf.width, buf.height, quality, icc::srgb_profile())
+    let rgb = srgb_rows(buf, space)?;
+    compress(&rgb, buf.width, buf.height, quality, space.profile())
 }
 
 /// Packed 8-bit RGB rows to a JPEG. A libjpeg error (it raises them

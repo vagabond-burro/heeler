@@ -3,6 +3,7 @@
 // viewaidsparts.ts.
 
 import React, { useEffect, useRef, useState } from "react";
+import { shownContext } from "./picturecanvas";
 import type { Command, State } from "../state";
 import { useDismiss } from "./hooks";
 import { isPrimaryPress } from "./pointerguard";
@@ -393,7 +394,7 @@ export function Loupe({
     const px = Math.round(r * 2 * dpr);
     if (canvas.width !== px) canvas.width = px;
     if (canvas.height !== px) canvas.height = px;
-    const ctx = canvas.getContext?.("2d");
+    const ctx = typeof canvas.getContext === "function" ? shownContext(canvas) : null;
     if (!ctx) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, px, px);

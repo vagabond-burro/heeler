@@ -168,7 +168,7 @@ pub(super) fn reduced_frame(desk: &mut Desk, ui: &UiGraph, photo: &Arc<ImageBuf>
     let out = desk.exec.render(&g, &terminal_of(ui).unwrap(), &sources).unwrap().as_image().unwrap().clone();
     ms.render = t.elapsed().as_secs_f64() * 1e3;
     let t = std::time::Instant::now();
-    let jpeg = encode_preview_jpeg(&out, preview_jpeg_quality(false, None)).unwrap();
+    let jpeg = encode_preview_jpeg(&out, preview_jpeg_quality(false, None), heeler_io::OutputSpace::Srgb).unwrap();
     assert!(!jpeg.is_empty());
     ms.encode = t.elapsed().as_secs_f64() * 1e3;
     (out, ms)

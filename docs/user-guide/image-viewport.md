@@ -47,9 +47,24 @@ While Split is on, its modes (Line, Grid, Radial) appear beside the button, foll
 - **Grid** divides the view into a checkerboard where alternate cells show the original. Set the counts with the X and Y fields, or drag a grid line: left and right on a vertical line changes the column count, up and down on a horizontal one changes the rows.
 - **Radial** cuts a slice around a point. The point moves only by dragging its handle (its exact position is in the X and Y fields); drag either edge line to turn or resize the slice, holding `Shift` for 5 degree steps.
 
+## Preview color
+
+The canvas is drawn in the color space of the screen it is on: **Display P3** on a screen that shows it, **sRGB** on one that does not. On a Display P3 screen a color more saturated than sRGB is shown as it is, where before it was cut back to sRGB, so what you see is what a Display P3 export holds. A window moved to another screen follows that screen.
+
+**Preferences > Interface > Preview color** holds the choice. **Automatic** is the behavior above. **sRGB** keeps the canvas in sRGB on any screen: use it to see what an sRGB export will look like, the colors sRGB cannot hold cut back as the export cuts them. **Display P3** sends the wider picture whatever the screen reports. The line under the buttons says which of the two is showing now.
+
+The scopes, the numbers under the pointer and the gamut warning all read the picture in that same space. A level of 255 on the histogram is the most the screen is sent in the space showing, so on a Display P3 canvas a saturated color that would clip in sRGB plots inside the scale.
+
+What it does not cover:
+
+- Thumbnails stay sRGB.
+- A color outside Display P3 cannot be shown. For a Rec. 2020 export the canvas shows as much of it as Display P3 holds.
+- On Linux, and on any screen that reports no more than sRGB, Automatic stays sRGB.
+- A copy of the photograph a tool draws over the canvas while you work (a layer being moved, the brush previews, the loupe) is made in the space showing when the tool opened. After changing the preference, close and reopen the tool.
+
 ## Gamut and highlight warning
 
-The warning display marks colors outside the display gamut in red and clipped highlights in white. Its badge can identify the operation responsible. When offered, **Fix** inserts a Gamut Map node immediately after the responsible node; one Undo removes it.
+The warning display marks colors the canvas's color space cannot hold in red and clipped highlights in white, both judged in the space under [Preview color](#preview-color): on a Display P3 canvas a color sRGB cannot hold and Display P3 can is not marked. Its badge can identify the operation responsible. When offered, **Fix** inserts a Gamut Map node immediately after the responsible node; one Undo removes it.
 
 ## Crop and straighten
 

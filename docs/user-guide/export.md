@@ -92,7 +92,7 @@ What a wider space holds today:
 
 - A color more saturated than sRGB is kept where the photograph has one and the edit carries it as far as the export. A raw file does not have one yet: Heeler's raw development brings the camera's colors into sRGB's range before the edit begins. A photograph that arrives in a wider space does (a phone's Display P3 picture, an Adobe RGB or ProPhoto file, an EXR), and so does an edit that pushes saturation past sRGB.
 - The Tone Profile carries those colors through its curve. The Finish tab's layers, Sharpening, Skin Softening, Halation and Print limit their result to sRGB's range; with any of those on, a wider export holds the same colors as the sRGB one, placed correctly inside the wider space.
-- The canvas, the thumbnails and the scopes show the sRGB picture, so a color outside sRGB cannot be judged in Heeler. The clipping marks and the histogram describe sRGB.
+- On a Display P3 screen the canvas, the scopes and the gamut warning show the picture in Display P3, so a Display P3 export can be judged as it will look. Set [Preview color](image-viewport.md#preview-color) to sRGB to see the sRGB export instead. A color outside Display P3 cannot be shown, so a Rec. 2020 export can hold colors the canvas did not. Thumbnails stay sRGB.
 - A program that ignores profiles shows a wide file dull and off in hue. Use sRGB for anywhere you cannot be sure.
 - JPEG, WebP and the 8-bit PNG spread 256 steps over the wider space, so smooth gradients band a little sooner in Rec. 2020. For Rec. 2020, PNG 16 and the 16-bit TIFF are the better containers.
 - All three are written with the sRGB tone curve, which their profiles declare.

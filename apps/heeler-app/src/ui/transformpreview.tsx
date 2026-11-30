@@ -26,6 +26,7 @@
 // layer until the release render lands.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { shownContext } from "./picturecanvas";
 import { layerQuad, previewEdgeFor, type Box, type State } from "../state";
 import { isTauri, renderTransformSources } from "../bridge";
 import type { LiveQuad } from "./overlays";
@@ -102,7 +103,7 @@ function applyMask(layer: HTMLImageElement, mask: HTMLImageElement): HTMLImageEl
       const c = document.createElement("canvas");
       c.width = w;
       c.height = h;
-      const x = c.getContext("2d", { willReadFrequently: true });
+      const x = shownContext(c, { willReadFrequently: true });
       if (!x) return null;
       x.drawImage(img, 0, 0);
       return x.getImageData(0, 0, w, h);
@@ -116,7 +117,7 @@ function applyMask(layer: HTMLImageElement, mask: HTMLImageElement): HTMLImageEl
     const out = document.createElement("canvas");
     out.width = w;
     out.height = h;
-    const ox = out.getContext("2d");
+    const ox = shownContext(out);
     if (!ox) return layer;
     ox.putImageData(ld, 0, 0);
     return out;
@@ -387,7 +388,7 @@ export function TransformPreview({
   const draw = (override?: [number, number][]) => {
     if (!drawing) return;
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d");
+    const ctx = (canvas ? shownContext(canvas) : null);
     if (!canvas || !ctx || !plan) return;
     const dpr = window.devicePixelRatio || 1;
     const cw = Math.round(canvas.clientWidth * dpr);
@@ -403,7 +404,7 @@ export function TransformPreview({
       const c = back?.c ?? document.createElement("canvas");
       if (c.width !== cw) c.width = cw;
       if (c.height !== ch) c.height = ch;
-      const bctx = c.getContext("2d");
+      const bctx = shownContext(c);
       if (!bctx) return;
       bctx.drawImage(backSrc, 0, 0, cw, ch);
       back = { c, for: backSrc, w: cw, h: ch };
@@ -447,7 +448,7 @@ export function TransformPreview({
     warpRef.current = off;
     if (off.width !== cw) off.width = cw;
     if (off.height !== ch) off.height = ch;
-    const octx = off.getContext("2d");
+    const octx = shownContext(off);
     if (!octx) return;
     octx.clearRect(0, 0, cw, ch);
     if (!drawLayer(octx)) return;

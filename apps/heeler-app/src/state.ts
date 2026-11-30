@@ -210,6 +210,11 @@ export interface Prefs {
    * (SETTLE_JPEG_QUALITY). The reduced frames and the 1:1 slices are
    * not affected; they go at 94 and are judged pixel by pixel. */
   settleQuality: "smaller" | "balanced" | "sharper";
+  /** the color space the canvas is drawn in: the screen's own
+   * (Display P3 where it has it, else sRGB), or one of the two held
+   * whatever the screen is. Held at sRGB it is the soft proof of an
+   * sRGB export. */
+  previewSpace: PreviewSpace;
   /** longest edge used while a gesture is live */
   gesturePreviewEdge: number;
   /** minimum and maximum draggable widths of the thumbnail ribbon */
@@ -322,6 +327,7 @@ export const DEFAULT_PREFS: Prefs = {
   previewEdge: 2048,
   settledPreview: "screen",
   settleQuality: "balanced",
+  previewSpace: "auto",
   gesturePreviewEdge: 1024,
   ribbonMinWidth: 124,
   ribbonMaxWidth: 380,
@@ -495,6 +501,23 @@ export function clampPreviewEdge(value: number | undefined): number {
  * 0.85 levels against 0.49 at a 2048 pixel Fit; 75 is the step for a
  * slow machine, 94 the reduced frames' own quality for a large stage
  * where the settle is shown near its own pixels. */
+/** The Preview Color preference: the screen's own space, or one held. */
+export type PreviewSpace = "auto" | "srgb" | "p3";
+/** The spaces a canvas can be drawn in. */
+export type ViewSpace = "srgb" | "p3";
+export const PREVIEW_SPACES: readonly { id: PreviewSpace; label: string; hint: string }[] = [
+  { id: "auto", label: "Automatic", hint: "Display P3 on a screen that shows it, sRGB on one that does not" },
+  { id: "srgb", label: "sRGB", hint: "Always sRGB: what an sRGB export will look like, on any screen" },
+  { id: "p3", label: "Display P3", hint: "Always Display P3, whatever the screen reports: colors sRGB cannot hold are sent to it" },
+];
+/** The space the canvas, the scopes and the gamut marks are in now. */
+export function viewSpace(s: { prefs: { previewSpace?: PreviewSpace }; screenWide?: boolean }): ViewSpace {
+  const want = s.prefs.previewSpace ?? "auto";
+  if (want === "srgb" || want === "p3") return want;
+  return s.screenWide ? "p3" : "srgb";
+}
+export const VIEW_SPACE_LABEL: Record<ViewSpace, string> = { srgb: "sRGB", p3: "Display P3" };
+
 export const SETTLE_JPEG_QUALITY: Record<Prefs["settleQuality"], number> = { smaller: 75, balanced: 85, sharper: 94 };
 
 export function settleJpegQuality(prefs: { settleQuality?: Prefs["settleQuality"] }): number {
@@ -1554,6 +1577,7 @@ export function frameLook(s: State): string {
     overlay ? s.prefs.maskOverlayColor ?? "red" : null,
     overlay ? s.brushOverlayStrength ?? 0.5 : null,
     s.gamutView,
+    viewSpace(s),
     // A held section look is a different picture of the same target:
     // the 1:1 slice under it must be the look's, and the photograph's
     // own slice must not stay on top of the look (or the look's on top
@@ -3986,6 +4010,10 @@ export interface State {
    * for the encode clip. A viewing mode like compare, so it survives
    * a photo switch.*/
   gamutView: boolean;
+  /** Whether the screen the window is on shows more than sRGB (the
+   * color-gamut media query, kept current by the app). False until
+   * the page has asked, and wherever the query does not exist. */
+  screenWide: boolean;
   /** Scopes read the selected region only ("selection based
    * spectrums... To display histogram, RGB parade, waveform, etc data
    * based on a selected region only"). A viewing mode, no undo; with
@@ -5283,6 +5311,7 @@ export type Command =
   | { type: "reset_settled"; id: string }
   | { type: "restore_settled"; id: string }
   | { type: "toggle_gamut_view" }
+  | { type: "set_screen_wide"; wide: boolean }
   | { type: "toggle_tone_eq_pick"; id: string }
   | { type: "arm_wb_pick"; id: string | null }
   | { type: "toggle_recolor_pick"; id: string }
@@ -18592,6 +18621,8 @@ function reduceInner(s: State, cmd: Command): State {
       return { ...s, restorePending: s.restorePending.filter((i) => i !== cmd.id) };
     case "toggle_gamut_view":
       return { ...s, gamutView: !s.gamutView };
+    case "set_screen_wide":
+      return s.screenWide === cmd.wide ? s : { ...s, screenWide: cmd.wide };
     case "toggle_tone_eq_pick":
       // Same node again disarms; a different node re-aims the picker.
       return { ...s, toneEqPick: s.toneEqPick === cmd.id ? null : cmd.id, toneEqHoverX: null };
@@ -20639,6 +20670,7 @@ function reduceInner(s: State, cmd: Command): State {
         previewEdge,
         settledPreview: merged.settledPreview === "full" ? "full" : "screen",
         settleQuality: merged.settleQuality === "smaller" || merged.settleQuality === "sharper" ? merged.settleQuality : "balanced",
+        previewSpace: merged.previewSpace === "srgb" || merged.previewSpace === "p3" ? merged.previewSpace : "auto",
         gesturePreviewEdge: clampGesturePreviewEdge(merged.gesturePreviewEdge, previewEdge),
         ribbonMinWidth: lo,
         ribbonMaxWidth: hi,

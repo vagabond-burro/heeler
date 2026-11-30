@@ -3438,6 +3438,7 @@ export async function gamutReport(state: State): Promise<GamutReport | null> {
       return await call("gamut_report", {
       graph: serializeGraph(state),
       imageId: state.activeImage,
+      space: viewSpace(state),
     });
   } catch {
     return null;
@@ -4438,6 +4439,7 @@ export async function renderBranchFrame(
   if (!isTauri()) return null;
   try {
     const raw = await invokeRender<ArrayBuffer>("render_preview", {
+      space: viewSpace(state),
       graph: serializeGraph(state),
       imageId: state.activeImage,
       maskNode: nodeId,
@@ -4558,6 +4560,7 @@ export async function renderPreview(
       // is the one whole-frame full-resolution render, asked for after
       // the reduced frame has landed and the hand is off.
       const raw = await invokeRender<ArrayBuffer>("render_preview", {
+        space: viewSpace(state),
         graph: serializeGraph(lookPreviewState(state)),
         imageId: state.activeImage,
         maskNode,
@@ -4628,6 +4631,7 @@ export async function renderRoi(
   const maskNode = previewTarget(state);
   try {
     const raw = await invokeRender<ArrayBuffer>("render_preview", {
+      space: viewSpace(state),
       // A held look's slice is the look's (frameLook keys the patch).
       graph: serializeGraph(lookPreviewState(state)),
       imageId: state.activeImage,
@@ -4672,6 +4676,7 @@ export async function renderMaskPatchOf(
   if (!isTauri()) return null;
   try {
     const raw = await invokeRender<ArrayBuffer>("render_preview", {
+      space: viewSpace(state),
       graph: serializeGraph(state),
       imageId: state.activeImage,
       maskNode,
@@ -4697,6 +4702,7 @@ export async function renderMaskOf(state: State, maskNode: string): Promise<stri
   if (!isTauri()) return null;
   try {
     const raw = await invokeRender<ArrayBuffer>("render_preview", {
+      space: viewSpace(state),
       graph: serializeGraph(state),
       imageId: state.activeImage,
       maskNode,
@@ -4725,7 +4731,7 @@ export async function renderMaskOf(state: State, maskNode: string): Promise<stri
  *
  * Lives in state.ts now (quad edit needs it to know a toggle from a
  * slider); re-exported here so every existing import keeps working. */
-import { FLAG_PARAMS } from "./state";
+import { FLAG_PARAMS, viewSpace } from "./state";
 export { FLAG_PARAMS };
 
 /** The two halves a transform drag previews from: the photograph with
@@ -4751,6 +4757,7 @@ export async function renderTransformSources(
   try {
     const ask = async (graph: unknown, maskNode: string | null, slot: string, raw = false) => {
       const raw_ = await invokeRender<ArrayBuffer>("render_preview", {
+        space: viewSpace(state),
         graph,
         imageId: state.activeImage,
         maskNode,

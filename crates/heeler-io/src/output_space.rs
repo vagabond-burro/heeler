@@ -283,6 +283,29 @@ mod tests {
         );
     }
 
+    /// A viewer frame: the fast encoder in a space carries that space's
+    /// profile and, read back through it, a color sRGB would have cut.
+    /// In sRGB it is the frame it always was.
+    #[test]
+    fn a_viewer_frame_in_a_wider_space_keeps_a_color_srgb_cuts() {
+        use image::ImageDecoder;
+        let want = [-0.08f32, 0.7, -0.01];
+        let img = ImageBuf::filled(16, 16, [want[0], want[1], want[2], 1.0]);
+        assert_eq!(crate::encode_jpeg_fast_in(&img, 94, OutputSpace::Srgb).unwrap(), crate::encode_jpeg_fast(&img, 94).unwrap());
+        for space in OutputSpace::ALL {
+            let jpeg = crate::encode_jpeg_fast_in(&img, 94, space).unwrap();
+            let mut dec = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&jpeg)).unwrap();
+            assert_eq!(dec.icc_profile().unwrap().as_deref(), Some(space.profile()), "{space:?}");
+            let back = crate::decode_bytes(&jpeg).unwrap();
+            let got = [back.data[0], back.data[1], back.data[2]];
+            if space == OutputSpace::Srgb {
+                assert!(got[0] > -1e-3 && got[2] > -1e-3, "sRGB cuts it: {got:?}");
+            } else {
+                assert!(close(got, want, 2e-2), "{space:?}: {got:?} vs {want:?}");
+            }
+        }
+    }
+
     /// A WebP has no profile until it is wide: then the container is
     /// the extended one, the profile ahead of the picture.
     #[test]

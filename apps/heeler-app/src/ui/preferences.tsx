@@ -5,6 +5,7 @@ import { EyeOffIcon, InstallIcon, MaskEyeIcon, PinIcon, RemoveIcon } from "./pan
 import { SECTIONS, hiddenSectionCount, sectionHidden } from "./simpledata";
 import React, { useEffect, useMemo, useState } from "react";
 import type { Command, State } from "../state";
+import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace } from "../state";
 import { BACKUP_CADENCES, RAW_SHARPENING, tetherShown, DEFAULT_PREFS, MASK_OVERLAY_COLORS, clampMaskOverlayOpacity, SHAPE_LINE_WIDTH_RANGE, clampAutosaveDelay, clampGesturePreviewEdge, clampGrainStep, clampPreviewEdge, clampShapeLineWidth, clampTetherPoll, clampThumbnailEdge, clampViewerRotationStep, clampViewerZoomRate, ribbonBounds, clampDepthSetting, DEPTH_SIZES, DA3_DEPTH_SIZES, DEPTH_MODELS, depthSizesFor, isDepthModelId, snapDepthSize } from "../state";
 import {
   catalogUpgradeAlwaysBackup,
@@ -1430,6 +1431,32 @@ function SettingsCategory({
                     {label}
                   </button>
                 ))}
+              </div>
+            }
+          />
+          <SettingBlock
+            id="preview-color"
+            landing={landing}
+            control={
+              <div className="pstack">
+                <div className="zoom-seg" role="group" aria-label="Preview color" style={{ border: "1px solid var(--line-4)", width: "fit-content" }}>
+                  {PREVIEW_SPACES.map(({ id, label, hint }) => (
+                    <button
+                      key={id}
+                      data-active={(state.prefs.previewSpace ?? "auto") === id}
+                      aria-pressed={(state.prefs.previewSpace ?? "auto") === id}
+                      data-testid={`prefs-preview-space-${id}`}
+                      data-hint={hint}
+                      style={{ fontSize: 11, padding: "1px 9px" }}
+                      onClick={() => setPref({ previewSpace: id })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span data-testid="prefs-preview-space-now" style={{ fontSize: 11, opacity: 0.7 }}>
+                  Showing {VIEW_SPACE_LABEL[viewSpace(state)]} now
+                </span>
               </div>
             }
           />

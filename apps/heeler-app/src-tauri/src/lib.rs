@@ -13450,7 +13450,7 @@ async fn render_original(
         let files: HashMap<String, f64> = graph.nodes.iter().filter(|n| n.node_type == "heeler.file").map(|n| (n.id.clone(), 1.0)).collect();
         let graph = inject_px_scales(&graph, px_scale_for(&source, full_short_of(&app, &image_id, heeler_io::RawSourceOpts::default())), &files);
         let image = Arc::new(render_export(&graph, source, &HashMap::new())?);
-        let jpeg = encode_preview_jpeg(&image, 90)?;
+        let jpeg = encode_preview_jpeg(&image, 90, heeler_io::OutputSpace::Srgb)?;
         let meta = PreviewResult {
             source_identity: None,
             memory_notice: None,
@@ -14533,7 +14533,8 @@ fn file_lens_warp(path: &std::path::Path) -> Option<String> {
 /// channel at or above 0.995: what a blown RAW looks like after
 /// normalization, BEFORE any lift pushes it past 1.0). Strided so a
 /// preview-tier frame costs a glance, not a pass.
-fn gamut_fractions(img: &ImageBuf) -> (f32, f32, f32) {
+fn gamut_fractions(img: &ImageBuf, space: heeler_io::OutputSpace) -> (f32, f32, f32) {
+    let matrix = space.from_working();
     let total = img.width * img.height;
     if total == 0 {
         return (0.0, 0.0, 0.0);
@@ -14542,7 +14543,7 @@ fn gamut_fractions(img: &ImageBuf) -> (f32, f32, f32) {
     let (mut seen, mut oog, mut clip, mut blown) = (0u32, 0u32, 0u32, 0u32);
     for px in (0..total).step_by(stride) {
         let i = px * 4;
-        let (r, g, b) = (img.data[i], img.data[i + 1], img.data[i + 2]);
+        let [r, g, b] = heeler_io::OutputSpace::rgb(matrix, &img.data[i..i + 3]);
         seen += 1;
         if r.min(g).min(b) < -1e-4 {
             oog += 1;
@@ -14648,7 +14649,11 @@ async fn gamut_report(
     app: tauri::AppHandle,
     graph: UiGraph,
     image_id: String,
+    space: Option<String>,
 ) -> Result<GamutOut, String> {
+    // Counted in the space the canvas shows, so the badge and the marks
+    // on the frame agree.
+    let space = heeler_io::OutputSpace::from_id(space.as_deref().unwrap_or("srgb"));
     let _guard = render_lock().lock().await;
     tauri::async_runtime::spawn_blocking(move || {
         let _held = RenderLockHeld::hold(_guard);
@@ -14677,7 +14682,7 @@ async fn gamut_report(
         for id in &spine {
             let Ok(value) = exec.render(&g, id, &sources) else { continue };
             let Some(img) = value.as_image() else { continue };
-            rows.push((id.clone(), gamut_fractions(img)));
+            rows.push((id.clone(), gamut_fractions(img, space)));
         }
         let _ = with_session(&app, |s| {
             s.executor = exec;
@@ -18882,7 +18887,11 @@ async fn render_preview(
     fast: Option<bool>,
     cancel_token: Option<String>,
     settle_quality: Option<u8>,
+    space: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
+    // The space the canvas shows: sRGB unless the page asked for a
+    // wider one its screen has.
+    let space = heeler_io::OutputSpace::from_id(space.as_deref().unwrap_or("srgb"));
     let token_guard = cancel_token.clone().map(RenderToken::start).transpose()?;
     let lock_t0 = std::time::Instant::now();
     // Before the lock, so a stack merge the viewer started and is
@@ -18924,7 +18933,7 @@ async fn render_preview(
         let result = render_preview_blocking(
             &app, graph, image_id.clone(), mask_node, full_res, roi, raw_encode, gamut_view,
             mask_overlay, mask_overlay_opacity, mask_overlay_color, preview_edge,
-            gesture_preview_edge, fast, cancel_token.clone(), settle_quality,
+            gesture_preview_edge, fast, cancel_token.clone(), settle_quality, space,
         );
         drop(token_guard);
         // Same level-awareness as the start line above: at DEBUG the
@@ -18967,6 +18976,7 @@ fn render_preview_blocking(
     fast: Option<bool>,
     cancel_token: Option<String>,
     settle_quality: Option<u8>,
+    space: heeler_io::OutputSpace,
 ) -> Result<(PreviewResult, Vec<u8>), String> {
     canceled_before_start(cancel_token.as_deref())?;
     with_session(app, |s| { s.track_memory(); Ok(()) })?;
@@ -18987,7 +18997,7 @@ fn render_preview_blocking(
             let _job = Job::admit(0, "preview").map_err(|e| e.to_string())?;
             render_preview_attempt(app, graph.clone(), image_id.clone(), mask_node.clone(), Some(tier.is_none()),
                 if tier.is_none() { roi.clone() } else { None }, raw_encode, gamut_view, mask_overlay,
-                mask_overlay_opacity, mask_overlay_color.clone(), tier, gesture_preview_edge, fast, cancel_token.clone(), settle_quality)
+                mask_overlay_opacity, mask_overlay_color.clone(), tier, gesture_preview_edge, fast, cancel_token.clone(), settle_quality, space)
         }).map_err(|e| e.to_string()).and_then(|v| v);
         let native_notice = memory::take_preview_notice();
         if result.is_ok() { decode_notice = native_notice; }
@@ -19087,9 +19097,9 @@ fn preview_jpeg_quality(settle: bool, settle_quality: Option<u8>) -> u8 {
 /// encoder's, so every frame the viewer is sent goes this way: the
 /// gesture, the rest frame, the settle and the 1:1 slices. Should
 /// libjpeg refuse a frame the image crate's encoder still gets its turn.
-fn encode_preview_jpeg(image: &ImageBuf, quality: u8) -> Result<Vec<u8>, String> {
-    heeler_io::encode_jpeg_fast(image, quality)
-        .or_else(|_| heeler_io::encode_jpeg(image, quality))
+fn encode_preview_jpeg(image: &ImageBuf, quality: u8, space: heeler_io::OutputSpace) -> Result<Vec<u8>, String> {
+    heeler_io::encode_jpeg_fast_in(image, quality, space)
+        .or_else(|_| heeler_io::encode_jpeg_in(image, quality, space))
         .map_err(|e| e.to_string())
 }
 
@@ -19126,7 +19136,7 @@ fn render_preview_attempt(
     full_res: Option<bool>, roi: Option<Vec<f64>>, raw_encode: Option<bool>, gamut_view: Option<bool>,
     mask_overlay: Option<bool>, mask_overlay_opacity: Option<f32>, mask_overlay_color: Option<String>,
     preview_edge: Option<usize>, gesture_preview_edge: Option<usize>, fast: Option<bool>,
-    cancel_token: Option<String>, settle_quality: Option<u8>,
+    cancel_token: Option<String>, settle_quality: Option<u8>, space: heeler_io::OutputSpace,
 ) -> Result<(PreviewResult, Vec<u8>), String> {
     let started = std::time::Instant::now();
     // Zoomed to 1:1: render sensor pixels through the whole graph on a
@@ -19702,10 +19712,14 @@ fn render_preview_attempt(
     // will clip at encode. A view, not an overlay, so it rides the whole
     // existing delivery path.
     let gamut_marked;
-    let image = if gamut_view == Some(true) && mask_node.is_none() && view_node.is_none() {
+    let gamut_marks = gamut_view == Some(true) && mask_node.is_none() && view_node.is_none();
+    let image = if gamut_marks {
+        // Judged in the space the canvas shows: on a Display P3 canvas
+        // a color sRGB cannot hold and P3 can is not marked.
+        let matrix = space.from_working();
         let mut buf = ImageBuf::new(image.width, image.height);
         for (o, s) in buf.data.chunks_mut(4).zip(image.data.chunks(4)) {
-            let (r, g, b) = (s[0], s[1], s[2]);
+            let [r, g, b] = heeler_io::OutputSpace::rgb(matrix, s);
             if r.min(g).min(b) < -1e-4 {
                 o[0] = 1.0;
                 o[1] = 0.06;
@@ -19801,6 +19815,10 @@ fn render_preview_attempt(
     // composites between to_display and to_scene), so it skips the
     // transfer conversion entirely: a second sRGB encode is what made a
     // dragged layer preview brighter than the engine's own composite.
+    // Every frame here is still in the working space, the views' own
+    // marks included, so one conversion shows them all as they were
+    // meant. The mask views are gray and stay sRGB PNGs.
+    let frame_space = space;
     let (mime, bytes) = if mask_node.is_some() && !overlay {
         if raw_encode == Some(true) {
             ("image/png", heeler_io::encode_png_raw(image).map_err(|e| e.to_string())?)
@@ -19808,7 +19826,7 @@ fn render_preview_attempt(
             ("image/png", heeler_io::encode_png(image).map_err(|e| e.to_string())?)
         }
     } else {
-        ("image/jpeg", encode_preview_jpeg(image, preview_jpeg_quality(settle, settle_quality))?)
+        ("image/jpeg", encode_preview_jpeg(image, preview_jpeg_quality(settle, settle_quality), frame_space)?)
     };
     // A patch reports the rect it covers and the full frame it implies,
     // reconstructed from the patch dims and the rect: the viewer sizes
@@ -24746,13 +24764,30 @@ mod tests {
             img.data[i * 4..i * 4 + 3].copy_from_slice(p);
             img.data[i * 4 + 3] = 1.0;
         }
-        let (oog, clip, blown) = gamut_fractions(&img);
+        let (oog, clip, blown) = gamut_fractions(&img, heeler_io::OutputSpace::Srgb);
         assert!((oog - 0.25).abs() < 1e-6, "oog {oog}");
         assert!((clip - 0.25).abs() < 1e-6, "clip {clip}");
         // Exactly white is not a CLIP (nothing is lost at encode) but it
         // IS blown: sensor white is what a blown RAW normalizes to. The
         // 1.2 pixel counts twice, clip and blown.
         assert!((blown - 0.5).abs() < 1e-6, "blown {blown}");
+    }
+
+    /// Counted in the space the canvas shows: a color sRGB cannot hold
+    /// and Display P3 can is unshowable on the first and fine on the
+    /// second, and one outside both is counted on both.
+    #[test]
+    fn gamut_fractions_are_counted_in_the_canvas_space() {
+        let mut img = ImageBuf::new(2, 1);
+        img.data[..4].copy_from_slice(&[-0.08, 0.7, -0.01, 1.0]);
+        img.data[4..].copy_from_slice(&[-0.4, 0.9, -0.2, 1.0]);
+        assert_eq!(gamut_fractions(&img, heeler_io::OutputSpace::Srgb).0, 1.0);
+        assert_eq!(gamut_fractions(&img, heeler_io::OutputSpace::DisplayP3).0, 0.5);
+        // A white sRGB holds is white in every space: nothing clips.
+        let white = ImageBuf::filled(2, 1, [1.0, 1.0, 1.0, 1.0]);
+        for space in heeler_io::OutputSpace::ALL {
+            assert_eq!(gamut_fractions(&white, space).1, 0.0, "{space:?}");
+        }
     }
 
     /// The clip forensics: whose clip is it, the RAW's or an edit's?

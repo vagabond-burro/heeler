@@ -10,6 +10,8 @@ import { usePickSessions } from "../picksession";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, CurveChannel, NodeCard, State, Take } from "../state";
+import { viewSpace } from "../state";
+import { pictureContext } from "./picturecanvas";
 import { activeStackMerge, cropTurnFrom, lineSetting, inspectDocked, pickMaskNode, antsSources, artLayerName, artMaskNode, chainTerminalId, frameLook, renderedSource, mainConversion, previewTarget, shapeLineWidth, transformDragOf, isPlacedLayer, layerFlipBlocked, photoTurn } from "../state";
 import { XformIcon } from "./panelicons";
 import { maskBrushTarget, maskOverlayRgb, BRUSH_TIPS, MULTI_MAX, POLISH_MODES, SELECT_OPS, activeSelectionMask, applyPick, artFindLayer, artToolbarVisible, cropNode, cropToPicture, fitCropToAspect, keepCropInside, layerQuad, multiGrid, transformBox, toolNode } from "../state";
@@ -800,7 +802,8 @@ export function Viewer({
   // pixels instead of rendering them. Null where no 2D canvas exists
   // (tests) or the frame has not landed; the readout then shows the
   // position half alone.
-  const sampleRef = useRef<{ ctx: CanvasRenderingContext2D; w: number; h: number } | null>(null);
+  const sampleRef = useRef<{ ctx: CanvasRenderingContext2D; w: number; h: number; wide: boolean } | null>(null);
+  const space = viewSpace(state);
   // Curve eyedropper throttle: one engine sample per ~80ms of hover,
   // not one per mousemove event.
   const curveSampleAt = useRef(0);
@@ -913,10 +916,12 @@ export function Viewer({
         const c = document.createElement("canvas");
         c.width = frame.naturalWidth;
         c.height = frame.naturalHeight;
-        const ctx = c.getContext("2d", { willReadFrequently: true });
+        // In the canvas's own space, so the numbers under the pointer
+        // are the ones the scopes plot.
+        const ctx = pictureContext(c, space, { willReadFrequently: true });
         if (!ctx || c.width < 1 || c.height < 1) return;
         ctx.drawImage(frame, 0, 0);
-        sampleRef.current = { ctx, w: c.width, h: c.height };
+        sampleRef.current = { ctx, w: c.width, h: c.height, wide: space === "p3" };
       } catch {
         // No canvas or an unreadable frame: position-only readout.
       }
@@ -925,7 +930,7 @@ export function Viewer({
     return () => {
       live = false;
     };
-  }, [shownSrc]);
+  }, [shownSrc, space]);
 
   const PAD = 32;
   const fitted =
@@ -1737,7 +1742,9 @@ existing stack").*/}
                     ((0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]) / 255) * 100,
                   );
                   values.push(px[0], px[1], px[2], luma);
-                  color = `rgb(${px[0]}, ${px[1]}, ${px[2]})`;
+                  color = s.wide
+                    ? `color(display-p3 ${px[0] / 255} ${px[1] / 255} ${px[2] / 255})`
+                    : `rgb(${px[0]}, ${px[1]}, ${px[2]})`;
                 } catch {
                   // The canvas can refuse a read; position still shows.
                 }

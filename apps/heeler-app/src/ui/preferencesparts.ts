@@ -162,6 +162,12 @@ export const SETTINGS = [
     description: "How the Full settled frame travels from the engine: Smaller for a slow machine, Balanced for most, Sharper for a large display where the frame is shown near its own pixels. The reduced frames and the 1:1 view are not affected.",
   },
   {
+    id: "preview-color",
+    category: "interface",
+    label: "Preview color",
+    description: "The color space the photograph, the scopes and the gamut marks are shown in. Automatic uses Display P3 on a screen that shows it and sRGB on one that does not. sRGB shows what an sRGB export will look like on any screen. Thumbnails stay sRGB.",
+  },
+  {
     id: "ribbon-sizing",
     category: "interface",
     label: "Thumbnail ribbon limits",

@@ -2,6 +2,7 @@
 // brushpreview.tsx exports components alone and Vite can refresh it in place as
 // it is edited instead of reloading the window.
 import { useEffect, useState } from "react";
+import { shownContext } from "./picturecanvas";
 import { brushTipPreview } from "../bridge";
 import { logMsg } from "../log";
 
@@ -101,7 +102,7 @@ export function paintCoverage(
   size = coverageSide(data, size);
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext("2d");
+  const ctx = shownContext(canvas);
   if (!ctx) return;
   const img = ctx.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
@@ -314,7 +315,7 @@ export function blurredRegion(
   const scratch = document.createElement("canvas");
   scratch.width = cw;
   scratch.height = ch;
-  const sctx = scratch.getContext("2d", { willReadFrequently: true });
+  const sctx = shownContext(scratch, { willReadFrequently: true });
   if (!sctx) return null;
   sctx.drawImage(source, x0, y0, x1 - x0, y1 - y0, 0, 0, cw, ch);
   let img: ImageData;
@@ -450,7 +451,7 @@ export function healedRegion(
     const scratch = document.createElement("canvas");
     scratch.width = outW;
     scratch.height = outH;
-    const sctx = scratch.getContext("2d", { willReadFrequently: true });
+    const sctx = shownContext(scratch, { willReadFrequently: true });
     if (!sctx) return null;
     sctx.drawImage(source, ox * srcW, oy * srcH, fw * srcW, fh * srcH, 0, 0, outW, outH);
     try {
@@ -464,6 +465,6 @@ export function healedRegion(
   const src = draw(fx + dx, fy + dy);
   if (!dst || !src) return null;
   applyToneShift(src.img.data, toneShiftAmount(src.img.data, dst.img.data, weights));
-  src.scratch.getContext("2d")?.putImageData(src.img, 0, 0);
+  shownContext(src.scratch)?.putImageData(src.img, 0, 0);
   return { canvas: src.scratch };
 }

@@ -1,6 +1,8 @@
 // spectrum.tsx's values and helpers that are not components, kept apart so
 // spectrum.tsx exports components alone and Vite can refresh it in place as
 // it is edited instead of reloading the window.
+import type { ViewSpace } from "../state";
+import { pictureContext } from "./picturecanvas";
 import { LEVELS, normalise, type HistChannel, type Histogram, type SpectrumKind, type Profile } from "../spectrums";
 
 export const CH_COLOR: Record<string, string> = {
@@ -27,8 +29,11 @@ export interface Frame {
 /** Reads a frame into pixels at `sample` across, or null when it
  * cannot be read. The Spectrums read the viewer's frame through this,
  * and so does the assistant's picture report (src/assistantpicture.ts),
- * so both measure the same picture without rendering it again. */
-export function framePixels(src: string, sample: number): Promise<Frame | null> {
+ * so both measure the same picture without rendering it again. The
+ * numbers are in `space`: the canvas's own for the Spectrums, so a
+ * level of 255 is the most the screen is sent, and sRGB for a reader
+ * that does not say. */
+export function framePixels(src: string, sample: number, space: ViewSpace = "srgb"): Promise<Frame | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -40,7 +45,7 @@ export function framePixels(src: string, sample: number): Promise<Frame | null> 
       const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const ctx = pictureContext(canvas, space, { willReadFrequently: true });
       if (!ctx) return resolve(null);
       ctx.drawImage(img, 0, 0, w, h);
       try {

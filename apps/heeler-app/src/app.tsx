@@ -17,7 +17,8 @@ import { DocsViewer } from "./ui/docsviewer";
 import { BakeProgressDialog, OpProgressOverlay } from "./ui/opprogress";
 import { handleApiAsync } from "./api";
 import { onTauriEvent } from "./taurievents";
-import { CONTROL_FLASH_MS, inspectDocked, maskOverlayWanted, previewEdgeFor, previewTarget, reduce } from "./state";
+import { setShownSpace } from "./ui/picturecanvas";
+import { CONTROL_FLASH_MS, inspectDocked, maskOverlayWanted, previewEdgeFor, previewTarget, reduce, viewSpace } from "./state";
 import type { BootStep, Command, State } from "./state";
 import { initialState } from "./data";
 import { uiSettingsCommands, uiSettingsSnapshot } from "./settings";
@@ -193,6 +194,9 @@ export function App() {
       boot: { step: "catalog" as const, detail: "" },
     };
   });
+  // Before any child draws: the canvases that copy the photograph
+  // read the space it is shown in as they make their contexts.
+  setShownSpace(viewSpace(state));
   // Every dispatch passes one cheap gate on its way through: when echo
   // is on AND a console is actually showing, the command's Python
   // equivalent lands in the scrollback. Console closed = the tap does
@@ -1333,6 +1337,18 @@ export function App() {
     (quadGestureBlendId(state.gesture) ?? "") !== "" &&
     transformPreviewPlan(state, quadGestureBlendId(state.gesture)!) !== null;
 
+  // Whether the screen under the window shows more than sRGB, kept
+  // current: a window dragged to another display changes the answer,
+  // and the canvas follows it when Preview Color is Automatic.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(color-gamut: p3)");
+    const tell = () => dispatch({ type: "set_screen_wide", wide: mq.matches === true });
+    tell();
+    mq.addEventListener?.("change", tell);
+    return () => mq.removeEventListener?.("change", tell);
+  }, []);
+
   useEffect(() => {
     if (!isTauri()) return;
     if (quadPreview) return;
@@ -1362,6 +1378,7 @@ export function App() {
         csetMaskView: state.csetMaskView,
         csetDropper: state.csetDropper,
         gamutView: state.gamutView,
+        viewSpace: viewSpace(state),
         maskRed: state.maskRed,
         maskOverlayColor: state.prefs.maskOverlayColor,
         // The edge the settled render asks for: the preference raised
@@ -1480,6 +1497,7 @@ export function App() {
               now.lookPreview === snap.lookPreview &&
               previewTarget(now) === previewTarget(snap) &&
               now.gamutView === snap.gamutView &&
+              viewSpace(now) === viewSpace(snap) &&
               maskOverlayWanted(now) === maskOverlayWanted(snap) &&
               now.prefs.maskOverlayColor === snap.prefs.maskOverlayColor &&
               now.brushOverlayStrength === snap.brushOverlayStrength;
@@ -1893,6 +1911,7 @@ export function App() {
     state.csetMaskView,
     state.csetDropper,
     state.gamutView,
+    viewSpace(state),
     state.maskRed,
     state.prefs.maskOverlayColor,
     state.prefs.previewEdge,

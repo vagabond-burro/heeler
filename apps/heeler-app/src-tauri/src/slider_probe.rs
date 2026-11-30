@@ -99,7 +99,7 @@ fn slider_probe_gesture_drag() {
             // The encoder the viewer's frames go through, and beside it
             // the image crate's, which sent them until 2026-09-30.
             let t1 = std::time::Instant::now();
-            let bytes = encode_preview_jpeg(&img, preview_jpeg_quality(false, None)).unwrap();
+            let bytes = encode_preview_jpeg(&img, preview_jpeg_quality(false, None), heeler_io::OutputSpace::Srgb).unwrap();
             let e = t1.elapsed().as_secs_f64() * 1000.0;
             assert!(!bytes.is_empty());
             let t2 = std::time::Instant::now();
@@ -163,7 +163,7 @@ fn slider_probe_settle_encode() {
             old = heeler_io::encode_jpeg(&img, q).unwrap();
             old_ms.push(t.elapsed().as_secs_f64() * 1000.0);
             let t = std::time::Instant::now();
-            new = encode_preview_jpeg(&img, q).unwrap();
+            new = encode_preview_jpeg(&img, q, heeler_io::OutputSpace::Srgb).unwrap();
             new_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         let (a, b) = (heeler_io::decode_bytes(&old).unwrap(), heeler_io::decode_bytes(&new).unwrap());

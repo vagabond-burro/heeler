@@ -52,7 +52,7 @@ fn split(env: &[u8]) -> (serde_json::Value, &[u8]) {
 fn a_gesture_frame_reaches_the_bridge_as_the_same_picture_the_old_encoder_sent() {
     let img = frame(1024, 683);
     let q = preview_jpeg_quality(false, None);
-    let bytes = encode_preview_jpeg(&img, q).unwrap();
+    let bytes = encode_preview_jpeg(&img, q, heeler_io::OutputSpace::Srgb).unwrap();
     let meta = PreviewResult {
         source_identity: None,
         memory_notice: None,
@@ -88,7 +88,7 @@ fn every_settle_quality_step_keeps_its_quality() {
     let mut last = f64::INFINITY;
     for step in [75u8, 85, 94] {
         let q = preview_jpeg_quality(true, Some(step));
-        let (new, old) = (err(&encode_preview_jpeg(&img, q).unwrap()), err(&heeler_io::encode_jpeg(&img, q).unwrap()));
+        let (new, old) = (err(&encode_preview_jpeg(&img, q, heeler_io::OutputSpace::Srgb).unwrap()), err(&heeler_io::encode_jpeg(&img, q).unwrap()));
         assert!(new <= old * 1.05 + 0.05, "q{q}: new {new:.3} against old {old:.3}");
         assert!(new < last, "a higher step must read closer to the source");
         last = new;
@@ -101,7 +101,7 @@ fn a_frame_libjpeg_refuses_still_goes_out_through_the_old_encoder() {
     // up to 65535.
     let img = ImageBuf::filled(65_510, 1, [0.2, 0.4, 0.6, 1.0]);
     assert!(heeler_io::encode_jpeg_fast(&img, 94).is_err());
-    let bytes = encode_preview_jpeg(&img, 94).unwrap();
+    let bytes = encode_preview_jpeg(&img, 94, heeler_io::OutputSpace::Srgb).unwrap();
     assert_eq!(rgb8(&bytes).dimensions(), (65_510, 1));
 }
 
@@ -130,7 +130,7 @@ fn a_drag_frame_encodes_faster_than_the_image_crate_did() {
     };
     let (mut new, mut old) = (f64::INFINITY, f64::INFINITY);
     for _ in 0..9 {
-        new = new.min(time(&|| encode_preview_jpeg(&img, 94).unwrap()));
+        new = new.min(time(&|| encode_preview_jpeg(&img, 94, heeler_io::OutputSpace::Srgb).unwrap()));
         old = old.min(time(&|| heeler_io::encode_jpeg(&img, 94).unwrap()));
     }
     assert!(new <= old * 0.8, "new {:.1} ms against old {:.1} ms", new * 1e3, old * 1e3);

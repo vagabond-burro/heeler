@@ -31,7 +31,7 @@ pub use resolution::{set_jpeg_dpi, set_png_dpi, set_webp_dpi, DEFAULT_DPI};
 pub mod icc;
 pub mod output_space;
 mod fast_jpeg;
-pub use fast_jpeg::encode_jpeg_fast;
+pub use fast_jpeg::{encode_jpeg_fast, encode_jpeg_fast_in};
 pub mod input_color;
 pub use icc::srgb_profile;
 pub use output_space::OutputSpace;
