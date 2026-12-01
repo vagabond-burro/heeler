@@ -9986,15 +9986,19 @@ fn downscale(src: &ImageBuf, max_edge: usize) -> ImageBuf {
     heeler_engine::downscale::downscale_area(src, max_edge)
 }
 
-/// The working space of a graph's photograph: what its Source node
-/// says, Rec. 709 when it says nothing (heeler_engine::space).
+/// The working space of a graph's photograph: Rec. 2020 when any Source
+/// asks for it, Rec. 709 when none does (heeler_engine::space).
 pub(crate) fn working_space_of(ui: &UiGraph) -> heeler_engine::Space {
     ui.nodes
         .iter()
         .filter(|n| n.node_type == "heeler.image_source")
-        .find_map(|n| n.params.get(heeler_engine::WORKING_SPACE_PARAM))
-        .and_then(|v| v.as_str())
-        .map(heeler_engine::Space::from_id)
+        .find_map(|n| {
+            n.params
+                .get(heeler_engine::WORKING_SPACE_PARAM)
+                .and_then(|v| v.as_str())
+                .map(heeler_engine::Space::from_id)
+                .filter(|space| *space != heeler_engine::Space::Rec709)
+        })
         .unwrap_or_default()
 }
 
@@ -37603,6 +37607,42 @@ mod tests {
         }
         let narrow = render_export(&ui, image, &HashMap::new()).unwrap().pixel(1, 1);
         assert_eq!([narrow[0], narrow[1], narrow[2]], [0.6, 0.2, 0.1]);
+    }
+
+    #[test]
+    fn any_wide_source_chooses_the_photographs_working_space() {
+        use heeler_engine::Space;
+        let source = |id: &str, space: Option<&str>| {
+            let mut params = HashMap::new();
+            if let Some(space) = space {
+                params.insert(heeler_engine::WORKING_SPACE_PARAM.into(), serde_json::json!(space));
+            }
+            UiNode { id: id.into(), node_type: "heeler.image_source".into(), enabled: true, params }
+        };
+        let graph = |spaces: &[Option<&str>]| UiGraph {
+            graph_id: "multiple_sources".into(),
+            nodes: spaces.iter().enumerate().map(|(i, space)| source(&format!("src{i}"), *space)).collect(),
+            connections: Vec::new(),
+        };
+        for spaces in [&[Some("rec709"), Some("rec2020")][..], &[Some("rec2020"), Some("rec709")][..]] {
+            let ui = graph(spaces);
+            assert_eq!(working_space_of(&ui), Space::Rec2020, "{spaces:?}");
+            assert!(source_opts_of(&ui).wide, "{spaces:?}");
+            let built = build_graph(&ui, &Registry::builtin()).unwrap();
+            assert_eq!(Space::of_graph(&built), Space::Rec2020, "{spaces:?}");
+        }
+        let untagged = graph(&[None, None]);
+        let narrow = graph(&[Some("rec709"), Some("rec709")]);
+        assert_eq!(working_space_of(&narrow), Space::Rec709);
+        assert!(!source_opts_of(&narrow).wide);
+        let plain = build_graph(&untagged, &Registry::builtin()).unwrap();
+        let named = build_graph(&narrow, &Registry::builtin()).unwrap();
+        for id in ["src0", "src1"] {
+            assert!(named.node(id).unwrap().params.get(heeler_engine::WORKING_SPACE_PARAM).is_none());
+            let image = Arc::new(ImageBuf::filled(1, 1, [0.2, 0.4, 0.6, 1.0]));
+            let sources = HashMap::from([(id.to_string(), SourceImage { image, version: 1, measured: false })]);
+            assert_eq!(Executor::key_of(&plain, id, &sources).unwrap(), Executor::key_of(&named, id, &sources).unwrap());
+        }
     }
 
     #[test]

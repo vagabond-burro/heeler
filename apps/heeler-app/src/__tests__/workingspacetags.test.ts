@@ -32,11 +32,23 @@ function bench(space?: string): State {
   };
 }
 
+function mixedBench(order: string[]): State {
+  const s = bench();
+  const sources = order.map((space, i) => {
+    const src = card("heeler.image_source", i === 0 ? "src" : `src${i}`, 0, i * 150);
+    return { ...src, textParams: { ...src.textParams, working_space: space } };
+  });
+  return { ...s, nodes: [...sources, ...s.nodes.filter((n) => n.type !== "heeler.image_source")] };
+}
+
 describe("the working space a look was made in", () => {
-  it("reads the Source, Rec. 709 when it names none", () => {
+  it("reads every Source, Rec. 709 when none names Rec. 2020", () => {
     expect(workingSpaceOf(bench().nodes)).toBe("rec709");
     expect(workingSpaceOf(bench("rec709").nodes)).toBe("rec709");
     expect(workingSpaceOf(bench("rec2020").nodes)).toBe("rec2020");
+    expect(workingSpaceOf(mixedBench(["rec709", "rec2020"]).nodes)).toBe("rec2020");
+    expect(workingSpaceOf(mixedBench(["rec2020", "rec709"]).nodes)).toBe("rec2020");
+    expect(workingSpaceOf(mixedBench(["rec709", "rec709"]).nodes)).toBe("rec709");
   });
 
   it("says so only when the spaces differ", () => {
@@ -53,6 +65,8 @@ describe("a preset's tag", () => {
   it("is written for Rec. 2020 and left out for Rec. 709, as on the Source", () => {
     expect(capturePreset(bench("rec2020"), "Wide").space).toBe("rec2020");
     expect("space" in capturePreset(bench(), "Narrow")).toBe(false);
+    expect(capturePreset(mixedBench(["rec709", "rec2020"]), "Wide").space).toBe("rec2020");
+    expect(capturePreset(mixedBench(["rec2020", "rec709"]), "Wide").space).toBe("rec2020");
   });
 
   it("never changes the photograph's space when applied", () => {
@@ -62,13 +76,22 @@ describe("a preset's tag", () => {
     const back = run(bench("rec2020"), { type: "apply_preset", preset: capturePreset(bench(), "Narrow") });
     expect(workingSpaceOf(back.nodes)).toBe("rec2020");
   });
+
+  it("keeps a mixed-Source photograph wide through an apply in either order", () => {
+    const narrow = capturePreset(bench(), "Narrow");
+    for (const order of [["rec709", "rec2020"], ["rec2020", "rec709"]]) {
+      const applied = run(mixedBench(order), { type: "apply_preset", preset: narrow });
+      expect(workingSpaceOf(applied.nodes)).toBe("rec2020");
+    }
+  });
 });
 
 describe("a recipe's tag", () => {
   const arithmetic = BUILTIN_RECIPES.find((r) => r.id === "image_arithmetic")!;
-  const saved = (space?: string) =>
-    run(bench(space), { type: "add_recipe", recipe: arithmetic, x: 600, y: 0, id: "ia" }, { type: "save_recipe", id: "ia", name: "Mine", recipeId: "user_t" })
+  const savedFrom = (photograph: State) =>
+    run(photograph, { type: "add_recipe", recipe: arithmetic, x: 600, y: 0, id: "ia" }, { type: "save_recipe", id: "ia", name: "Mine", recipeId: "user_t" })
       .userRecipes[0];
+  const saved = (space?: string) => savedFrom(bench(space));
 
   it("is taken from the photograph it was saved from, and rides the file both ways", () => {
     expect(saved("rec2020").space).toBe("rec2020");
@@ -82,6 +105,11 @@ describe("a recipe's tag", () => {
     const narrow = docFromRecipe(saved());
     if (!("doc" in narrow)) throw new Error(narrow.error);
     expect("space" in narrow.doc).toBe(false);
+  });
+
+  it("reads a wide Source after a narrow one in either Source order", () => {
+    expect(savedFrom(mixedBench(["rec709", "rec2020"])).space).toBe("rec2020");
+    expect(savedFrom(mixedBench(["rec2020", "rec709"])).space).toBe("rec2020");
   });
 
   it("dropped into a photograph in the other space, keeps that space and says so", () => {

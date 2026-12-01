@@ -1407,7 +1407,7 @@ fn decode_any_inner(path: &Path, opts: RawSourceOpts, pixels: Pixels) -> Result<
         }
     }
     #[cfg(feature = "rawler")]
-    if raw_file && rawler_selected() {
+    if raw_file && !opts.wide && rawler_selected() {
         if let Some(img) = decode_rawler(path, &bytes) {
             if develop_looks_sane(&img) {
                 return Ok(unbake(pixels.of(img, &bytes), &bytes));

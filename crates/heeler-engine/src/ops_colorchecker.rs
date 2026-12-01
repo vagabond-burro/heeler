@@ -477,7 +477,7 @@ const SPREAD_REL: f64 = 0.25;
 const WHITE_REF_MIN: f64 = 0.5;
 
 fn luminance(rgb: [f64; 3]) -> f64 {
-    0.2126 * rgb[0] + 0.7126 * rgb[1] + 0.0722 * rgb[2]
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
 /// The brightest sampled neutral by reference luminance: the ceiling the
@@ -1160,6 +1160,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn luminance_uses_the_rec709_green_coefficient() {
+        assert!((luminance([0.0, 1.0, 0.0]) - 0.7152).abs() < 1e-12);
+        let sample = PatchSample { mean: [0.0, 1.0, 0.0], max: [0.0, 1.0, 0.0], spread: 0.1785 };
+        assert_eq!(flag_reason(&[Some(sample)], None, 0), None);
     }
 
     #[test]

@@ -11182,10 +11182,10 @@ export interface PresetFile {
   space?: string;
 }
 
-/** A photograph's working space as its Source names it: "rec709" when it
- * names none, as the engine reads it. */
+/** A photograph's working space as its Sources name it: "rec2020" when
+ * any names it, "rec709" when none does, as the engine reads it. */
 export function workingSpaceOf(nodes: NodeCard[]): string {
-  return nodes.find((n) => n.type === "heeler.image_source")?.textParams?.working_space === "rec2020" ? "rec2020" : "rec709";
+  return nodes.some((n) => n.type === "heeler.image_source" && n.textParams?.working_space === "rec2020") ? "rec2020" : "rec709";
 }
 
 const SPACE_LABEL: Record<string, string> = { rec709: "Rec. 709", rec2020: "Rec. 2020" };
@@ -18887,17 +18887,23 @@ function reduceInner(s: State, cmd: Command): State {
       wires = wires.filter((w) => kept.has(w.from) && kept.has(w.to));
       // The photo's facts: by stable chain id first, by type as the
       // fallback for hand-wired graphs.
+      const photographSpace = workingSpaceOf(s.nodes);
       for (const t of PRESET_PHOTO_TYPES) {
         const target = s.nodes.find((n) => n.type === t);
         if (!target) {
           if ((t === "heeler.grid_warp" || t === "heeler.shape_warp")) nodes = nodes.map((n) => n.type === t ? { ...n, params: {}, textParams: undefined, enabled: false } : n);
           continue;
         }
-        nodes = nodes.map((n) =>
-          n.type === t
-            ? { ...n, params: structuredClone(target.params), textParams: structuredClone(target.textParams), ...((t === "heeler.grid_warp" || t === "heeler.shape_warp") ? { enabled: target.enabled } : {}) }
-            : n,
-        );
+        nodes = nodes.map((n) => {
+          if (n.type !== t) return n;
+          const textParams = structuredClone(target.textParams);
+          return {
+            ...n,
+            params: structuredClone(target.params),
+            textParams: t === "heeler.image_source" && photographSpace === "rec2020" ? { ...textParams, working_space: "rec2020" } : textParams,
+            ...((t === "heeler.grid_warp" || t === "heeler.shape_warp") ? { enabled: target.enabled } : {}),
+          };
+        });
         // A preset only carries the photo facts its AUTHOR'S graph had:
         // one saved before Geometry was ever opened holds no crop node
         // at all, and splicing it in whole would throw the target's
