@@ -3879,7 +3879,11 @@ export async function saveGraph(
   revision = nextSaveRevision(imageId),
   resolve = false,
   source?: RenderedSource,
-): Promise<void> {
+  /** The photograph went back to unedited (its edits were undone): the
+   * catalog's edited mark goes too. `edited: false` alone leaves the
+   * mark as it was, which is what a bookkeeping write wants. */
+  unedited = false,
+): Promise<boolean> {
   // The engine's shape rides inside the file under `render`, produced
   // by the same serializer every render uses. Headless serve and batch
   // mode render from it directly; without it they can only treat the
@@ -3897,10 +3901,12 @@ export async function saveGraph(
   if (!isTauri()) {
     mockGraphs.set(imageId, data);
     autosaves.acknowledge(imageId, revision);
-    return;
+    return false;
   }
-  await call("save_ui_graph", { imageId, data, edited, revision, resolve });
+  // True when the write took away an edited mark the catalog held.
+  const cleared = await call<boolean>("save_ui_graph", { imageId, data, edited, revision, resolve, unedited: unedited && !edited });
   autosaves.acknowledge(imageId, revision);
+  return cleared === true;
 }
 
 /** Persists where the user is: the tree's root folder and the folder

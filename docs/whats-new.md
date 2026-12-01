@@ -17,6 +17,7 @@
 
 - **Undo after dragging a point in Recolor's graph.** A drag in the graph was kept as one undo step for every small move of the pointer, so one Undo took back only the last of them and looked like it did nothing. A drag is one step now, in every By and Adjust pair, and the same holds for the Black & White curves and a Color Set's curves, which had the same fault.
 - **A freehand loop closed on its own start.** With Auto Clear on Click on, a freehand shape brought back to where it began was read as a click and dropped without a word, which showed most when adding to or taking from a Smart mask's edge. It is a shape now, wherever it ends.
+- **Undoing every edit leaves a photograph unedited.** A photograph that was untouched when opened stayed marked as edited after its edits were all undone: the badge stayed, the Edited filter and the folder counts kept it, and so did the catalog after a restart. Undo now takes the mark away with the last edit, the thumbnail shows the photograph as it is again, and Redo puts the mark back. A photograph that already had edits when it was opened stays edited, however far back the session's own steps go.
 
 ## 2026.7.2
 

@@ -1476,6 +1476,16 @@ impl Catalog {
         Ok(())
     }
 
+    /// Clears the edited mark of a photograph whose edits were all undone,
+    /// answering whether there was one to clear: the caller drops the
+    /// thumbnail rendered from the edits only then.
+    pub fn unmark_edited(&self, id: &str) -> Result<bool, CatalogError> {
+        let n = self
+            .conn
+            .execute("UPDATE images SET edited = 0 WHERE id = ?1 AND edited = 1", params![id])?;
+        Ok(n == 1)
+    }
+
     /// The library shortlist: folders the user actually chose to open,
     /// most recent first, capped. Walking the tree does not qualify, and
     /// neither does having edits: this answers "where was I working",
@@ -4792,6 +4802,19 @@ mod tests {
         c.clear_edited("img_a").unwrap();
         assert!(c.edited_folder_paths().unwrap().is_empty());
         assert!(matches!(c.set_edited("ghost"), Err(CatalogError::ImageNotFound(_))));
+    }
+
+    #[test]
+    fn unmarking_clears_only_a_mark_that_is_there() {
+        let c = Catalog::open_in_memory().unwrap();
+        let a = c.add_folder(Path::new("D:/photos/a")).unwrap();
+        c.add_image("img_a", Path::new("D:/photos/a/1.dng"), Some(a)).unwrap();
+        assert!(!c.unmark_edited("img_a").unwrap(), "nothing to clear on an unedited photograph");
+        c.set_edited("img_a").unwrap();
+        assert!(c.unmark_edited("img_a").unwrap());
+        assert!(!c.unmark_edited("img_a").unwrap(), "a second clear finds nothing");
+        assert!(c.edited_folder_paths().unwrap().is_empty());
+        assert!(!c.unmark_edited("ghost").unwrap());
     }
 
     #[test]

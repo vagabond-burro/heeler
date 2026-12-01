@@ -18375,11 +18375,13 @@ async fn save_ui_graph(
     edited: Option<bool>,
     revision: u64,
     resolve: Option<bool>,
-) -> Result<(), String> {
+    unedited: Option<bool>,
+) -> Result<bool, String> {
     // The autosave fires on an edit debounce, so it lands in the middle
     // of whatever the user is doing: the file write and the catalog mark
     // run on a worker, the frontend's invoke was already a promise.
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let issued = catalog_generation(&app)?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
         graphstore::save(&graphs_dir(&app)?, &image_id, &data, revision, resolve.unwrap_or(false))?;
         // Edited images mark their catalog record, so the library can rank
         // folders by where work actually happened.
@@ -18388,8 +18390,23 @@ async fn save_ui_graph(
                 let _ = c.set_edited(&image_id);
                 Ok(())
             });
+            return Ok(false);
         }
-        Ok(())
+        // A photograph whose edits were all undone is unedited again: the
+        // mark goes, and with it the thumbnail rendered from the edits, as
+        // a reset does. Under the generation guard, like the reset: a
+        // switch meanwhile must not clear the new catalog's row.
+        if unedited == Some(true) {
+            return Ok(with_catalog_at(&app, issued, |c| {
+                let cleared = c.unmark_edited(&image_id).unwrap_or(false);
+                if cleared {
+                    let _ = c.clear_thumbnail(&image_id);
+                }
+                Ok(cleared)
+            })
+            .unwrap_or(false));
+        }
+        Ok(false)
     })
     .await
     .map_err(|e| e.to_string())?

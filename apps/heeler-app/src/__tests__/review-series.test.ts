@@ -17,7 +17,7 @@ it("unlink keeps an owed mirrored write even when the file has no overrides", as
   await saveGraph(id, { nodes: base.nodes, wires: base.wires });
   const s = run(base, { type: "set_link_group", ids: [base.activeImage, id], group: "review" },
     { type: "stash_graphs", graphs: { [id]: { nodes, wires: base.wires } } });
-  armAutosave(id, 60000, revision => saveGraph(id, { nodes, wires: base.wires }, true, revision));
+  armAutosave(id, 60000, async revision => { await saveGraph(id, { nodes, wires: base.wires }, true, revision); });
   await unlinkPhotos(s, () => {}, [id]);
   expect(exposure(await loadGraph(id))).toBe(1.25);
 });
@@ -27,7 +27,7 @@ it("unlink clears the active file even before React rearms its autosave", async 
   const s = run(base, { type: "set_link_group", ids: [base.activeImage, "4866"], group: "review" },
     { type: "toggle_link_override", keys: ["node:exposure"] });
   const payload = { nodes: s.nodes, wires: s.wires, linkOverrides: s.linkOverrides };
-  armAutosave(s.activeImage, 60000, revision => saveGraph(s.activeImage, payload, true, revision));
+  armAutosave(s.activeImage, 60000, async revision => { await saveGraph(s.activeImage, payload, true, revision); });
   await unlinkPhotos(s, () => {}, [s.activeImage]);
   expect((await loadGraph(s.activeImage))?.linkOverrides).toEqual([]);
 });

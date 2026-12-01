@@ -11,6 +11,7 @@ import { freshNodesFor, isPano, photoLineWidth } from "../state";
 import { offerPanoCrop } from "../panocrop";
 import { logDebug, logMsg } from "../log";
 import { importedLine } from "./graphpersistenceparts";
+import { refreshLibrary } from "./chromeparts";
 
 /** A save can finish while Reset or a newer edit replaces its graph.
  * Its late thumbnail must not cover the photograph that replaced it. */
@@ -41,6 +42,10 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
   /** Photographs whose missing edits the user chose to start over from:
    * read as never edited from then on, this session. */
   const startedOver = useRef(new Set<string>());
+  // Photographs this session has seen marked edited. Only one of these
+  // coming back unedited (its edits undone) asks the catalog to drop its
+  // mark; a photograph never seen edited leaves the catalog alone.
+  const seenEdited = useRef(new Set<string>());
   const [importNote, setImportNote] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const findEdits = async () => {
@@ -310,6 +315,8 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
     // a template over real edits (the read effect above says how).
     if (state.graphLoading === forImage) return;
     const edited = state.images.find((i) => i.id === forImage)?.edited ?? false;
+    if (edited) seenEdited.current.add(forImage);
+    const unedited = !edited && seenEdited.current.has(forImage);
     const activeVersion = state.activeTakes[forImage] ?? "take_1";
     const versions = (state.takes[forImage] ?? []).map((v) =>
       v.id === activeVersion ? { ...v, nodes: state.nodes, wires: state.wires } : v,
@@ -334,10 +341,17 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
         () =>
           `autosave: ${forImage} nodes=${payload.nodes.length} wires=${payload.wires.length} takes=${versions.length} edited=${edited} after ${delay}ms${edited ? ", thumbnail refresh queued" : ""}`,
       );
-      try { await saveGraph(forImage, payload, edited, revision, false, state.images.find(i => i.id === forImage)); }
+      let cleared = false;
+      try { cleared = await saveGraph(forImage, payload, edited, revision, false, state.images.find(i => i.id === forImage), unedited); }
       catch (error) { throw new Error(`${state.images.find(i => i.id === forImage)?.name ?? forImage}: ${String(error)}`); }
       if (state.graphs[forImage]) dispatch({ type: "link_saved", id: forImage, graph: state.graphs[forImage] });
-      if (edited && graphIsCurrent(stateRef.current, forImage, payload)) {
+      if (cleared) {
+        // The catalog no longer counts it, so the edited filter and the
+        // folders' badges are read again.
+        seenEdited.current.delete(forImage);
+        void refreshLibrary(dispatch).catch((error) => logMsg("error", String(error)));
+      }
+      if ((edited || cleared) && graphIsCurrent(stateRef.current, forImage, payload)) {
         // Through the graph that was just written, never the live one: a flush
         // after a photo switch found the NEXT photo's graph live, and rendered
         // this one's thumbnail through it, a RAW's profile on a JPEG (The

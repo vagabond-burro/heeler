@@ -4807,6 +4807,10 @@ interface Snapshot {
   backdrops: Backdrop[];
   /** human-readable description of the change this snapshot precedes */
   label: string;
+  /** The photograph's edited badge at this point, so stepping back to a
+   * photograph's untouched state clears the badge again. Absent on a
+   * step from before the badge was kept, which leaves it as it is. */
+  edited?: boolean;
   /** Set on the step a Reset Edits pushed: what the reset took from the
    * active photograph and from every other photograph it touched, so
    * Undo can put all of it back. */
@@ -13677,7 +13681,25 @@ function snapshot(s: State, label: string): Snapshot {
     wires: [...s.wires],
     backdrops: s.backdrops.map((b) => ({ ...b })),
     label,
+    edited: editedOf(s, s.activeImage),
   };
+}
+
+/** The photograph's badge as a history step left it. */
+function withEditedFrom(s: State, step: Snapshot): State {
+  if (step.edited === undefined || editedOf(s, s.activeImage) === step.edited) return s;
+  return { ...s, images: s.images.map((i) => (i.id === s.activeImage ? { ...i, edited: step.edited! } : i)) };
+}
+
+/** An edit that reached a photograph from outside its own history (a
+ * link catching up, a paste, a quad edit's write): every step of that
+ * history now holds it, so undoing past them must not clear the badge. */
+function historyEdited(s: State, id: string): Partial<State> {
+  const mark = (steps: Snapshot[]) => steps.map((p) => (p.edited === false ? { ...p, edited: true } : p));
+  if (id === s.activeImage) return { undoStack: mark(s.undoStack), redoStack: mark(s.redoStack) };
+  const stash = s.graphs[id];
+  if (!stash || (!stash.undoStack.length && !stash.redoStack.length)) return {};
+  return { graphs: { ...s.graphs, [id]: { ...stash, undoStack: mark(stash.undoStack), redoStack: mark(stash.redoStack) } } };
 }
 
 /** Would adding from->to create a cycle? Mirrors Graph::reaches_downstream. */
@@ -15374,6 +15396,7 @@ function reduceInner(s: State, cmd: Command): State {
     case "mark_edited":
       return {
         ...s,
+        ...historyEdited(s, cmd.id),
         images: s.images.map((i) =>
           i.id === cmd.id ? { ...i, edited: true } : i,
         ),
@@ -20368,7 +20391,7 @@ function reduceInner(s: State, cmd: Command): State {
       const graph = replayLinkEdits(s, edits, s.linkOverrides);
       const pending = { ...s.linkPending };
       delete pending[cmd.id];
-      return { ...s, ...graph, linkPending: pending,
+      return { ...s, ...graph, ...historyEdited(s, cmd.id), linkPending: pending,
         images: s.images.map((i) => i.id === cmd.id ? { ...i, edited: true } : i) };
     }
     case "stash_graphs": {
@@ -22525,7 +22548,7 @@ function reduceInner(s: State, cmd: Command): State {
         // looking into a card that is gone; it comes back out.
         ...closedIfGone(s, prev.nodes),
       };
-      return prev.reset ? undoReset(undone, prev.reset) : undone;
+      return prev.reset ? undoReset(undone, prev.reset) : withEditedFrom(undone, prev);
     }
     case "redo": {
       const next = s.redoStack[s.redoStack.length - 1];
@@ -22537,7 +22560,7 @@ function reduceInner(s: State, cmd: Command): State {
         const rest = s.redoStack.slice(0, -1);
         return { ...resetImages(s, next.redoReset), redoStack: rest };
       }
-      return {
+      return withEditedFrom({
         ...s,
         nodes: next.nodes,
         wires: next.wires,
@@ -22546,7 +22569,7 @@ function reduceInner(s: State, cmd: Command): State {
         redoStack: s.redoStack.slice(0, -1),
         undoStack: [...s.undoStack, { ...snapshot(s, next.label), ...(next.ownPhoto ? { ownPhoto: true as const } : {}) }],
         ...closedIfGone(s, next.nodes),
-      };
+      }, next);
     }
   }
 }
