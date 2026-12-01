@@ -86,11 +86,16 @@ pub struct DevelopOpts {
     /// LibRaw's demosaic (user_qual): -1 the default, 0 linear, 11 DHT.
     /// Without the libraw feature every develop takes the default.
     pub demosaic: i32,
+    /// Develop into Rec. 2020 primaries, for a photograph edited in that
+    /// working space: the colors past sRGB the camera saw are kept rather
+    /// than cut at zero. Only the Rust develop does; the image says
+    /// whether it was (SensorImage::wide).
+    pub wide: bool,
 }
 
 impl Default for DevelopOpts {
     fn default() -> Self {
-        DevelopOpts { half_size: false, fixed_white: false, camera_wb: true, camera_matrix: true, highlight: 0, demosaic: -1 }
+        DevelopOpts { half_size: false, fixed_white: false, camera_wb: true, camera_matrix: true, highlight: 0, demosaic: -1, wide: false }
     }
 }
 
@@ -104,7 +109,7 @@ pub struct SensorImage {
     pub width: usize,
     pub height: usize,
     /// Interleaved RGB, 16 bits per channel, linear (gamma 1.0), sRGB
-    /// primaries, no auto-brightening.
+    /// primaries (Rec. 2020's when `wide`), no auto-brightening.
     pub rgb: Vec<u16>,
     /// The white-balance headroom LibRaw withheld when highlight
     /// reconstruction ran (1.0 otherwise). The f32 conversion
@@ -118,6 +123,9 @@ pub struct SensorImage {
     /// some program already developed. Capture sharpening belongs to
     /// the first and never to the second.
     pub sensor_data: bool,
+    /// The samples are in Rec. 2020 primaries rather than sRGB's: a
+    /// develop asked for wide (DevelopOpts::wide) that could give it.
+    pub wide: bool,
 }
 
 /// Export-quality decode: full-resolution demosaic, camera WB and matrix.

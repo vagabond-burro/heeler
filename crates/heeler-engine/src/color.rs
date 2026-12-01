@@ -87,12 +87,18 @@ pub fn hue_distance(a: f32, b: f32) -> f32 {
 /// constant-luminance mix keeps hue approximately while chroma gives
 /// way, which is the soft clip the Gamut Map node will share.
 pub fn compress_gamut(rgb: [f32; 3]) -> [f32; 3] {
+    compress_gamut_in(crate::Space::Rec709, rgb)
+}
+
+/// `compress_gamut` in a working space: the gamut is that space's own,
+/// and the luminance held is its luminance.
+pub fn compress_gamut_in(space: crate::Space, rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;
     let min = r.min(g).min(b);
     if min >= 0.0 {
         return rgb;
     }
-    let y = crate::buffers::luma(r, g, b);
+    let y = space.luma(r, g, b);
     if y <= 0.0 {
         // No luminance to lean on: black is the only honest answer.
         return [0.0, 0.0, 0.0];

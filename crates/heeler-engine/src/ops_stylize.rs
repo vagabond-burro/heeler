@@ -17,7 +17,7 @@ use std::sync::Arc;
 use heeler_graph::hash::fnv1a64;
 use heeler_graph::Node;
 
-use crate::buffers::{luma, ImageBuf, Value};
+use crate::buffers::{ImageBuf, Value};
 use crate::executor::EngineError;
 use crate::ops::{image_input, p, p_bool};
 
@@ -575,6 +575,7 @@ fn field_renorm(field: &ImageBuf) -> f32 {
 }
 
 pub(crate) fn grain(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let intensity = p(&node.params, "intensity", 0.0) / 100.0;
     let size = p(&node.params, "size", 25.0);
@@ -623,11 +624,11 @@ pub(crate) fn grain(node: &Node, inputs: &[(String, Value)]) -> Result<Value, En
         .enumerate()
         .for_each(|(px, (o, s))| {
             let i = px * 4;
-            let l = luma(s[0], s[1], s[2]).clamp(0.0, 1.0);
+            let l = space.luma(s[0], s[1], s[2]).clamp(0.0, 1.0);
             // Exposure-dependent response: grain lives in the midtones
             // (AV1-style piecewise scaling, smooth variant), then the user's
             // tonal-band gains reshape that response.
-            let w = crate::ops::range_weights(luma(s[0], s[1], s[2]) * range_gain);
+            let w = crate::ops::range_weights(space.luma(s[0], s[1], s[2]) * range_gain);
             let band_gain = w[0] * band[0] + w[1] * band[1] + w[2] * band[2];
             let amp = base_amp * (0.35 + 0.65 * (4.0 * l * (1.0 - l))) * band_gain;
             for c in 0..3 {

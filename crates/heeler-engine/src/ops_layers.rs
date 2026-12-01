@@ -22,7 +22,9 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, ImageBuf, Value};
+use crate::buffers::{ImageBuf, Value};
+#[cfg(test)]
+use crate::buffers::luma;
 use crate::executor::EngineError;
 use crate::ops::{image_input, p};
 
@@ -437,6 +439,7 @@ fn blend_opaque(base: &ImageBuf, top: &ImageBuf, mode: BlendMode, opacity: f32) 
 /// Keep this Gaussian recipe in step with those real utility nodes so
 /// a saved headless graph does not retain the abandoned guided base.
 pub(crate) fn sharpening(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let radius = p(&node.params, "radius", 3.0).max(0.0) * crate::ops::px_scale(&node.params);
     let intensity = (p(&node.params, "intensity", 50.0) / 100.0).clamp(0.0, 1.0);
@@ -450,7 +453,7 @@ pub(crate) fn sharpening(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
     let hipass = node.params.get("mode").and_then(|v| v.as_str()) == Some("hipass");
     let display = map_rgb(&src, encode);
     let top = if hipass {
-        high_pass_buf(&desaturate_buf(&display, 1.0), radius)
+        high_pass_buf(&desaturate_buf(&display, 1.0, space), radius)
     } else {
         let blurred = gaussian_like_blur_node(&invert_buf(&display, 1.0), radius);
         blend_opaque(&display, &blurred, BlendMode::VividLight, 1.0)
@@ -529,12 +532,12 @@ fn invert_buf(src: &ImageBuf, amount: f32) -> ImageBuf {
 }
 
 /// The Desaturate node's arithmetic on a buffer, likewise verbatim.
-fn desaturate_buf(src: &ImageBuf, amount: f32) -> ImageBuf {
+fn desaturate_buf(src: &ImageBuf, amount: f32, space: crate::Space) -> ImageBuf {
     let mut out = ImageBuf::new(src.width, src.height);
     use rayon::prelude::*;
     out.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
         let i = px * 4;
-        let l = luma(src.data[i], src.data[i + 1], src.data[i + 2]);
+        let l = space.luma(src.data[i], src.data[i + 1], src.data[i + 2]);
         for c in 0..3 {
             let v = src.data[i + c];
             o[c] = v + (l - v) * amount;
@@ -550,13 +553,14 @@ fn desaturate_buf(src: &ImageBuf, amount: f32) -> ImageBuf {
 /// dial in. This is the mechanical one a recipe asks for when it says
 /// "completely desaturate".
 pub(crate) fn desaturate(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let amount = p(&node.params, "amount", 1.0).clamp(0.0, 1.0);
     let mut out = ImageBuf::new(src.width, src.height);
     use rayon::prelude::*;
     out.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
         let i = px * 4;
-        let l = luma(src.data[i], src.data[i + 1], src.data[i + 2]);
+        let l = space.luma(src.data[i], src.data[i + 1], src.data[i + 2]);
         for c in 0..3 {
             let v = src.data[i + c];
             o[c] = v + (l - v) * amount;

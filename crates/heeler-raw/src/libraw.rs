@@ -616,7 +616,7 @@ fn develop(bytes: &[u8], opts: DevelopOpts, stop: Option<&AtomicBool>, mut times
         let done = start.elapsed().as_secs_f64();
         *t = StageTimes { open: opened, unpack: unpacked - opened, develop: done - unpacked };
     }
-    Ok(SensorImage { width: w, height: h, rgb, headroom, sensor_data })
+    Ok(SensorImage { width: w, height: h, rgb, headroom, sensor_data, wide: false })
 }
 
 #[cfg(test)]

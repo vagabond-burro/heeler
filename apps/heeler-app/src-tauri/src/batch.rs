@@ -631,7 +631,8 @@ pub fn handle(state: &BatchState, method: &str, params: serde_json::Value) -> Re
             let opts = crate::source_opts_of(&ui);
             let source = heeler_io::decode_any_with(std::path::Path::new(&cur.path), opts)
                 .map_err(|e| e.to_string())?;
-            let est = heeler_engine::noise::estimate_noise(&source);
+            // The decoded photograph is Rec. 709 whatever its graph works in.
+            let est = heeler_engine::noise::estimate_noise(&source, heeler_engine::Space::Rec709);
             Ok(serde_json::json!({
                 "luma_sigma": est.luma_sigma,
                 "chroma_sigma": est.chroma_sigma,

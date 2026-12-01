@@ -11,7 +11,7 @@
 //! and what a placement lands on. A zone's band reaches halfway to its
 //! neighbors' centers.
 
-use crate::buffers::{luma, ImageBuf};
+use crate::buffers::ImageBuf;
 use crate::ops::{to_display, to_scene};
 
 pub const ZONES: usize = 11;
@@ -39,13 +39,13 @@ pub fn zone_of(encoded: f32) -> usize {
 /// to its eleven zones, a spot meter reading the whole scene; or, with
 /// `only`, that one zone lit in gold over the picture dimmed, the way
 /// the other views dim.
-pub fn zone_map(frame: &ImageBuf, only: Option<usize>) -> ImageBuf {
+pub fn zone_map(frame: &ImageBuf, only: Option<usize>, space: crate::Space) -> ImageBuf {
     let n = frame.width * frame.height;
     let mut out = ImageBuf::new(frame.width, frame.height);
     for i in 0..n {
         let s = &frame.data[i * 4..i * 4 + 4];
         let o = &mut out.data[i * 4..i * 4 + 4];
-        let y = luma(s[0], s[1], s[2]).max(0.0);
+        let y = space.luma(s[0], s[1], s[2]).max(0.0);
         let e = to_display(y).clamp(0.0, 1.0);
         let z = zone_of(e);
         match only {
@@ -266,10 +266,10 @@ mod tests {
         let mut f = ImageBuf::new(2, 1);
         f.set_pixel(0, 0, [0.18, 0.18, 0.18, 1.0]);
         f.set_pixel(1, 0, [0.02, 0.02, 0.02, 1.0]);
-        let all = zone_map(&f, None);
+        let all = zone_map(&f, None, crate::Space::Rec709);
         assert!((all.pixel(0, 0)[0] - 0.18).abs() < 1e-3, "zone V posterizes to itself");
         assert!((all.pixel(1, 0)[0] - to_scene(zone_centre(zone_of(to_display(0.02))))).abs() < 1e-5);
-        let one = zone_map(&f, Some(5));
+        let one = zone_map(&f, Some(5), crate::Space::Rec709);
         assert!(one.pixel(0, 0)[0] > 0.9 && one.pixel(0, 0)[2] < 0.1, "zone V lit in gold");
         let d = one.pixel(1, 0);
         assert!(d[0] == d[1] && d[1] == d[2] && d[0] < 0.02, "the rest dimmed");

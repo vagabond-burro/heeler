@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, ImageBuf, Value};
+use crate::buffers::{ImageBuf, Value};
 use crate::executor::EngineError;
 use crate::ops::{image_input, p};
 use crate::ops_depth::depth_plane;
@@ -49,6 +49,7 @@ fn hue_rgb(deg: f32) -> [f32; 3] {
 }
 
 pub(crate) fn halation(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let amount = p(&node.params, "amount", 100.0) / 100.0;
     let mix = p(&node.params, "mix", 100.0) / 100.0;
@@ -90,7 +91,7 @@ pub(crate) fn halation(node: &Node, inputs: &[(String, Value)]) -> Result<Value,
     use rayon::prelude::*;
     let mut source = ImageBuf::new(w, h);
     source.data.par_chunks_mut(4).zip(src.data.par_chunks(4)).enumerate().for_each(|(i, (o, s))| {
-        let y = luma(s[0], s[1], s[2]);
+        let y = space.luma(s[0], s[1], s[2]);
         let over = (y - cut).max(0.0);
         // An infinite input would put NaN through the blurs and land as
         // a black hole under the final clamp; it blooms as nothing.
@@ -118,7 +119,7 @@ pub(crate) fn halation(node: &Node, inputs: &[(String, Value)]) -> Result<Value,
     if background > 0.0 {
         let mut lum = ImageBuf::new(w, h);
         lum.data.par_chunks_mut(4).zip(src.data.par_chunks(4)).for_each(|(o, s)| {
-            let y = luma(s[0], s[1], s[2]);
+            let y = space.luma(s[0], s[1], s[2]);
             o[0] = if y < cut { y } else { 0.0 };
             o[3] = 1.0;
         });
@@ -161,7 +162,7 @@ pub(crate) fn halation(node: &Node, inputs: &[(String, Value)]) -> Result<Value,
     let ring_part = 1.0 - diffusion;
     let narrow = if halo_on && ring_part > 0.0 { Some(blur_source(radius * 0.45)) } else { None };
     let tint = {
-        let c = hue_rgb(hue);
+        let c = space.named(hue_rgb(hue));
         [1.0 + (c[0] - 1.0) * saturation, 1.0 + (c[1] - 1.0) * saturation, 1.0 + (c[2] - 1.0) * saturation]
     };
     let bloomed = if bloom > 0.0 { Some(blur_source(bloom_radius)) } else { None };
@@ -186,11 +187,11 @@ pub(crate) fn halation(node: &Node, inputs: &[(String, Value)]) -> Result<Value,
             // would neutralize a warm halo; lift its halo to keep it seen.
             let blueness = (halo[2] - halo[0]).max(0.0) / (halo[0] + halo[1] + halo[2]).max(1e-6);
             let comp = 1.0 + blue_comp * 2.0 * blueness;
-            let lum_halo = luma(halo[0], halo[1], halo[2]) * comp * amount;
+            let lum_halo = space.luma(halo[0], halo[1], halo[2]) * comp * amount;
             let mut add = [lum_halo * tint[0], lum_halo * tint[1], lum_halo * tint[2]];
             if let Some(b) = bloomed.as_ref() {
                 let bv = &b.data[i * 4..i * 4 + 4];
-                let lb = luma(bv[0], bv[1], bv[2]) * bloom;
+                let lb = space.luma(bv[0], bv[1], bv[2]) * bloom;
                 add[0] += lb;
                 add[1] += lb;
                 add[2] += lb;

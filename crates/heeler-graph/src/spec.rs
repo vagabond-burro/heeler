@@ -283,6 +283,11 @@ impl Registry {
                 // data (never on a linear DNG): off, low, standard and
                 // high are 0, 30, 60 and 100 of the develop's gain.
                 choice("sharpening", "standard", &["off", "low", "standard", "high"]),
+                // The space the photograph is worked in: every node
+                // between the Source and the frame leaving the graph
+                // runs in its numbers (heeler_engine::Space). Rec. 709
+                // is every photograph that names none.
+                choice("working_space", "rec709", &["rec709", "rec2020"]),
             ],
             inputs: vec![],
             outputs: vec![image_out()],
@@ -2292,10 +2297,12 @@ impl Registry {
         add(NodeSpec {
             // A .cube 3D LUT from disk, applied in display-encoded space. The
             // path rides as a parameter; the file itself never enters the graph.
+            // Built for is the encoding the file expects: sRGB, Display P3
+            // or ACEScct.
             type_name: "heeler.lut".into(),
             version: 1,
             label: "3D LUT".into(),
-            params: vec![text("path", ""), num("amount", 100.0, 0.0, 100.0)],
+            params: vec![text("path", ""), num("amount", 100.0, 0.0, 100.0), choice("built_for", "srgb", &["srgb", "display_p3", "acescct"])],
             inputs: vec![image_in(), mask_in()],
             outputs: vec![image_out()],
         });

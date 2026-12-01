@@ -22,7 +22,9 @@
 //! color, so the node is safe anywhere; under the treatment it is the
 //! print.
 
-use crate::buffers::{luma, Value};
+#[cfg(test)]
+use crate::buffers::luma;
+use crate::buffers::Value;
 use crate::executor::EngineError;
 use crate::ops::{image_input, map_rgb, p, p_bool, smoothstep};
 use heeler_graph::Node;
@@ -67,6 +69,9 @@ pub struct Print {
     pub toning: f32,
     /// 0..100, where the highlight toner hands over to the shadow toner
     pub crossover: f32,
+    /// The photograph's working space: the baths and the base are
+    /// colors named in Rec. 709, and are the same colors in any other.
+    pub space: crate::Space,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +97,9 @@ impl Toner {
 
 /// A tint scaled to unit luminance, so toning and base move the color
 /// of a value and not its brightness.
-fn unit_tint(rgb: [f32; 3]) -> [f32; 3] {
-    let y = luma(rgb[0], rgb[1], rgb[2]).max(1e-6);
+fn unit_tint(rgb: [f32; 3], space: crate::Space) -> [f32; 3] {
+    let rgb = space.named(rgb);
+    let y = space.luma(rgb[0], rgb[1], rgb[2]).max(1e-6);
     [rgb[0] / y, rgb[1] / y, rgb[2] / y]
 }
 
@@ -123,6 +129,7 @@ impl Print {
             toner: Toner::parse(node.params.get("toner").and_then(|v: &heeler_graph::ParamValue| v.as_str()).unwrap_or("")),
             toning: (p(&node.params, "toning", 0.0) / 100.0).clamp(0.0, 1.0),
             crossover: p(&node.params, "crossover", 50.0).clamp(0.0, 100.0),
+            space: crate::Space::of(node),
         }
     }
 
@@ -174,16 +181,16 @@ impl Print {
                 Toner::Split => (Some(GOLD), Some(SEPIA)),
             };
             if let Some(s) = shadow {
-                t = lerp3(t, unit_tint(s), self.toning * ws);
+                t = lerp3(t, unit_tint(s, self.space), self.toning * ws);
             }
             if let Some(h) = high {
-                t = lerp3(t, unit_tint(h), self.toning * wh);
+                t = lerp3(t, unit_tint(h, self.space), self.toning * wh);
             }
         }
         if self.base != 0.0 {
             let b = (self.base / 100.0).abs();
             let base = if self.base > 0.0 { WARM_BASE } else { COLD_BASE };
-            t = lerp3(t, unit_tint(base), b);
+            t = lerp3(t, unit_tint(base, self.space), b);
         }
         t
     }
@@ -199,10 +206,11 @@ impl Print {
 /// The node: every pixel printed by its luminance, its color riding
 /// along, the paper's tint over it.
 pub fn paper(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let print = Print::from_node(node);
     let out = map_rgb(src, |r, g, b| {
-        let y = luma(r.max(0.0), g.max(0.0), b.max(0.0));
+        let y = space.luma(r.max(0.0), g.max(0.0), b.max(0.0));
         if y <= 1e-6 {
             let (v, t) = print.print(0.0);
             return [v * t[0], v * t[1], v * t[2]];
@@ -220,7 +228,7 @@ mod tests {
     use crate::buffers::ImageBuf;
 
     fn at(grade: f32, time: f32, dmax: f32) -> Print {
-        Print { grade, time, split: false, soft: 0.0, hard: 0.0, dmax, base: 0.0, toner: Toner::None, toning: 0.0, crossover: 50.0 }
+        Print { grade, time, split: false, soft: 0.0, hard: 0.0, dmax, base: 0.0, toner: Toner::None, toning: 0.0, crossover: 50.0, space: crate::Space::Rec709 }
     }
 
     #[test]

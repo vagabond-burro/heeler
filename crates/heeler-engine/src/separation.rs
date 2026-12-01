@@ -14,8 +14,8 @@
 //! merge". The gamut view's shape (a view, not an overlay, so it rides
 //! the whole delivery path) and the gamut view's dimming.
 
-use crate::buffers::{luma, ImageBuf};
-use crate::color::{linear_to_oklab, oklab_to_linear, oklch_of};
+use crate::buffers::ImageBuf;
+use crate::color::{oklab_to_linear, oklch_of};
 use crate::ops::{black_white_hue_gate, black_white_neutral_floor, black_white_saturation, to_display, BW_NEUTRAL_DEFAULT};
 
 /// Gray bins across the displayed tonal range. Thirty-two is about
@@ -64,7 +64,7 @@ const PRESENT_OF_FRAME: f32 = 0.0005;
 /// and nothing else (2026-09-14: "it's not clear what I can click
 /// on"). A focus on a neutral, which has no hue to merge with, falls
 /// back to the whole view.
-pub fn collision_overlay(converted: &ImageBuf, color: &ImageBuf, focus: Option<(f32, f32)>, near: usize) -> Option<ImageBuf> {
+pub fn collision_overlay(converted: &ImageBuf, color: &ImageBuf, focus: Option<(f32, f32)>, near: usize, space: crate::Space) -> Option<ImageBuf> {
     // The view serves the hue curve, which gates at the default floor;
     // the Neutral dial is the infrared guess's alone.
     let floor = black_white_neutral_floor(BW_NEUTRAL_DEFAULT);
@@ -75,8 +75,8 @@ pub fn collision_overlay(converted: &ImageBuf, color: &ImageBuf, focus: Option<(
     if n == 0 {
         return None;
     }
-    if let Some(f) = focus.and_then(|(fx, fy)| focus_of(converted, color, fx, fy, floor)) {
-        return Some(paint_focus(converted, color, f, floor, near));
+    if let Some(f) = focus.and_then(|(fx, fy)| focus_of(converted, color, fx, fy, floor, space)) {
+        return Some(paint_focus(converted, color, f, floor, near, space));
     }
     // Per pixel: the gray bin from the converted frame, the hue bin
     // from the input, and whether the hue is trustworthy at all.
@@ -88,10 +88,10 @@ pub fn collision_overlay(converted: &ImageBuf, color: &ImageBuf, focus: Option<(
     for i in 0..n {
         let c = &converted.data[i * 4..i * 4 + 4];
         let s = &color.data[i * 4..i * 4 + 4];
-        let g = to_display(luma(c[0], c[1], c[2]).max(0.0)).clamp(0.0, 1.0);
+        let g = to_display(space.luma(c[0], c[1], c[2]).max(0.0)).clamp(0.0, 1.0);
         let gb = ((g * GRAY_BINS as f32) as usize).min(GRAY_BINS - 1);
         gray_bin[i] = gb as u8;
-        let lab = linear_to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
+        let lab = space.to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
         let (hue, chroma) = oklch_of(lab);
         // The gate is a fade; the histogram wants a decision. Half way
         // up the fade is where a hue starts to mean something.
@@ -132,9 +132,9 @@ pub fn collision_overlay(converted: &ImageBuf, color: &ImageBuf, focus: Option<(
     for i in 0..n {
         let c = &converted.data[i * 4..i * 4 + 4];
         let o = &mut out.data[i * 4..i * 4 + 4];
-        let y = luma(c[0], c[1], c[2]).max(0.0);
+        let y = space.luma(c[0], c[1], c[2]).max(0.0);
         if trusted[i] && colliding[gray_bin[i] as usize * HUE_BINS + hue_bin[i] as usize] {
-            let rgb = swatch(hue_bin[i] as usize);
+            let rgb = swatch(hue_bin[i] as usize, space);
             o[0] = rgb[0];
             o[1] = rgb[1];
             o[2] = rgb[2];
@@ -151,16 +151,16 @@ pub fn collision_overlay(converted: &ImageBuf, color: &ImageBuf, focus: Option<(
 
 /// A hue bin's swatch, scene-linear, bright and clear whatever the
 /// pixel's own gray.
-fn swatch(hb: usize) -> [f32; 3] {
+fn swatch(hb: usize, space: crate::Space) -> [f32; 3] {
     let hue = ((hb as f32 + 0.5) / HUE_BINS as f32 * 360.0).to_radians();
     let rgb = oklab_to_linear([SWATCH_L, SWATCH_CHROMA * hue.cos(), SWATCH_CHROMA * hue.sin()]);
-    [rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0)]
+    space.named([rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0)])
 }
 
 /// The focus's gray bin and hue bin, read from a patch one percent of
 /// the short side across (the sampler's radius), or None when the patch
 /// is a neutral.
-fn focus_of(converted: &ImageBuf, color: &ImageBuf, fx: f32, fy: f32, floor: f32) -> Option<(usize, usize)> {
+fn focus_of(converted: &ImageBuf, color: &ImageBuf, fx: f32, fy: f32, floor: f32, space: crate::Space) -> Option<(usize, usize)> {
     let (w, h) = (converted.width as i64, converted.height as i64);
     let cx = ((fx.clamp(0.0, 1.0) * (w - 1) as f32) as i64).clamp(0, w - 1);
     let cy = ((fy.clamp(0.0, 1.0) * (h - 1) as f32) as i64).clamp(0, h - 1);
@@ -171,8 +171,8 @@ fn focus_of(converted: &ImageBuf, color: &ImageBuf, fx: f32, fy: f32, floor: f32
             let i = (y * w + x) as usize * 4;
             let c = &converted.data[i..i + 4];
             let s = &color.data[i..i + 4];
-            sg += to_display(luma(c[0], c[1], c[2]).max(0.0)).clamp(0.0, 1.0);
-            let lab = linear_to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
+            sg += to_display(space.luma(c[0], c[1], c[2]).max(0.0)).clamp(0.0, 1.0);
+            let lab = space.to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
             sl += lab[0];
             sa += lab[1];
             sb += lab[2];
@@ -194,17 +194,17 @@ fn focus_of(converted: &ImageBuf, color: &ImageBuf, fx: f32, fy: f32, floor: f32
 /// The focus view: the focus's own color and its partners lit, the
 /// rest dimmed. Gray bins either side of the focus's count, since the
 /// click's patch average can sit at a bin edge.
-fn paint_focus(converted: &ImageBuf, color: &ImageBuf, (fgb, fhb): (usize, usize), floor: f32, near: usize) -> ImageBuf {
+fn paint_focus(converted: &ImageBuf, color: &ImageBuf, (fgb, fhb): (usize, usize), floor: f32, near: usize, space: crate::Space) -> ImageBuf {
     let n = converted.width * converted.height;
     let mut out = ImageBuf::new(converted.width, converted.height);
     for i in 0..n {
         let c = &converted.data[i * 4..i * 4 + 4];
         let s = &color.data[i * 4..i * 4 + 4];
         let o = &mut out.data[i * 4..i * 4 + 4];
-        let y = luma(c[0], c[1], c[2]).max(0.0);
+        let y = space.luma(c[0], c[1], c[2]).max(0.0);
         let g = to_display(y).clamp(0.0, 1.0);
         let gb = ((g * GRAY_BINS as f32) as usize).min(GRAY_BINS - 1);
-        let lab = linear_to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
+        let lab = space.to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
         let (hue, chroma) = oklch_of(lab);
         let hb = ((hue / 360.0 * HUE_BINS as f32) as usize).min(HUE_BINS - 1);
         let d = if hb > fhb { hb - fhb } else { fhb - hb };
@@ -212,7 +212,7 @@ fn paint_focus(converted: &ImageBuf, color: &ImageBuf, (fgb, fhb): (usize, usize
         let near_gray = gb + near >= fgb && gb <= fgb + near;
         let lit = black_white_hue_gate(black_white_saturation(chroma, lab[0]), floor) >= 0.5 && near_gray && (apart == 0 || apart >= HUE_APART);
         if lit {
-            let rgb = swatch(hb);
+            let rgb = swatch(hb, space);
             o[0] = rgb[0];
             o[1] = rgb[1];
             o[2] = rgb[2];
@@ -259,16 +259,16 @@ mod tests {
         // Red at gray 0.30, green at gray 0.40: a tenth apart, three
         // bins of thirty-two.
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.05, 0.6, 0.05], 0.30, 0.40);
-        let tight = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let tight = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(is_dimmed(tight.pixel(5, 5)) && is_dimmed(tight.pixel(35, 5)), "a tenth apart is two grays at rest");
-        let wide = collision_overlay(&conv, &color, None, 4).unwrap();
+        let wide = collision_overlay(&conv, &color, None, 4, crate::Space::Rec709).unwrap();
         assert!(!is_dimmed(wide.pixel(5, 5)) && !is_dimmed(wide.pixel(35, 5)), "and one gray at a wider tolerance");
     }
 
     #[test]
     fn two_hues_on_one_gray_are_both_painted_in_their_own_hue() {
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.05, 0.6, 0.05], 0.3, 0.3);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         let l = out.pixel(5, 5);
         let r = out.pixel(35, 5);
         assert!(!is_dimmed(l), "red half should be painted: {l:?}");
@@ -284,13 +284,13 @@ mod tests {
     #[test]
     fn lit_pixels_are_bright_whatever_their_gray() {
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.05, 0.6, 0.05], 0.02, 0.02);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         let l = out.pixel(5, 5);
         assert!(!is_dimmed(l));
         assert!(l[0].max(l[1]).max(l[2]) > 0.3, "a dark-gray collision should still read: {l:?}");
         // The dimmed side of a dark picture stays dark.
         let (conv2, color2) = halves([0.8, 0.05, 0.05], [0.7, 0.06, 0.04], 0.02, 0.02);
-        let out2 = collision_overlay(&conv2, &color2, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out2 = collision_overlay(&conv2, &color2, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(out2.pixel(5, 5)[0] < 0.05);
     }
 
@@ -299,18 +299,18 @@ mod tests {
     #[test]
     fn neighbouring_gray_bins_collide_and_distant_ones_do_not() {
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.05, 0.6, 0.05], 0.30, 0.32);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(!is_dimmed(out.pixel(5, 5)));
         assert!(!is_dimmed(out.pixel(35, 5)));
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.05, 0.6, 0.05], 0.30, 0.42);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(is_dimmed(out.pixel(5, 5)));
     }
 
     #[test]
     fn two_hues_on_different_grays_are_dimmed() {
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.05, 0.6, 0.05], 0.15, 0.6);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(is_dimmed(out.pixel(5, 5)));
         assert!(is_dimmed(out.pixel(35, 5)));
     }
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn one_hue_on_one_gray_never_collides_with_itself() {
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.7, 0.06, 0.04], 0.3, 0.3);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(is_dimmed(out.pixel(5, 5)));
         assert!(is_dimmed(out.pixel(35, 5)));
     }
@@ -328,7 +328,7 @@ mod tests {
         // Gray against red on the same gray: the neutral has no hue to
         // collide with, so nothing is painted on either side.
         let (conv, color) = halves([0.3, 0.3, 0.3], [0.8, 0.05, 0.05], 0.3, 0.3);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(is_dimmed(out.pixel(5, 5)));
         assert!(is_dimmed(out.pixel(35, 5)));
     }
@@ -355,7 +355,7 @@ mod tests {
             }
         }
         // Whole view: all three collide with each other.
-        let all = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let all = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(!is_dimmed(all.pixel(50, 10)));
         // Focus on red: red and green and blue all share the gray and
         // sit far enough round the wheel, so all light; move blue to
@@ -365,7 +365,7 @@ mod tests {
                 conv.set_pixel(x, y, [0.7, 0.7, 0.7, 1.0]);
             }
         }
-        let focused = collision_overlay(&conv, &color, Some((10.0 / 60.0, 0.5)), GRAY_NEAR_DEFAULT).unwrap();
+        let focused = collision_overlay(&conv, &color, Some((10.0 / 60.0, 0.5)), GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(!is_dimmed(focused.pixel(10, 10)), "the focus itself is lit");
         assert!(!is_dimmed(focused.pixel(30, 10)), "its partner is lit");
         assert!(is_dimmed(focused.pixel(50, 10)), "a color on another gray is not a partner");
@@ -376,7 +376,7 @@ mod tests {
                 neutral.set_pixel(x, y, [0.3, 0.3, 0.3, 1.0]);
             }
         }
-        let back = collision_overlay(&conv, &neutral, Some((10.0 / 60.0, 0.5)), GRAY_NEAR_DEFAULT).unwrap();
+        let back = collision_overlay(&conv, &neutral, Some((10.0 / 60.0, 0.5)), GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(is_dimmed(back.pixel(10, 10)));
     }
 
@@ -384,13 +384,13 @@ mod tests {
     fn mismatched_sizes_decline() {
         let conv = ImageBuf::filled(4, 4, [0.3, 0.3, 0.3, 1.0]);
         let color = ImageBuf::filled(5, 4, [0.8, 0.05, 0.05, 1.0]);
-        assert!(collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).is_none());
+        assert!(collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).is_none());
     }
 
     #[test]
     fn the_dimmed_picture_keeps_its_tones_in_order() {
         let (conv, color) = halves([0.8, 0.05, 0.05], [0.8, 0.05, 0.05], 0.1, 0.5);
-        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT).unwrap();
+        let out = collision_overlay(&conv, &color, None, GRAY_NEAR_DEFAULT, crate::Space::Rec709).unwrap();
         assert!(out.pixel(5, 5)[0] < out.pixel(35, 5)[0]);
         assert_eq!(out.pixel(5, 5)[3], 1.0);
     }

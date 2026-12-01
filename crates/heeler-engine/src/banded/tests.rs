@@ -1024,3 +1024,49 @@ fn a_banded_render_reports_its_rows_and_stops_when_asked() {
     // Outside the hook nothing is told and nothing stops.
     render_banded(&g, &["n"], &sources, 17, &mut |_, _, _| Ok(())).unwrap();
 }
+
+/// A photograph in a wider space: its Source brings the registered
+/// Rec. 709 picture in, and the two model rasters with it, the same in
+/// bands as whole, resident and with its rows made on demand; and the
+/// frame the Source makes is charged.
+#[test]
+fn a_photograph_in_rec2020_renders_the_same_in_bands() {
+    let registry = Registry::builtin();
+    let (w, h) = (157, 131);
+    let build = |wide: bool| {
+        let mut g = Graph::new("wide");
+        let mut src = registry.instantiate("heeler.image_source", "src", Section::Creative).unwrap();
+        if wide {
+            src.params.insert(crate::WORKING_SPACE_PARAM.to_string(), ParamValue::Text("rec2020".into()));
+        }
+        g.add_node(src).unwrap();
+        for (ty, id) in [("heeler.exposure", "exp"), ("heeler.inpaint", "fill"), ("heeler.model_denoise", "md"), ("heeler.desaturate", "sat")] {
+            g.add_node(registry.instantiate(ty, id, Section::Creative).unwrap()).unwrap();
+        }
+        g.set_param("exp", "exposure", ParamValue::Number(0.4)).unwrap();
+        g.set_param("fill", "hole", ParamValue::Text("layer".into())).unwrap();
+        g.set_param("md", "luminance", ParamValue::Number(60.0)).unwrap();
+        for (a, b) in [("src", "exp"), ("exp", "md"), ("md", "sat")] {
+            g.connect(a, "out", b, "in").unwrap();
+        }
+        g.connect("src", "out", "fill", "in").unwrap();
+        g
+    };
+    let mut sources = sources_with(frame(w, h));
+    sources.insert("fill".into(), SourceImage { image: frame(61, 47), version: 1, measured: false });
+    sources.insert("md".into(), SourceImage { image: frame(w, h), version: 2, measured: false });
+    let (narrow, wide) = (build(false), build(true));
+    for t in ["sat", "fill", "src"] {
+        assert_same(&wide, &[t], &sources, BAND, &format!("rec2020, {t}"));
+    }
+    // Worked in other numbers than the Rec. 709 photograph's, and
+    // handed back as nearly the same picture.
+    let a = Executor::new().render_working(&narrow, "exp", &sources).unwrap();
+    let b = Executor::new().render_working(&wide, "exp", &sources).unwrap();
+    assert_ne!(bits(&a).2, bits(&b).2);
+    let b = Executor::new().render(&wide, "exp", &sources).unwrap();
+    let (a, b) = (a.as_image().unwrap(), b.as_image().unwrap());
+    assert!(a.data.iter().zip(&b.data).all(|(x, y)| (x - y).abs() < 1e-4));
+    let cost = |g: &Graph| estimate_banded(g, &["sat"], &sources, BAND).unwrap();
+    assert_eq!(cost(&wide) - cost(&narrow), w * h * 16);
+}

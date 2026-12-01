@@ -65,8 +65,8 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, MaskBuf, Value};
-use crate::color::{linear_to_oklab, oklch_of};
+use crate::buffers::{MaskBuf, Value};
+use crate::color::oklch_of;
 use crate::executor::EngineError;
 use crate::ops::{box_blur_pass, image_input, p, p_bool};
 
@@ -112,6 +112,7 @@ fn uniform(width: usize, height: usize, v: f32) -> MaskBuf {
 /// raw red tears along sensor noise, while the same condition on a
 /// 20px-smoothed field reads as the region the user meant.
 pub(crate) fn measure(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let metric = node
         .params
@@ -141,12 +142,12 @@ pub(crate) fn measure(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
             "hue" => {
                 // oklch_of answers (hue, chroma): hue in degrees, NaN-free
                 // by atan2 but meaningless on neutrals, where we report 0.
-                let (h, c) = oklch_of(linear_to_oklab(r, g, b));
+                let (h, c) = oklch_of(space.to_oklab(r, g, b));
                 if h.is_finite() && c > 1e-6 { h / 360.0 } else { 0.0 }
             }
             "chroma" => {
                 // oklch_of answers (hue, chroma); hue is the first half.
-                let (_, c) = oklch_of(linear_to_oklab(r, g, b));
+                let (_, c) = oklch_of(space.to_oklab(r, g, b));
                 if c.is_finite() { c / 0.4 } else { 0.0 }
             }
             "saturation" => {
@@ -157,7 +158,7 @@ pub(crate) fn measure(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
             // "luma", and any spelling a saved graph carried from before
             // a rename: falling back to luma keeps the render alive,
             // which is the rule for choices everywhere in this engine.
-            _ => luma(r, g, b),
+            _ => space.luma(r, g, b),
         };
         });
     // smoothing is a radius in pixels, matching how Blur labels it; a

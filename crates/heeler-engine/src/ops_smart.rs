@@ -218,12 +218,19 @@ pub(crate) fn inpaint(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
     // A band's rows are the frame's: the fill is measured on the frame.
     let (w, bh) = (src.width, src.height);
     let (_, h, band_y0) = crate::band::placed(w, bh);
+    // The fill is a picture a model made outside the graph, so it is in
+    // Rec. 709 and comes into the photograph's space here. A layer's
+    // fill was made from the art stack's picture and is held
+    // display-encoded, as that is.
+    let space = crate::Space::of(node);
     if (raster.width, raster.height) == (w, h) {
         if bh == h {
-            return Ok(Value::Image(raster.clone()));
+            return Ok(Value::Image(space.entering(raster, layer_life)));
         }
         let rows = raster.data[band_y0 * w * 4..(band_y0 + bh) * w * 4].to_vec();
-        return Ok(Value::Image(std::sync::Arc::new(crate::buffers::ImageBuf { width: w, height: bh, data: rows })));
+        let mut out = crate::buffers::ImageBuf { width: w, height: bh, data: rows };
+        space.enter(&mut out, layer_life);
+        return Ok(Value::Image(std::sync::Arc::new(out)));
     }
     let (rw, rh) = (raster.width, raster.height);
     let mut out = crate::buffers::ImageBuf::new(w, bh);
@@ -253,6 +260,7 @@ pub(crate) fn inpaint(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
                 }
             }
         });
+    space.enter(&mut out, layer_life);
     Ok(Value::Image(std::sync::Arc::new(out)))
 }
 

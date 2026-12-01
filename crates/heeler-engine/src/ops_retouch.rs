@@ -639,6 +639,7 @@ pub(crate) fn fill(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Eng
         .get("color")
         .and_then(|v| v.as_str())
         .and_then(parse_hex_display)
+        .map(|c| crate::Space::of(node).named_display(c))
         .unwrap_or([0.0, 0.0, 0.0]);
     let mut out = ImageBuf::new(src.width, src.height);
     // PERF: the fill ran serially; every pixel writes the same four
@@ -724,12 +725,12 @@ pub(crate) struct ParsedStops {
 }
 
 impl ParsedStops {
-    pub(crate) fn new(stops: &[Stop]) -> ParsedStops {
+    pub(crate) fn new(stops: &[Stop], space: crate::Space) -> ParsedStops {
         ParsedStops {
             pos: stops.iter().map(|s| s.pos).collect(),
             rgb: stops
                 .iter()
-                .map(|s| parse_hex_display(&s.color).unwrap_or([0.0, 0.0, 0.0]))
+                .map(|s| space.named_display(parse_hex_display(&s.color).unwrap_or([0.0, 0.0, 0.0])))
                 .collect(),
             alpha: stops.iter().map(|s| (s.alpha / 100.0).clamp(0.0, 1.0)).collect(),
             mid: stops.iter().map(|s| s.mid).collect(),
@@ -864,8 +865,9 @@ pub(crate) fn is_by_tone(node: &Node) -> bool {
 /// (falloff, per-stop alpha) applies unchanged, and the frame geometry
 /// (angle, the 1:1 slice) is not read at all.
 pub(crate) fn gradient(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
-    let stops = ParsedStops::new(&stops_of(node));
+    let stops = ParsedStops::new(&stops_of(node), space);
     if is_by_tone(node) {
         let w = src.width;
         let mut out = ImageBuf::new(w, src.height);
@@ -873,7 +875,7 @@ pub(crate) fn gradient(node: &Node, inputs: &[(String, Value)]) -> Result<Value,
         out.data.par_chunks_mut(w * 4).zip(src.data.par_chunks(w * 4)).for_each(|(row, inp)| {
             for x in 0..w {
                 let i = x * 4;
-                let t = crate::buffers::luma(inp[i], inp[i + 1], inp[i + 2]).clamp(0.0, 1.0);
+                let t = space.luma(inp[i], inp[i + 1], inp[i + 2]).clamp(0.0, 1.0);
                 let (c, a) = stops.sample(t);
                 row[i..i + 3].copy_from_slice(&c);
                 row[i + 3] = a;
@@ -914,12 +916,14 @@ pub(crate) fn gradient(node: &Node, inputs: &[(String, Value)]) -> Result<Value,
 /// Keyed on display-referred luma, since the art stack is
 /// display-shaped and a gradient map is a look, not a physical model.
 pub(crate) fn gradient_map(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let hex = |k: &str, fallback: [f32; 3]| {
         node.params
             .get(k)
             .and_then(|v| v.as_str())
             .and_then(parse_hex_display)
+            .map(|c| space.named_display(c))
             .unwrap_or(fallback)
     };
     let lo = hex("color_lo", [0.0, 0.0, 0.0]);
@@ -929,7 +933,7 @@ pub(crate) fn gradient_map(node: &Node, inputs: &[(String, Value)]) -> Result<Va
     let amount = (p(&node.params, "amount", 100.0) / 100.0).clamp(0.0, 1.0);
 
     let out = crate::ops::map_rgb(src, |r, g, b| {
-        let l = crate::buffers::luma(r, g, b).clamp(0.0, 1.0);
+        let l = space.luma(r, g, b).clamp(0.0, 1.0);
         let mapped = if l <= pivot {
             let t = l / pivot.max(1e-6);
             [

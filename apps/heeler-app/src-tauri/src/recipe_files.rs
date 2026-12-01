@@ -353,7 +353,7 @@ fn list_words(words: &[&str]) -> String {
     }
 }
 
-const TOP: &[&str] = &["heeler_recipe", "name", "description", "category", "keywords", "inputs", "output", "nodes", "wires", "controls"];
+const TOP: &[&str] = &["heeler_recipe", "name", "description", "category", "keywords", "space", "inputs", "output", "nodes", "wires", "controls"];
 const NODE: &[&str] = &["type", "name", "at", "enabled", "note", "tint", "params", "curves", "curve_interp", "curve_tangents", "curve_handles"];
 const WIRE: &[&str] = &["from", "to"];
 const CONTROL: &[&str] = &["label", "drives", "range", "default", "options", "reads"];
@@ -394,6 +394,16 @@ pub fn parse_recipe(text: &str) -> Result<Parsed, RecipeError> {
             if !matches!(v.v, Val::Null) {
                 doc.insert(k.into(), json!(r.text(v, k)?));
             }
+        }
+    }
+    // The working space the recipe was made in; absent is Rec. 709.
+    if let Some(v) = get("space") {
+        let space = r.text(v, "space")?;
+        if !["rec709", "rec2020"].contains(&space.as_str()) {
+            return err(v.line, format!("space should be rec709 or rec2020, not \"{space}\""));
+        }
+        if space != "rec709" {
+            doc.insert("space".into(), json!(space));
         }
     }
 
@@ -782,6 +792,9 @@ pub fn write_recipe(doc: &Value) -> Result<String, String> {
         if let Some(v) = s(doc, k) {
             o.push_str(&format!("{k}: {}\n", yaml_str(v, false)));
         }
+    }
+    if let Some(v) = s(doc, "space").filter(|v| *v != "rec709") {
+        o.push_str(&format!("space: {}\n", yaml_str(v, false)));
     }
     if let Some(inputs) = doc.get("inputs").and_then(Value::as_array).filter(|a| !a.is_empty()) {
         o.push_str("inputs:\n");

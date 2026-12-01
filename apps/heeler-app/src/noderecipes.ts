@@ -49,6 +49,9 @@ export interface NodeRecipe {
   /** Extra words the palette search reads (Image Arithmetic answers
    * "subtract"). */
   keywords?: string;
+  /** The working space a person's recipe was made in, when it is not
+   * Rec. 709. The photograph it is dropped into keeps its own. */
+  space?: string;
   /** The group itself, at 0,0. */
   group: NodeCard;
   /** A person's recipe file (2026-10-01): its folder under recipes/

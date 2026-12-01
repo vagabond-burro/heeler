@@ -39,6 +39,7 @@ const run = (s: State, ...cmds: Command[]) => cmds.reduce(reduce, s);
 const ALL_SOURCE_LABELS = [
   ...(PARAM_OPTIONS["heeler.image_source"].highlights ?? []),
   ...(PARAM_OPTIONS["heeler.image_source"].sharpening ?? []),
+  ...(PARAM_OPTIONS["heeler.image_source"].working_space ?? []),
 ].map((o) => o.label).concat(["Linear", "Standard", "Film"]);
 const LONGEST = ALL_SOURCE_LABELS.reduce((a, b) => (b.length > a.length ? b : a));
 
@@ -54,7 +55,7 @@ describe("Develop's Source section", () => {
   it("draws its three choices as dropdowns of one width that fits the longest label in all three", () => {
     render(<App />);
     openSource();
-    const fields = ["source-highlights", "source-sharpening", "tone-profile"].map((id) =>
+    const fields = ["source-highlights", "source-sharpening", "source-working_space", "tone-profile"].map((id) =>
       screen.getByTestId(id),
     );
     // The Demosaic row left with LibRaw's other demosaics.
@@ -98,7 +99,7 @@ describe("the Source node in the graph inspector", () => {
 
   it("uses the same dropdowns, fitted to the same labels as Develop's", () => {
     render(<NodeParams node={node("heeler.image_source")} dispatch={() => {}} />);
-    for (const id of ["highlights", "sharpening"]) {
+    for (const id of ["highlights", "sharpening", "working_space"]) {
       const f = screen.getByTestId(`inspector-source-${id}`);
       expect(fitOf(f)).toContain(LONGEST);
       expect(fitOf(f)).toEqual(expect.arrayContaining(ALL_SOURCE_LABELS));
@@ -130,6 +131,45 @@ describe("the Source node in the graph inspector", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByTestId("inspector-source-highlights-menu")).toBeNull();
     expect(document.activeElement).toBe(field);
+  });
+});
+
+describe("the photograph's working space", () => {
+  const node = (textParams?: Record<string, string>) => ({
+    ...makeNode(specFor("heeler.image_source")!, "n1", 0, 0),
+    params: { ...(NEUTRAL_PARAMS["heeler.image_source"] ?? {}) },
+    ...(textParams ? { textParams } : {}),
+  });
+
+  it("is Rec. 709 for a Source that names none, with no Experimental chip", () => {
+    render(<NodeParams node={node()} dispatch={() => {}} />);
+    const field = screen.getByTestId("inspector-source-working_space");
+    expect(field).toHaveAttribute("data-value", "rec709");
+    expect(screen.queryByTestId("inspector-source-working_space-experimental")).toBeNull();
+  });
+
+  it("chooses Rec. 2020 as one text param on the Source", () => {
+    const got: Command[] = [];
+    render(<NodeParams node={node()} dispatch={(c) => got.push(c)} />);
+    fireEvent.click(screen.getByTestId("inspector-source-working_space"));
+    fireEvent.click(screen.getByTestId("inspector-source-working_space-option-rec2020"));
+    expect(got).toEqual([{ type: "set_text_param", id: "n1", param: "working_space", value: "rec2020" }]);
+  });
+
+  it("marks Rec. 2020 Experimental, saying why", () => {
+    render(<NodeParams node={node({ working_space: "rec2020" })} dispatch={() => {}} />);
+    expect(screen.getByTestId("inspector-source-working_space")).toHaveAttribute("data-value", "rec2020");
+    const chip = screen.getByTestId("inspector-source-working_space-experimental");
+    expect(chip.getAttribute("data-hint")).toMatch(/curve histograms still show sRGB channels, and a LUT built for sRGB keeps colors inside sRGB/);
+  });
+
+  it("is saved on the Source node and undone as one step", () => {
+    const s0 = initialState();
+    const src = s0.nodes.find((n) => n.type === "heeler.image_source")!;
+    const s1 = run(s0, { type: "set_text_param", id: src.id, param: "working_space", value: "rec2020" });
+    expect(s1.nodes.find((n) => n.id === src.id)!.textParams?.working_space).toBe("rec2020");
+    const s2 = run(s1, { type: "undo" } as Command);
+    expect(s2.nodes.find((n) => n.id === src.id)!.textParams?.working_space).toBeUndefined();
   });
 });
 

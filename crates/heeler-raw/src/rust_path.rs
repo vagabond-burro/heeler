@@ -61,13 +61,15 @@ pub(crate) fn plan(bytes: &[u8], o: DevelopOpts) -> Option<heeler_rawdec::Plan> 
 /// LibRaw, rust_only.rs develops every file.)
 #[cfg(feature = "libraw")]
 pub(crate) fn develop(bytes: &[u8], o: DevelopOpts, stop: Option<&AtomicBool>, times: Option<&mut StageTimes>) -> Option<Result<SensorImage, RawError>> {
-    let p = plan(bytes, o)?;
-    match heeler_rawdec::develop(bytes, &opts(o), stop) {
+    let mut p = plan(bytes, o)?;
+    let wide = o.wide && p.widen_gamut();
+    let developed = if wide { heeler_rawdec::develop::develop_with(bytes, &p, &opts(o), stop) } else { heeler_rawdec::develop(bytes, &opts(o), stop) };
+    match developed {
         Ok((img, t)) => {
             if let Some(times) = times {
                 *times = StageTimes { open: t.open, unpack: t.unpack, develop: t.develop };
             }
-            Some(Ok(SensorImage { width: img.width, height: img.height, rgb: img.rgb, headroom: img.headroom, sensor_data: !p.three() }))
+            Some(Ok(SensorImage { width: img.width, height: img.height, rgb: img.rgb, headroom: img.headroom, sensor_data: !p.three(), wide }))
         }
         Err(heeler_rawdec::Error::Canceled) => Some(Err(RawError::Cancelled)),
         Err(heeler_rawdec::Error::Memory(e)) => Some(Err(RawError::Memory(e))),

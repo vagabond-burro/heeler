@@ -141,6 +141,7 @@ fn color_of(node: &Node, key: &str, fallback: [f32; 3]) -> [f32; 3] {
         .get(key)
         .and_then(|v| v.as_str())
         .and_then(parse_hex_display)
+        .map(|c| crate::Space::of(node).named_display(c))
         .unwrap_or(fallback)
 }
 
@@ -232,7 +233,7 @@ pub(crate) fn gradient_overlay(
         .and_then(|v| v.as_str())
         .map(|s| s == "radial")
         .unwrap_or(false);
-    let stops = crate::ops_retouch::ParsedStops::new(&crate::ops_retouch::stops_of(node));
+    let stops = crate::ops_retouch::ParsedStops::new(&crate::ops_retouch::stops_of(node), crate::Space::of(node));
     let mut out = (**src).clone();
     // PERF: gradient_t re-reads the four roi params out of the map on
     // every pixel (plus re-deriving aspect/sin/cos/span) and sample_stops

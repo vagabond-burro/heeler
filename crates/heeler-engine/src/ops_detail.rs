@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, ImageBuf, Value};
+use crate::buffers::{ImageBuf, Value};
+#[cfg(test)]
+use crate::buffers::luma;
 use crate::executor::EngineError;
 use crate::ops::{image_input, p};
 
@@ -692,9 +694,10 @@ pub(crate) fn local_contrast_boost(
     texture: f32,
     clarity: f32,
     local: f32,
-) -> ImageBuf {
+    space: crate::Space,
+    ) -> ImageBuf {
     let short = src.width.min(src.height) as f32;
-    local_contrast_boost_weighted(src, texture, clarity, local, [None; 3], short, 1.0)
+    local_contrast_boost_weighted(src, texture, clarity, local, [None; 3], short, 1.0, space)
 }
 
 /// One of the three detail scales: its width as a share of the frame's
@@ -784,7 +787,8 @@ pub(crate) fn local_contrast_boost_weighted(
     weights: [Option<([f32; 3], [f32; 3])>; 3],
     frame_short: f32,
     range_gain: f32,
-) -> ImageBuf {
+    space: crate::Space,
+    ) -> ImageBuf {
     let short = frame_short.max(1.0);
     // Guided filtering is O(pixels) at every radius.
     let scales = [
@@ -801,7 +805,7 @@ pub(crate) fn local_contrast_boost_weighted(
     let display: Vec<f32> = src
         .data
         .par_chunks(4)
-        .map(|px| crate::ops::to_display(luma(px[0], px[1], px[2]).max(0.0)))
+        .map(|px| crate::ops::to_display(space.luma(px[0], px[1], px[2]).max(0.0)))
         .collect();
     for ((strength, sc), weight) in scales.into_iter().zip(weights) {
         if strength == 0.0 {
@@ -812,7 +816,7 @@ pub(crate) fn local_contrast_boost_weighted(
         let base = guided_self(&display, w, h, r, sc.eps);
         out.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
             let i = px * 4;
-            let l = luma(src.data[i], src.data[i + 1], src.data[i + 2]);
+            let l = space.luma(src.data[i], src.data[i + 1], src.data[i + 2]);
             if l <= 1e-6 {
                 return;
             }
@@ -838,6 +842,7 @@ pub(crate) fn local_contrast_boost_weighted(
 }
 
 pub(crate) fn clarity(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let texture = p(&node.params, "texture", 0.0);
     let clar = p(&node.params, "clarity", 0.0);
@@ -846,7 +851,7 @@ pub(crate) fn clarity(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
         return Ok(Value::Image(src.clone()));
     }
     let short = crate::ops::frame_short_of(&node.params, src.width, src.height);
-    Ok(Value::Image(Arc::new(local_contrast_boost_weighted(src, texture, clar, local, [None; 3], short, 1.0))))
+    Ok(Value::Image(Arc::new(local_contrast_boost_weighted(src, texture, clar, local, [None; 3], short, 1.0, space))))
 }
 
 /// Noise Reduction's Model method: the SCUNet answer for this
@@ -864,6 +869,7 @@ pub(crate) fn clarity(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
 /// No raster planted (the model still running, or not installed) is
 /// an honest passthrough, so the layer keeps rendering meanwhile.
 pub(crate) fn model_denoise(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let lum = (p(&node.params, "luminance", 50.0) / 100.0).clamp(0.0, 1.0);
     let chroma = (p(&node.params, "chroma", 50.0) / 100.0).clamp(0.0, 1.0);
@@ -878,14 +884,26 @@ pub(crate) fn model_denoise(node: &Node, inputs: &[(String, Value)]) -> Result<V
     // The model's answer is the frame's; a band reads the frame's rows of
     // it, resampled through the frame's size.
     let (_, fh, band_y0) = crate::band::placed(w, h);
-    let fitted;
+    // The model's answer was made from the decoded photograph, outside
+    // the graph, so it is in Rec. 709, display-encoded as the model
+    // reads and writes, and comes into the photograph's space here, at
+    // the size it is read.
+    let mut fitted;
     let den: &ImageBuf = if raster.width == w && raster.height == fh && fh == h {
-        raster
+        if space == crate::Space::Rec709 {
+            raster
+        } else {
+            fitted = (**raster).clone();
+            space.enter(&mut fitted, true);
+            &fitted
+        }
     } else if raster.width == w && raster.height == fh {
         fitted = ImageBuf { width: w, height: h, data: raster.data[band_y0 * w * 4..(band_y0 + h) * w * 4].to_vec() };
+        space.enter(&mut fitted, true);
         &fitted
     } else {
         fitted = resample_bilinear_rows(raster, w, fh, band_y0, h);
+        space.enter(&mut fitted, true);
         &fitted
     };
     // The model's luma plane, for the edge weight the Detail dial reads.
@@ -897,7 +915,7 @@ pub(crate) fn model_denoise(node: &Node, inputs: &[(String, Value)]) -> Result<V
     // way, or the two would render differently.
     let yd: Vec<f32> = den.data.chunks(4).map(|px| {
         if px[..3].iter().all(|v| v.is_finite()) {
-            luma(px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0), px[2].clamp(0.0, 1.0))
+            space.luma(px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0), px[2].clamp(0.0, 1.0))
         } else {
             f32::NAN
         }
@@ -921,7 +939,7 @@ pub(crate) fn model_denoise(node: &Node, inputs: &[(String, Value)]) -> Result<V
                 crate::ops::to_display(s[1].max(0.0)),
                 crate::ops::to_display(s[2].max(0.0)),
             ];
-            let ys = luma(sd[0], sd[1], sd[2]);
+            let ys = space.luma(sd[0], sd[1], sd[2]);
             let ydd = yd[i];
             // How much of an edge the model's own answer shows here:
             // the largest luma step to a neighbor, which is real
@@ -1297,6 +1315,7 @@ pub(crate) fn luma_chroma_split(
     node: &Node,
     inputs: &[(String, Value)],
 ) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     // Which half, from the list the registry declares. Strict there, so
     // a value that is neither half is an error rather than a silent
@@ -1309,7 +1328,7 @@ pub(crate) fn luma_chroma_split(
     use rayon::prelude::*;
     out.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
         let i = px * 4;
-        let y = luma(src.data[i], src.data[i + 1], src.data[i + 2]);
+        let y = space.luma(src.data[i], src.data[i + 1], src.data[i + 2]);
         for c in 0..3 {
             o[c] = if colour { src.data[i + c] - y } else { y };
         }
@@ -1331,6 +1350,7 @@ pub(crate) fn luma_chroma_join(
     node: &Node,
     inputs: &[(String, Value)],
 ) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let base = image_input(inputs, "in", &node.id)?;
     let chroma = inputs
         .iter()
@@ -1344,7 +1364,7 @@ pub(crate) fn luma_chroma_join(
     use rayon::prelude::*;
     out.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
         let i = px * 4;
-        let y = luma(base.data[i], base.data[i + 1], base.data[i + 2]);
+        let y = space.luma(base.data[i], base.data[i + 1], base.data[i + 2]);
         for c in 0..3 {
             o[c] = y + chroma.as_ref().map_or(0.0, |ch| ch.data[i + c]);
         }
@@ -2329,7 +2349,7 @@ mod halo_probe {
         for (name, img) in [
             ("before", src.clone()),
             ("gaussian", gaussian_boost(&src, 1.0, sigma)),
-            ("guided", local_contrast_boost(&src, 0.0, 100.0, 0.0)),
+            ("guided", local_contrast_boost(&src, 0.0, 100.0, 0.0, crate::Space::Rec709)),
         ] {
             let c = crop(&img);
             // Across the same cycle the other way: reshape the decoded
@@ -2359,7 +2379,7 @@ mod halo_probe {
         // where the Gaussian base drew it larger (0.12 against 0.08).
         let flat = flat_edge(0.65, 0.15);
         let sigma = (256.0f32 / 25.0).clamp(2.0, 6.0);
-        let m = measure(&flat, &local_contrast_boost(&flat, 0.0, 100.0, 0.0), sigma);
+        let m = measure(&flat, &local_contrast_boost(&flat, 0.0, 100.0, 0.0, crate::Space::Rec709), sigma);
         assert!(m.ring_bright <= m.ring_dark + 1e-3, "bright {} dark {}", m.ring_bright, m.ring_dark);
     }
 
@@ -2400,7 +2420,7 @@ mod halo_probe {
             let sigma = 1365.0 * sc.share;
             let render = |src: &ImageBuf| {
                 let mut values = [0.0; 3]; values[index] = 100.0;
-                local_contrast_boost_weighted(src, values[0], values[1], values[2], [None; 3], 1365.0, 1.0)
+                local_contrast_boost_weighted(src, values[0], values[1], values[2], [None; 3], 1365.0, 1.0, crate::Space::Rec709)
             };
             let tex = measure(&textured, &render(&textured), sigma.min(30.0));
             let flat = flat_edge(0.65, 0.15);

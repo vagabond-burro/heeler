@@ -67,7 +67,7 @@ pub mod exr_passes;
 /// Multi-page TIFF: the IFD walk and the per-page decode behind the
 /// File node's layer param (26.3 Phase 6).
 pub mod tiff_pages;
-pub use dng_jxl::{decode_jxl_dng, is_jxl_dng, largest_frame};
+pub use dng_jxl::{decode_jxl_dng, decode_jxl_dng_with, is_jxl_dng, largest_frame};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IoError {
@@ -607,7 +607,19 @@ fn sensor_to_imagebuf(s: heeler_raw::SensorImage) -> ImageBuf {
         out.data[o + 2] = s.rgb[i + 2] as f32 / 65535.0 * gain;
         out.data[o + 3] = 1.0;
     }
+    if s.wide {
+        wide_to_rec709(&mut out);
+    }
     out
+}
+
+/// A wide develop's picture (Rec. 2020 primaries) as the Rec. 709
+/// numbers every picture outside a graph is in, unclamped: a color sRGB
+/// cannot hold has a channel below zero, which the photograph's Rec. 2020
+/// working space takes back whole where the graph begins.
+#[cfg(feature = "raw")]
+fn wide_to_rec709(img: &mut ImageBuf) {
+    heeler_engine::Space::Rec2020.leave(img, false);
 }
 
 /// A full-size develop with Highlights at Blend: the Clip develop's
@@ -634,7 +646,7 @@ fn develop_full(bytes: &[u8], dev: heeler_raw::DevelopOpts) -> Result<(ImageBuf,
     let Some((weight, blend)) = blend else {
         return Ok((sensor_to_imagebuf(clip), sensor_data));
     };
-    if (blend.width, blend.height) != (clip.width, clip.height) {
+    if (blend.width, blend.height) != (clip.width, clip.height) || blend.wide != clip.wide {
         return Ok((sensor_to_imagebuf(clip), sensor_data));
     }
     let gain = blend.headroom.max(1.0);
@@ -647,6 +659,9 @@ fn develop_full(bytes: &[u8], dev: heeler_raw::DevelopOpts) -> Result<(ImageBuf,
             out.data[o + c] = if w == 0.0 { kept } else { kept + (blend.rgb[i + c] as f32 / 65535.0 * gain - kept) * w };
         }
         out.data[o + 3] = 1.0;
+    }
+    if clip.wide {
+        wide_to_rec709(&mut out);
     }
     Ok((out, sensor_data))
 }
@@ -886,6 +901,9 @@ struct KeptDevelop {
     sharpen: Option<heeler_engine::banded::CaptureSharpenRows>,
     rendering: Option<dng_gain::FileRendering>,
     gain: f32,
+    /// The samples are a wide develop's (Rec. 2020 primaries), turned to
+    /// Rec. 709 numbers as each row is made (wide_to_rec709).
+    wide: bool,
 }
 
 /// A develop's samples: one develop and its scale, or the Clip and Blend
@@ -1038,6 +1056,9 @@ impl KeptDevelop {
                 KeptSamples16::Linear(_) => unreachable!("developed above"),
             }
             o[3] = 1.0;
+        }
+        if self.wide {
+            wide_to_rec709(&mut out);
         }
         Ok(out)
     }
@@ -1192,7 +1213,9 @@ impl heeler_engine::banded::SourceRows for KeptDevelop {
 /// develop clipped (clipped_weight's 64 pixels).
 #[cfg(feature = "raw")]
 fn keep_linear(bytes: &[u8], dev: heeler_raw::DevelopOpts) -> Result<Option<(KeptSamples16, usize, usize, bool)>, heeler_raw::RawError> {
-    if !cfg!(all(target_arch = "aarch64", target_vendor = "apple")) || !heeler_raw::linear_dng::enabled() {
+    // Its develop writes sRGB primaries alone: a wide one is the Rust
+    // develop's, kept as its samples.
+    if dev.wide || !cfg!(all(target_arch = "aarch64", target_vendor = "apple")) || !heeler_raw::linear_dng::enabled() {
         return Ok(None);
     }
     let Some(dng) = heeler_raw::linear_dng::LinearDng::open(bytes.to_vec(), dev)? else { return Ok(None) };
@@ -1237,22 +1260,26 @@ fn keep_develop(path: &Path, bytes: &[u8], opts: RawSourceOpts) -> Result<Option
         camera_matrix: opts.camera_matrix,
         highlight: opts.highlight,
         demosaic: opts.demosaic,
+        wide: opts.wide,
     };
+    let mut wide = false;
     let decoded = (|| -> Result<(KeptSamples16, usize, usize, bool), heeler_raw::RawError> {
         if let Some(linear) = keep_linear(bytes, dev)? {
             return Ok(linear);
         }
         if dev.highlight != 2 {
             let s = heeler_raw::decode_sensor_with(bytes, dev)?;
+            wide = s.wide;
             return Ok((KeptSamples16::One { gain: s.headroom.max(1.0), rgb: s.rgb }, s.width, s.height, s.sensor_data));
         }
         let (clip, blend) = clip_and_blend(bytes, dev)?;
         let sensor_data = clip.sensor_data;
         let (w, h) = (clip.width, clip.height);
+        wide = clip.wide;
         let Some((weight, blend)) = blend else {
             return Ok((KeptSamples16::One { gain: clip.headroom.max(1.0), rgb: clip.rgb }, w, h, sensor_data));
         };
-        if (blend.width, blend.height) != (w, h) {
+        if (blend.width, blend.height) != (w, h) || blend.wide != clip.wide {
             return Ok((KeptSamples16::One { gain: clip.headroom.max(1.0), rgb: clip.rgb }, w, h, sensor_data));
         }
         let kept = BlendRows::keep(blend.rgb, &weight, w, h)?;
@@ -1263,7 +1290,7 @@ fn keep_develop(path: &Path, bytes: &[u8], opts: RawSourceOpts) -> Result<Option
         Err(heeler_raw::RawError::Memory(e)) => return Err(e.into()),
         Err(_) => return Ok(None),
     };
-    let mut kept = KeptDevelop { w, h, develop, sharpen: None, rendering: dng_gain::file_rendering(bytes), gain: 1.0 };
+    let mut kept = KeptDevelop { w, h, develop, sharpen: None, rendering: dng_gain::file_rendering(bytes), gain: 1.0, wide };
     if sensor_data && opts.capture_sharpen != 0 {
         let pre = |a: usize, b: usize| kept.develop_rows(a, b);
         let sharpen = heeler_engine::memory::with_retained(heeler_engine::banded::SourceRows::bytes(&kept), ||
@@ -1393,7 +1420,7 @@ fn decode_any_inner(path: &Path, opts: RawSourceOpts, pixels: Pixels) -> Result<
     // than swallowed, because at develop and export quality a wrong
     // picture is worse than an honest error.
     if raw_file && is_jxl_dng(&bytes) {
-        return decode_jxl_dng(&bytes).map(|img| pixels.of(img, &bytes));
+        return decode_jxl_dng_with(&bytes, opts.wide).map(|img| pixels.of(img, &bytes));
     }
     #[cfg(feature = "raw")]
     if raw_file {
@@ -1404,6 +1431,7 @@ fn decode_any_inner(path: &Path, opts: RawSourceOpts, pixels: Pixels) -> Result<
             camera_matrix: opts.camera_matrix,
             highlight: opts.highlight,
             demosaic: opts.demosaic,
+            wide: opts.wide,
         };
         let decoded = develop_full(&bytes, dev);
         if let Err(heeler_raw::RawError::Memory(e)) = &decoded { return Err(e.clone().into()); }
@@ -1701,6 +1729,11 @@ pub struct RawSourceOpts {
     /// sensor's anti-aliasing filter and the lens, applied at the
     /// develop to sensor data only. 0 is the unsharpened develop.
     pub capture_sharpen: u8,
+    /// Develop a RAW for a photograph edited in the Rec. 2020 working
+    /// space: the colors past sRGB the camera saw come out as Rec. 709
+    /// samples below zero rather than cut at zero. Other files decode as
+    /// they do without it.
+    pub wide: bool,
 }
 
 /// The Source section's Sharpening for a photograph nobody has touched
@@ -1717,7 +1750,7 @@ impl Default for RawSourceOpts {
     fn default() -> Self {
         // Highlights blend: a blown sky stays neutral and keeps what one
         // channel saw (highlight_neutrality.rs in heeler-raw).
-        RawSourceOpts { camera_wb: true, camera_matrix: true, highlight: 2, demosaic: -1, capture_sharpen: DEFAULT_CAPTURE_SHARPEN }
+        RawSourceOpts { camera_wb: true, camera_matrix: true, highlight: 2, demosaic: -1, capture_sharpen: DEFAULT_CAPTURE_SHARPEN, wide: false }
     }
 }
 
@@ -1818,7 +1851,7 @@ fn decode_preview_inner(path: &Path, opts: RawSourceOpts, edge: Option<usize>, p
         // No half-size shortcut on this path: JPEG XL tiles decode
         // whole. Falling back is allowed here, unlike at develop
         // quality, because a preview's job is to show something.
-        match decode_jxl_dng(&bytes) {
+        match decode_jxl_dng_with(&bytes, opts.wide) {
             Ok(img) => return Ok(pixels.of(img, &bytes)),
             Err(e) if memory::is_refusal(&e.to_string()) => return Err(e),
             Err(e) if pixels == Pixels::SceneLinear => return Err(e),
@@ -1834,6 +1867,7 @@ fn decode_preview_inner(path: &Path, opts: RawSourceOpts, edge: Option<usize>, p
             camera_matrix: opts.camera_matrix,
             highlight: opts.highlight,
             demosaic: opts.demosaic,
+            wide: opts.wide,
         };
         let decoded = heeler_raw::decode_sensor_with(&bytes, dev);
         if let Err(heeler_raw::RawError::Memory(e)) = &decoded { return Err(e.clone().into()); }
@@ -2573,7 +2607,7 @@ mod tests {
             let n = (i as u32).wrapping_mul(2_654_435_761) >> 20;
             *v = if n % 23 == 0 { 65535 } else { (n % 60000) as u16 };
         }
-        let image = heeler_raw::SensorImage { width: w, height: h, rgb: rgb.clone(), headroom: 1.0, sensor_data: false };
+        let image = heeler_raw::SensorImage { width: w, height: h, rgb: rgb.clone(), headroom: 1.0, sensor_data: false, wide: false };
         let whole = clipped_weight(&image).expect("enough clips");
         for (y0, y1) in [(0usize, h), (0, 1), (0, 9), (5, 17), (20, 21), (52, h), (60, h), (30, 45)] {
             let (a, b) = (y0.saturating_sub(7), (y1 + 7).min(h));
@@ -3683,6 +3717,54 @@ mod tests {
         assert_eq!((estimate.width, estimate.height), (64, 32));
         // The estimate still charges the true file size, prefix or not.
         assert_eq!(estimate.encoded, file_len);
+    }
+
+    /// A RAW developed for the Rec. 2020 working space keeps a color sRGB
+    /// cannot hold, as Rec. 709 samples below zero, where the sRGB develop
+    /// cuts it at zero; a color both hold comes out the same within the
+    /// develop's 16 bits, and the kept rows are the whole decode to the bit.
+    #[test]
+    #[cfg(feature = "raw")]
+    fn a_wide_develop_keeps_the_colors_past_srgb() {
+        use heeler_rawdec::synthetic::{cfa_dng, Spec};
+        if heeler_raw::LIBRAW_BUILT {
+            // Built with the reference develop, a camera nobody verified
+            // goes to it, and it writes sRGB alone.
+            return;
+        }
+        // Gray everywhere (the shot's white), and a patch where the red
+        // sites alone saw light: a red past sRGB.
+        let px = |y: usize, x: usize| -> u16 {
+            let (red, blue) = (y % 2 == 0 && x % 2 == 0, y % 2 == 1 && x % 2 == 1);
+            if (40..56).contains(&x) && (8..32).contains(&y) {
+                return if red { 5000 } else { 300 };
+            }
+            256 + if red { 960 } else if blue { 1240 } else { 2000 }
+        };
+        let bytes = cfa_dng(&Spec { tile: None, pixel: &px, ..Spec::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("red.dng");
+        std::fs::write(&path, &bytes).unwrap();
+        let narrow = decode_any_with(&path, RawSourceOpts::default()).unwrap();
+        let wide_opts = RawSourceOpts { wide: true, ..RawSourceOpts::default() };
+        let wide = decode_any_with(&path, wide_opts).unwrap();
+        assert_eq!((wide.width, wide.height), (narrow.width, narrow.height));
+        assert!(narrow.data.iter().all(|&v| v >= 0.0), "the sRGB develop floors at zero");
+        let at = |img: &ImageBuf, x: usize, y: usize| img.pixel(x, y);
+        let red = at(&wide, 48, 20);
+        assert!(red[1].min(red[2]) < -0.01, "the wide develop keeps the red past sRGB: {red:?}");
+        let cut = at(&narrow, 48, 20);
+        assert!(cut[1].min(cut[2]) == 0.0, "the sRGB develop cuts it: {cut:?}, wide {red:?}");
+        for (x, y) in [(8, 8), (20, 30), (30, 40)] {
+            let (a, b) = (at(&wide, x, y), at(&narrow, x, y));
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 2e-4, "gray at {x}, {y}: {a:?} against {b:?}");
+            }
+        }
+        let kept = decode_rows_with(&path, wide_opts).unwrap().expect("a wide develop is kept as its samples");
+        assert_eq!(kept.rows(0, wide.height).unwrap().data, wide.data, "the kept rows are the whole decode");
+        let preview = decode_preview_with(&path, wide_opts).unwrap();
+        assert!(preview.data.chunks_exact(4).any(|p| p[1].min(p[2]) < -0.01), "the preview develop is wide too");
     }
 
     /// A RAW larger than the prefix is sized from its front: its image

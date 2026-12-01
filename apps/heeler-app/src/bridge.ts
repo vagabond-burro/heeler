@@ -2079,6 +2079,8 @@ export interface PresetEntry {
   name: string;
   path: string;
   builtin: boolean;
+  /** The working space the look was made in, when it is not Rec. 709. */
+  space?: string;
 }
 
 export async function presetList(): Promise<PresetEntry[]> {
@@ -4252,6 +4254,9 @@ export async function sampleImage(
   g?: number;
   b?: number;
   luma_linear?: number;
+  /** the channel means as the photograph's working space numbers, 0..1:
+   * what a red, green or blue curve acts on (r, g and b are Rec. 709's) */
+  channels?: [number, number, number];
   /** node id the sample was read from; "original" is the fallback */
   source?: string;
 } | null> {

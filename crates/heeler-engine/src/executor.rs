@@ -379,7 +379,25 @@ impl Executor {
         self.cache_used.insert(key, self.use_clock);
     }
 
+    /// What `node_id` answers, as it leaves the graph: a picture in the
+    /// Rec. 709 numbers everything outside a graph reads, whatever space
+    /// the photograph is worked in (Space::leaving). In Rec. 709 that
+    /// is the cached frame itself.
     pub fn render(
+        &mut self,
+        graph: &Graph,
+        node_id: &str,
+        sources: &HashMap<String, SourceImage>,
+    ) -> Result<Value, EngineError> {
+        let v = self.render_working(graph, node_id, sources)?;
+        let display = graph.node(node_id).is_some_and(crate::Space::display_held);
+        Ok(crate::Space::of_graph(graph).leaving_value(v, display))
+    }
+
+    /// `render` in the photograph's own working space, as the cache
+    /// holds it (`get`, `seed`): for a caller that carries the frame on
+    /// in that space, as the graphics card's tail does.
+    pub fn render_working(
         &mut self,
         graph: &Graph,
         node_id: &str,
@@ -475,7 +493,22 @@ impl Executor {
                 let dims = if let Some(v) = self.exec.cache.get(&key) { shape(v) }
                 else if is_source(&node.node_type) {
                     let src = self.sources.get(id).ok_or_else(|| EngineError::SourceMissing(id.into()))?;
-                    memory::bytes(src.image.width, src.image.height, 4, 4)?;
+                    let out = memory::bytes(src.image.width, src.image.height, 4, 4)?;
+                    // In Rec. 709 the source's output is the registered
+                    // picture itself. In another space it is a frame of
+                    // its own, made beside the registered one.
+                    if crate::Space::of_graph(self.graph) != crate::Space::Rec709 {
+                        let moment = match self.room {
+                            None => memory::sum([self.made, self.held_planted, out])?,
+                            Some(room) => memory::sum([self.pinned, room.min(self.made), self.held_fresh, self.held_planted, out])?,
+                        };
+                        self.peak = self.peak.max(moment);
+                        self.fresh.insert(id.into(), out);
+                        self.made = memory::sum([self.made, out])?;
+                        if self.remaining.get(id).is_some_and(|n| *n > 0) {
+                            self.pinned = memory::sum([self.pinned, out])?;
+                        }
+                    }
                     (src.image.width, src.image.height, 4)
                 } else {
                     let mut base = None;
@@ -559,7 +592,7 @@ impl Executor {
             held_fresh: 0, held_planted: 0, made: 0, pinned: 0, remaining: consumers(graph, terminal),
             fresh: HashMap::new(), room: self.cache_budget.map(|cap| cap.saturating_sub(cached)), peak: 0,
         };
-        let (w, h, _) = walk.visit(terminal)?;
+        let (w, h, channels) = walk.visit(terminal)?;
         let budget = memory::budget();
         let mut seen = std::collections::HashSet::new();
         let mut held = Vec::new();
@@ -578,7 +611,10 @@ impl Executor {
             None => walk.made,
             Some(room) => memory::sum([walk.pinned, room.min(walk.made), walk.fresh.get(terminal).copied().unwrap_or(0)])?,
         };
-        let end = memory::sum([kept, memory::bytes(w, h, 1, 8)?])?;
+        // In a space other than Rec. 709 the frame leaves as a copy in
+        // Rec. 709 numbers, beside the one the cache keeps.
+        let leaving = if channels == 4 && crate::Space::of_graph(graph) != crate::Space::Rec709 { memory::bytes(w, h, 4, 4)? } else { 0 };
+        let end = memory::sum([kept, memory::bytes(w, h, 1, 8)?, leaving])?;
         Ok(memory::sum([memory::sum(held)?, walk.peak.max(end)])?)
     }
 
@@ -621,8 +657,24 @@ impl Executor {
 
         let mut hasher = Hasher::new();
         hasher.write(node.node_type.as_bytes());
-        hasher.write(node.params_canonical().as_bytes());
+        // A Source's working space is keyed below, as every node's is,
+        // and not as a param: a Source that names Rec. 709 (the spec's
+        // default) keys as one that names nothing.
+        if is_source(&node.node_type) && node.params.contains_key(crate::WORKING_SPACE_PARAM) {
+            let mut bare = node.clone();
+            bare.params.remove(crate::WORKING_SPACE_PARAM);
+            hasher.write(bare.params_canonical().as_bytes());
+        } else {
+            hasher.write(node.params_canonical().as_bytes());
+        }
         hasher.write(&[node.enabled as u8]);
+        // A node's result depends on the space it ran in. Rec. 709
+        // writes nothing, so its keys are the keys they always were.
+        let space = crate::Space::of_graph(graph);
+        if space != crate::Space::Rec709 {
+            hasher.write(b"@space");
+            hasher.write(space.id().as_bytes());
+        }
 
         if is_source(&node.node_type) {
             let src = sources
@@ -777,9 +829,11 @@ impl Executor {
         let started = std::time::Instant::now();
         let value = if is_source(&node.node_type) {
             let src = sources.get(node_id).expect("checked above");
-            Value::Image(src.image.clone())
+            // What is registered is Rec. 709, as everything outside the
+            // graph is; the photograph's space begins here.
+            Value::Image(crate::Space::of_graph(graph).entering(&src.image, crate::Space::display_held(node)))
         } else {
-            apply_node(node_id, node, inputs, depth_measured, sources)?
+            apply_node(node_id, node, inputs, depth_measured, sources, crate::Space::of_graph(graph))?
         };
         *self.stats.op_time.entry(node_id.to_string()).or_default() += started.elapsed();
 
@@ -972,7 +1026,12 @@ pub(crate) fn apply_node(
     mut inputs: Vec<(String, Value)>,
     depth_measured: bool,
     sources: &HashMap<String, SourceImage>,
+    space: crate::Space,
 ) -> Result<Value, EngineError> {
+    // The photograph's working space rides the same way the measured
+    // mark does below: on a copy of the node, and on none in Rec. 709.
+    let mut in_space = None;
+    let node = space.mark(node, &mut in_space);
     Ok(if !node.enabled {
         Executor::passthrough(node_id, node, &inputs)?
     } else {
@@ -1485,6 +1544,11 @@ mod tests {
             self
         }
 
+        /// A fresh render in the photograph's own working space.
+        fn working(&self, node: &str) -> Value {
+            Executor::new().render_working(&self.graph, node, &self.sources).unwrap()
+        }
+
         fn render(&self, exec: &mut Executor, node: &str) -> Value {
             exec.render(&self.graph, node, &self.sources).unwrap()
         }
@@ -1729,6 +1793,404 @@ mod tests {
         let mut exec = Executor::new();
         let v = rig.render(&mut exec, "lum");
         assert_close(v.as_mask().unwrap().value(0, 0), 0.2126);
+    }
+
+    /// A Source that says which space its photograph is in, as the
+    /// app's graph says it: a param on the node, set before it is added.
+    fn source_in(rig: &mut Rig, id: &str, space: &str, image: ImageBuf) {
+        let mut n = rig.registry.instantiate("heeler.image_source", id, Section::Creative).unwrap();
+        n.params.insert(crate::WORKING_SPACE_PARAM.to_string(), ParamValue::Text(space.into()));
+        rig.graph.add_node(n).unwrap();
+        rig.sources.insert(id.to_string(), SourceImage { image: Arc::new(image), version: 1, measured: false });
+    }
+
+    fn red() -> ImageBuf {
+        ImageBuf::filled(1, 1, [1.0, 0.0, 0.0, 1.0])
+    }
+
+    #[test]
+    fn a_photograph_in_rec2020_hands_its_space_to_the_operator() {
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", red());
+        rig.node("heeler.luminance_extract", "lum").wire("src", "out", "lum", "in");
+        assert_eq!(crate::Space::of_graph(&rig.graph), crate::Space::Rec2020);
+        // Rec. 709's red has the luminance it always had, which only
+        // Rec. 2020's weights read off its Rec. 2020 numbers.
+        let v = rig.working("lum");
+        assert!((v.as_mask().unwrap().value(0, 0) - 0.2126).abs() < 1e-4);
+        // The graph itself is not written on: only the Source says it.
+        assert!(rig.graph.node("lum").unwrap().params.get(crate::WORKING_SPACE_PARAM).is_none());
+    }
+
+    #[test]
+    fn a_source_brings_its_picture_into_the_photographs_space() {
+        // Registered as Rec. 709, as every decoder makes it.
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", red());
+        let px = rig.working("src").as_image().unwrap().pixel(0, 0);
+        same([px[0], px[1], px[2]], WIDE.from_rec709([1.0, 0.0, 0.0]), 1e-6);
+        assert!((px[0] - 0.6274).abs() < 1e-3 && px[1] > 0.06 && px[3] == 1.0, "{px:?}");
+        // In Rec. 709 the Source's output is the registered picture, not a copy.
+        let mut rig = Rig::new();
+        rig.source("src", red());
+        let out = rig.working("src");
+        assert!(Arc::ptr_eq(out.as_image().unwrap(), &rig.sources["src"].image));
+    }
+
+    #[test]
+    fn a_file_held_for_display_enters_through_scene_light() {
+        let coded = [0.8f32, 0.2, 0.4];
+        let render = |space: Option<&str>| {
+            let mut rig = Rig::new();
+            if let Some(s) = space {
+                source_in(&mut rig, "src", s, gray(0.3));
+            }
+            rig.node("heeler.file", "f");
+            rig.graph.set_param("f", "space", ParamValue::Text("display".into())).unwrap();
+            rig.sources.insert("f".into(), SourceImage { image: Arc::new(ImageBuf::filled(1, 1, [coded[0], coded[1], coded[2], 1.0])), version: 3, measured: false });
+            rig.working("f").as_image().unwrap().pixel(0, 0)
+        };
+        let narrow = render(None);
+        assert_eq!([narrow[0], narrow[1], narrow[2]], coded);
+        let wide = render(Some("rec2020"));
+        assert!((wide[0] - coded[0]).abs() > 0.02, "{wide:?}");
+        same(WIDE.to_rec709([wide[0], wide[1], wide[2]].map(crate::ops::to_scene)), coded.map(crate::ops::to_scene), 2e-5);
+    }
+
+    #[test]
+    fn a_models_picture_enters_the_photographs_space() {
+        // Both rasters are made outside the graph from the decoded
+        // photograph, so they are registered in Rec. 709.
+        let made = [0.5f32, 0.1, 0.05];
+        let render = |space: crate::Space, ty: &str| {
+            let mut rig = Rig::new();
+            source_in(&mut rig, "src", space.id(), gray(0.3));
+            rig.node(ty, "n").wire("src", "out", "n", "in");
+            if ty == "heeler.inpaint" {
+                rig.graph.set_param("n", "hole", ParamValue::Text("layer".into())).unwrap();
+            } else {
+                rig.set("n", "luminance", 100.0).set("n", "chroma", 100.0).set("n", "detail", 0.0);
+            }
+            rig.sources.insert("n".into(), SourceImage { image: Arc::new(ImageBuf::filled(4, 4, [made[0], made[1], made[2], 1.0])), version: 5, measured: false });
+            rig.working("n").as_image().unwrap().pixel(1, 1)
+        };
+        // A layer's fill is held display-encoded.
+        let light = |space: crate::Space, px: [f32; 4]| space.to_rec709([px[0], px[1], px[2]].map(crate::ops::to_scene));
+        same(light(NARROW, render(NARROW, "heeler.inpaint")), light(WIDE, render(WIDE, "heeler.inpaint")), 2e-5);
+        let (a, b) = (render(NARROW, "heeler.model_denoise"), render(WIDE, "heeler.model_denoise"));
+        same([a[0], a[1], a[2]], WIDE.to_rec709([b[0], b[1], b[2]]), 2e-5);
+        // The model's answer is display-encoded; the node's output is scene light.
+        same([a[0], a[1], a[2]], made.map(crate::ops::to_scene), 2e-5);
+        assert!((b[0] - a[0]).abs() > 0.02, "{b:?}");
+    }
+
+    #[test]
+    fn a_wider_space_is_charged_for_the_frame_its_source_makes() {
+        let ask = |space: Option<&str>| {
+            let mut rig = Rig::new();
+            let img = ImageBuf { width: 600, height: 400, data: Vec::new() };
+            match space {
+                Some(s) => source_in(&mut rig, "src", s, img),
+                None => {
+                    rig.source("src", img);
+                }
+            }
+            rig.node("heeler.exposure", "e").wire("src", "out", "e", "in");
+            Executor::new().estimate(&rig.graph, "e", &rig.sources).unwrap()
+        };
+        // The Source's converted copy, and the frame that leaves in
+        // Rec. 709 numbers: the worst moment holds between one and two
+        // frames more, for it is a moment and not their sum.
+        let (frame, more) = (600 * 400 * 16, ask(Some("rec2020")) - ask(None));
+        assert!(more >= frame && more <= 2 * frame, "{more}");
+    }
+
+    /// What a render hands back is in Rec. 709 numbers whatever the
+    /// photograph is worked in: with nothing done to it, the picture
+    /// that went in.
+    #[test]
+    fn a_frame_leaves_the_graph_in_rec709() {
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", ImageBuf::filled(1, 1, [TEAL[0], TEAL[1], TEAL[2], 0.5]));
+        rig.node("heeler.exposure", "e").wire("src", "out", "e", "in");
+        let mut exec = Executor::new();
+        let out = rig.render(&mut exec, "e").as_image().unwrap().pixel(0, 0);
+        same([out[0], out[1], out[2]], TEAL, 2e-6);
+        assert_eq!(out[3], 0.5);
+        // The cache keeps the working numbers, and a second render
+        // leaves from them the same.
+        let held = exec.render_working(&rig.graph, "e", &rig.sources).unwrap().as_image().unwrap().pixel(0, 0);
+        same([held[0], held[1], held[2]], WIDE.from_rec709(TEAL), 2e-6);
+        assert_eq!(rig.render(&mut exec, "e").as_image().unwrap().pixel(0, 0), out);
+        // A mask has no color to convert.
+        rig.node("heeler.luminance_extract", "lum").wire("e", "out", "lum", "in");
+        let (a, b) = (rig.render(&mut exec, "lum"), rig.working("lum"));
+        assert_eq!(a.as_mask().unwrap().data, b.as_mask().unwrap().data);
+        // In Rec. 709 the frame handed back is the cached one, not a copy.
+        let mut rig = Rig::new();
+        rig.source("src", red());
+        rig.node("heeler.exposure", "e").wire("src", "out", "e", "in");
+        let mut exec = Executor::new();
+        let (a, b) = (rig.render(&mut exec, "e"), exec.render_working(&rig.graph, "e", &rig.sources).unwrap());
+        assert!(Arc::ptr_eq(a.as_image().unwrap(), b.as_image().unwrap()));
+    }
+
+    /// The Source declares its working space with Rec. 709 the
+    /// default. A Source that names Rec. 709 keys and renders as one
+    /// that names nothing, and a look group's default never answers
+    /// for a photograph worked in a wider space.
+    #[test]
+    fn a_source_that_names_rec709_is_one_that_names_nothing() {
+        let named = |space: Option<&str>| {
+            let mut rig = Rig::new();
+            match space {
+                Some(space) => source_in(&mut rig, "src", space, red()),
+                None => {
+                    let mut n = rig.registry.instantiate("heeler.image_source", "src", Section::Creative).unwrap();
+                    n.params.remove(crate::WORKING_SPACE_PARAM);
+                    rig.graph.add_node(n).unwrap();
+                    rig.sources.insert("src".into(), SourceImage { image: Arc::new(red()), version: 1, measured: false });
+                }
+            }
+            rig.node("heeler.exposure", "e").wire("src", "out", "e", "in");
+            rig
+        };
+        let (bare, said) = (named(None), named(Some("rec709")));
+        assert_eq!(crate::Space::of_graph(&said.graph), crate::Space::Rec709);
+        for id in ["src", "e"] {
+            assert_eq!(Executor::key_of(&bare.graph, id, &bare.sources).unwrap(), Executor::key_of(&said.graph, id, &said.sources).unwrap());
+        }
+        let wide = named(Some("rec2020"));
+        assert_ne!(Executor::key_of(&bare.graph, "e", &bare.sources).unwrap(), Executor::key_of(&wide.graph, "e", &wide.sources).unwrap());
+        // A look group runs as a Source carrying the default; added
+        // first, it still does not answer for the photograph.
+        let mut rig = Rig::new();
+        rig.source("look", red());
+        source_in(&mut rig, "src", "rec2020", red());
+        assert!(rig.graph.node("look").unwrap().params.contains_key(crate::WORKING_SPACE_PARAM));
+        assert_eq!(crate::Space::of_graph(&rig.graph), crate::Space::Rec2020);
+    }
+
+    /// A color Rec. 709 cannot hold leaves as a sample below zero, which
+    /// is what the output spaces are handed.
+    #[test]
+    fn a_color_outside_rec709_leaves_below_zero() {
+        let green = WIDE.to_rec709([0.0, 1.0, 0.0]);
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", ImageBuf::filled(1, 1, [green[0], green[1], green[2], 1.0]));
+        let held = rig.working("src").as_image().unwrap().pixel(0, 0);
+        same([held[0], held[1], held[2]], [0.0, 1.0, 0.0], 2e-6);
+        let out = rig.render(&mut Executor::new(), "src").as_image().unwrap().pixel(0, 0);
+        assert!(out[0] < -0.1 && out[2] < 0.0, "{out:?}");
+        same([out[0], out[1], out[2]], green, 2e-6);
+    }
+
+    /// A File held for display leaves as it entered, through scene light.
+    #[test]
+    fn a_file_held_for_display_leaves_as_the_picture_registered() {
+        let coded = [0.8f32, 0.2, 0.4];
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", gray(0.3));
+        rig.node("heeler.file", "f");
+        rig.graph.set_param("f", "space", ParamValue::Text("display".into())).unwrap();
+        rig.sources.insert("f".into(), SourceImage { image: Arc::new(ImageBuf::filled(1, 1, [coded[0], coded[1], coded[2], 1.0])), version: 3, measured: false });
+        let out = rig.render(&mut Executor::new(), "f").as_image().unwrap().pixel(0, 0);
+        same([out[0], out[1], out[2]], coded, 2e-5);
+    }
+
+    #[test]
+    fn a_source_that_names_rec709_or_a_space_not_known_is_rec709() {
+        for said in ["rec709", "prophoto"] {
+            let mut rig = Rig::new();
+            source_in(&mut rig, "src", said, red());
+            rig.node("heeler.luminance_extract", "lum").wire("src", "out", "lum", "in");
+            assert_eq!(crate::Space::of_graph(&rig.graph), crate::Space::Rec709);
+            assert_close(rig.working("lum").as_mask().unwrap().value(0, 0), 0.2126);
+        }
+    }
+
+    #[test]
+    fn the_working_space_is_part_of_a_nodes_key() {
+        let key = |space: Option<&str>| {
+            let mut rig = Rig::new();
+            match space {
+                Some(s) => source_in(&mut rig, "src", s, gray(0.3)),
+                None => {
+                    rig.source("src", gray(0.3));
+                }
+            }
+            rig.node("heeler.exposure", "e").wire("src", "out", "e", "in");
+            Executor::key_of(&rig.graph, "e", &rig.sources).unwrap()
+        };
+        assert_ne!(key(None), key(Some("rec2020")));
+        assert_eq!(key(None), key(None));
+    }
+
+    /// One node over one pixel, the photograph in `space`; the color is
+    /// registered as Rec. 709 numbers, as a decoded picture is, and the
+    /// Source brings it into the space.
+    fn one_pixel(space: crate::Space, ty: &str, set: &[(&str, f64)], rec709: [f32; 3]) -> Value {
+        let [r, g, b] = rec709;
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", space.id(), ImageBuf::filled(1, 1, [r, g, b, 1.0]));
+        rig.node(ty, "n").wire("src", "out", "n", "in");
+        for (name, v) in set {
+            rig.set("n", name, *v);
+        }
+        rig.working("n")
+    }
+
+    /// The picture a node made, as Rec. 709 numbers.
+    fn seen(space: crate::Space, v: &Value) -> [f32; 3] {
+        let px = v.as_image().unwrap().pixel(0, 0);
+        space.to_rec709([px[0], px[1], px[2]])
+    }
+
+    const WIDE: crate::Space = crate::Space::Rec2020;
+    const NARROW: crate::Space = crate::Space::Rec709;
+    const TEAL: [f32; 3] = [0.08, 0.42, 0.35];
+
+    fn same(a: [f32; 3], b: [f32; 3], tol: f32) {
+        for i in 0..3 {
+            assert!((a[i] - b[i]).abs() <= tol, "{a:?} against {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_color_desaturates_to_the_same_gray_in_either_space() {
+        let a = seen(NARROW, &one_pixel(NARROW, "heeler.desaturate", &[], TEAL));
+        let b = seen(WIDE, &one_pixel(WIDE, "heeler.desaturate", &[], TEAL));
+        assert!((a[0] - a[1]).abs() < 1e-6 && (a[1] - a[2]).abs() < 1e-6, "{a:?}");
+        same(a, b, 3e-4);
+    }
+
+    #[test]
+    fn a_hue_is_selected_the_same_in_either_space() {
+        // The mask reads hue in OkLab, which is the color's own and not
+        // the primaries': a teal is as far inside a window in Rec. 2020
+        // numbers as in Rec. 709 numbers.
+        let lab = crate::color::linear_to_oklab(TEAL[0], TEAL[1], TEAL[2]);
+        let (hue, _) = crate::color::oklch_of(lab);
+        let set = [("band_center", hue.rem_euclid(360.0) as f64)];
+        let a = one_pixel(NARROW, "heeler.hue_range_mask", &set, TEAL).as_mask().unwrap().value(0, 0);
+        let b = one_pixel(WIDE, "heeler.hue_range_mask", &set, TEAL).as_mask().unwrap().value(0, 0);
+        assert!(a > 0.5, "the window holds the teal: {a}");
+        assert!((a - b).abs() < 2e-3, "{a} against {b}");
+    }
+
+    #[test]
+    fn an_operator_modeled_on_rec709_shows_the_same_picture_in_either_space() {
+        for (ty, set) in [("heeler.view_transform", vec![]), ("heeler.chromatic_adapt", vec![("temperature", 3200.0)])] {
+            let a = seen(NARROW, &one_pixel(NARROW, ty, &set, TEAL));
+            let b = seen(WIDE, &one_pixel(WIDE, ty, &set, TEAL));
+            same(a, b, 2e-4);
+            assert!((a[0] - TEAL[0]).abs() > 1e-3, "{ty} did something: {a:?}");
+        }
+    }
+
+    /// one_pixel with text params as well, for a node that takes a swatch.
+    fn one_pixel_with(space: crate::Space, ty: &str, set: &[(&str, f64)], text: &[(&str, &str)], rec709: [f32; 3]) -> Value {
+        let [r, g, b] = rec709;
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", space.id(), ImageBuf::filled(1, 1, [r, g, b, 1.0]));
+        rig.node(ty, "n").wire("src", "out", "n", "in");
+        for (name, v) in set {
+            rig.set("n", name, *v);
+        }
+        for (name, v) in text {
+            rig.graph.set_param("n", name, ParamValue::Text(v.to_string())).unwrap();
+        }
+        rig.working("n")
+    }
+
+    #[test]
+    fn a_hue_a_wheel_names_is_the_same_color_in_either_space() {
+        let gray = [0.18f32; 3];
+        let cases: [(&str, Vec<(&str, f64)>); 2] = [
+            ("heeler.color_balance", vec![("midtones_hue", 30.0), ("midtones_sat", 80.0), ("shadows_hue", 220.0), ("shadows_sat", 60.0)]),
+            ("heeler.split_tone", vec![("shadow_hue", 220.0), ("shadow_sat", 70.0), ("highlight_hue", 40.0), ("highlight_sat", 60.0)]),
+        ];
+        for (ty, set) in cases {
+            for from in [gray, TEAL] {
+                let a = seen(NARROW, &one_pixel(NARROW, ty, &set, from));
+                let b = seen(WIDE, &one_pixel(WIDE, ty, &set, from));
+                same(a, b, 2e-5);
+            }
+            let a = seen(NARROW, &one_pixel(NARROW, ty, &set, gray));
+            assert!((a[0] - a[2]).abs() > 1e-3, "{ty} tinted a gray: {a:?}");
+        }
+    }
+
+    #[test]
+    fn a_halo_is_the_same_color_in_either_space() {
+        let lit = [1.5f32; 3];
+        let set = [("amount", 100.0), ("hue", 18.0), ("saturation", 100.0), ("threshold", 0.0)];
+        let a = seen(NARROW, &one_pixel(NARROW, "heeler.halation", &set, lit));
+        let b = seen(WIDE, &one_pixel(WIDE, "heeler.halation", &set, lit));
+        same(a, b, 2e-4);
+        assert!((a[0] - a[2]).abs() > 1e-2, "the halo is tinted: {a:?}");
+    }
+
+    #[test]
+    fn a_swatch_is_the_same_color_in_either_space() {
+        // The art stack holds its colors display-encoded, so the two
+        // pictures are compared in scene light.
+        let light = |space: crate::Space, v: &Value| {
+            let px = v.as_image().unwrap().pixel(0, 0);
+            space.to_rec709([px[0], px[1], px[2]].map(crate::ops::to_scene))
+        };
+        let swatch = [("color", "#cc3366")];
+        for ty in ["heeler.fill", "heeler.fx_color_overlay"] {
+            let a = light(NARROW, &one_pixel_with(NARROW, ty, &[], &swatch, TEAL));
+            let b = light(WIDE, &one_pixel_with(WIDE, ty, &[], &swatch, TEAL));
+            same(a, b, 2e-4);
+            // And it is the swatch: #cc3366 in scene light.
+            same(a, [0.8f32, 0.2, 0.4].map(crate::ops::to_scene), 2e-4);
+            // In Rec. 2020 numbers it is not the bytes the swatch was given as.
+            let wide = one_pixel_with(WIDE, ty, &[], &swatch, TEAL).as_image().unwrap().pixel(0, 0);
+            assert!((wide[0] - 0.8).abs() > 0.02, "{ty}: {wide:?}");
+        }
+    }
+
+    #[test]
+    fn a_color_range_selects_the_same_color_in_either_space() {
+        // sRGB #3366cc, which the mask is asked for, and the pixel that is it.
+        let blue = [0.2f32, 0.4, 0.8].map(crate::ops::to_scene);
+        let ask = [("color", "#3366cc")];
+        let tight = [("range", 0.02), ("falloff", 0.02)];
+        for space in [NARROW, WIDE] {
+            let hit = one_pixel_with(space, "heeler.color_range_mask", &tight, &ask, blue);
+            assert_close(hit.as_mask().unwrap().value(0, 0), 1.0);
+            let miss = one_pixel_with(space, "heeler.color_range_mask", &tight, &ask, TEAL);
+            assert_close(miss.as_mask().unwrap().value(0, 0), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_gamut_map_brings_a_color_inside_the_photographs_own_space() {
+        // Outside Rec. 2020 itself: a channel below zero in its numbers.
+        let out = [-0.1f32, 0.6, 0.2];
+        let mut rig = Rig::new();
+        // Registered as the Rec. 709 numbers of that color, as a decode
+        // that keeps its signs would make it.
+        let reg = |c: [f32; 3]| {
+            let [r, g, b] = WIDE.to_rec709(c);
+            ImageBuf::filled(1, 1, [r, g, b, 1.0])
+        };
+        source_in(&mut rig, "src", "rec2020", reg(out));
+        rig.node("heeler.gamut_map", "g").wire("src", "out", "g", "in");
+        let v = rig.working("g");
+        let px = v.as_image().unwrap().pixel(0, 0);
+        assert!(px[0] >= -1e-5 && px[1] >= 0.0 && px[2] >= 0.0, "{px:?}");
+        assert!((WIDE.luma(px[0], px[1], px[2]) - WIDE.luma(out[0], out[1], out[2])).abs() < 1e-4);
+        // And a color inside Rec. 2020 that Rec. 709 cannot hold is left alone.
+        let green = [0.05f32, 0.7, 0.05];
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", reg(green));
+        rig.node("heeler.gamut_map", "g").wire("src", "out", "g", "in");
+        let px = rig.working("g").as_image().unwrap().pixel(0, 0);
+        same([px[0], px[1], px[2]], green, 1e-5);
+        assert!(WIDE.to_rec709(green).iter().any(|&c| c < 0.0));
     }
 
     #[test]

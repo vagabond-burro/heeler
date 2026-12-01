@@ -221,7 +221,7 @@ describe("the guide as shipped", () => {
 
 it("documents tagged input, fallback and the unchanged output space", () => {
   const guide = readFileSync(`${ROOT}/export.md`, "utf8");
-  for (const wording of ["Reading tagged photographs", "linear sRGB", "Display P3", "Adobe RGB", "ProPhoto", "LUT-based", "source filename", "Export profiles remain sRGB"]) expect(guide).toContain(wording);
+  for (const wording of ["Reading tagged photographs", "linear working space", "Display P3", "Adobe RGB", "ProPhoto", "LUT-based", "source filename", "An export's profile follows its [Color](#color) setting"]) expect(guide).toContain(wording);
 });
 
 

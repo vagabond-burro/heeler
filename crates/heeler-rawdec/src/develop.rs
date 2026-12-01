@@ -49,6 +49,10 @@ pub struct Plan {
     /// The camera's white balance, red, green, blue, green.
     pub cam_mul: [f32; 4],
     pub rgb_cam: [[f32; 3]; 3],
+    /// A widened plan's sRGB matrix (Plan::widen_gamut), which the
+    /// demosaic still judges edges by while `rgb_cam` writes Rec. 2020;
+    /// None for the plan as made, whose `rgb_cam` is that matrix.
+    pub srgb_cam: Option<[[f32; 3]; 3]>,
     pub flip: u8,
     /// OpcodeList2's GainMaps, applied to the mosaic before the black is
     /// taken off, and OpcodeList3's GainMaps and FixVignetteRadials,
@@ -235,7 +239,7 @@ impl Plan {
         // LibRaw's develop.
         let gains2 = gain_map::parse_list(&dng.opcodes[1]);
         let stage3 = gain_map::parse_list3(&dng.opcodes[2]);
-        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern, xtrans, black, black_rows: rows, black_cols: cols, white, cam_mul, rgb_cam, flip: dng.flip(), gains2, stage3, table_period, four: None, dng })
+        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern, xtrans, black, black_rows: rows, black_cols: cols, white, cam_mul, rgb_cam, srgb_cam: None, flip: dng.flip(), gains2, stage3, table_period, four: None, dng })
     }
 
     /// The plan for an image of three samples a pixel (a Canon sRAW): no
@@ -280,7 +284,7 @@ impl Plan {
         // OpcodeList2 is left alone, as heeler-raw left it around LibRaw's.
         let stage3 = if dng.is_dng() { gain_map::parse_list3(&dng.opcodes[2]) } else { Vec::new() };
         // The black, one a channel, in `black` (black_cols 3).
-        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 1], [1, 2]], xtrans: None, black, black_rows: 1, black_cols: 3, white, cam_mul, rgb_cam, flip: dng.flip(), gains2: Vec::new(), stage3, table_period: 1, four: None, dng })
+        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 1], [1, 2]], xtrans: None, black, black_rows: 1, black_cols: 3, white, cam_mul, rgb_cam, srgb_cam: None, flip: dng.flip(), gains2: Vec::new(), stage3, table_period: 1, four: None, dng })
     }
 
     /// A mosaic of four colors (Dng::four_colors): LibRaw's pattern, its
@@ -324,7 +328,7 @@ impl Plan {
         let pattern = [[pattern8[0][0], pattern8[0][1]], [pattern8[1][0], pattern8[1][1]]];
         let rgb_cam = rgb_cam4.map(|row| [row[0], row[1], row[2]]);
         let four = Some(Box::new(crate::four_color::Four { pattern: pattern8, rgb_cam: rgb_cam4 }));
-        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern, xtrans: None, black, black_rows: rows, black_cols: cols, white, cam_mul, rgb_cam, flip: dng.flip(), gains2: Vec::new(), stage3: Vec::new(), table_period: 1, four, dng })
+        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern, xtrans: None, black, black_rows: rows, black_cols: cols, white, cam_mul, rgb_cam, srgb_cam: None, flip: dng.flip(), gains2: Vec::new(), stage3: Vec::new(), table_period: 1, four, dng })
     }
 
     /// A monochrome sensor's plan (LinearRaw, one sample a pixel): its
@@ -354,7 +358,33 @@ impl Plan {
         let identity = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         // OpcodeList3 on the one plane, as on a mosaic's three.
         let stage3 = gain_map::parse_list3(&dng.opcodes[2]);
-        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 0], [0, 0]], xtrans: None, black, black_rows: br, black_cols: bc, white, cam_mul: [1.0; 4], rgb_cam: identity, flip: dng.flip(), gains2: Vec::new(), stage3, table_period: 1, four: None, dng })
+        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 0], [0, 0]], xtrans: None, black, black_rows: br, black_cols: bc, white, cam_mul: [1.0; 4], rgb_cam: identity, srgb_cam: None, flip: dng.flip(), gains2: Vec::new(), stage3, table_period: 1, four: None, dng })
+    }
+
+    /// The plan writing Rec. 2020 primaries rather than sRGB's, so a
+    /// color sRGB cannot hold keeps its saturation instead of meeting the
+    /// develop's floor at zero: the color matrix taken on to Rec. 2020,
+    /// the demosaic left judging by the sRGB one, so the detail is the
+    /// same. False, the plan unchanged, for a monochrome frame (its gray
+    /// is the same in both) or one widened already.
+    pub fn widen_gamut(&mut self) -> bool {
+        if self.mono() || self.srgb_cam.is_some() {
+            return false;
+        }
+        let m = crate::color::mul3(&heeler_engine::Space::Rec2020.from_xyz(), &heeler_engine::Space::Rec709.to_xyz());
+        let three = self.rgb_cam;
+        self.rgb_cam = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| m[i][k] * three[k][j] as f64).sum::<f64>() as f32));
+        if let Some(f) = self.four.as_mut() {
+            let four = f.rgb_cam;
+            f.rgb_cam = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| m[i][k] * four[k][j] as f64).sum::<f64>() as f32));
+        }
+        self.srgb_cam = Some(three);
+        true
+    }
+
+    /// The matrix the demosaic judges edges by: always sRGB's.
+    pub fn demosaic_cam(&self) -> &[[f32; 3]; 3] {
+        self.srgb_cam.as_ref().unwrap_or(&self.rgb_cam)
     }
 
     /// Whether the image is one sample a pixel (monochrome).
@@ -1880,7 +1910,7 @@ pub fn superccd_diagonal(bytes: &[u8], p: &Plan, opts: &Opts) -> Result<(Vec<u16
     let (w, h) = (p.width, p.height);
     let mut diag = vec![0u16; w * h * 3];
     let d = Out(diag.as_mut_ptr());
-    let lab = ahd::Lab::new(&p.rgb_cam);
+    let lab = ahd::Lab::new(p.demosaic_cam());
     ahd::demosaic(&Mosaic { data: &cfa, width: w, height: h, pattern: p.pattern }, &lab, None, &|r: usize, c: usize, px: [u16; 3]| {
         let d = d;
         // SAFETY: the demosaic hands each pixel over exactly once.
@@ -1895,7 +1925,7 @@ fn full_turned(cfa: &[u16], p: &Plan, n: &Numbers, layout: &crate::superccd::Lay
     let (w, h) = (p.width, p.height);
     let mut diag = memory::vector(w * h * 3, 0u16, "RAW samples")?;
     let d = Out(diag.as_mut_ptr());
-    let lab = ahd::Lab::new(&p.rgb_cam);
+    let lab = ahd::Lab::new(p.demosaic_cam());
     ahd::demosaic(&Mosaic { data: cfa, width: w, height: h, pattern: p.pattern }, &lab, stop, &|r: usize, c: usize, px: [u16; 3]| {
         let d = d;
         // LibRaw blends the highlights on the diagonal image, before the
@@ -2041,7 +2071,7 @@ fn full(cfa: &[u16], p: &Plan, n: &Numbers, stop: Option<&AtomicBool>) -> Result
     let (ow, oh) = p.demosaiced_size(false);
     let mut rgb = memory::vector(ow * oh * 3, 0u16, "RAW samples")?;
     let out = Out(rgb.as_mut_ptr());
-    let lab = ahd::Lab::new(&p.rgb_cam);
+    let lab = ahd::Lab::new(p.demosaic_cam());
     let flip = p.flip;
     let g = p.pixel_gains(false);
     let put = |r: usize, c: usize, px: [u16; 3]| {
@@ -2060,7 +2090,42 @@ fn full(cfa: &[u16], p: &Plan, n: &Numbers, stop: Option<&AtomicBool>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{widen, Image};
+    use super::{widen, Image, Plan};
+
+    fn opts() -> crate::Opts {
+        crate::Opts { half_size: false, fixed_white: false, camera_wb: true, camera_matrix: true, highlight: 0, demosaic: -1, libraw_color: false }
+    }
+
+    /// A plan widened to Rec. 2020 writes each camera color as the same
+    /// color in Rec. 2020's primaries, demosaics by the sRGB matrix as
+    /// before, and is widened once; a monochrome frame is left alone.
+    #[test]
+    fn a_plan_widened_to_rec2020_writes_the_same_colors_and_demosaics_as_before() {
+        use crate::synthetic::{cfa_dng, Spec};
+        let bytes = cfa_dng(&Spec { tile: None, pixel: &|_, _| 3000, ..Spec::default() });
+        let mut p = Plan::new(&bytes, &opts()).unwrap();
+        let srgb = p.rgb_cam;
+        assert!(p.srgb_cam.is_none() && p.demosaic_cam() == &srgb);
+        assert!(p.widen_gamut());
+        assert_eq!(p.demosaic_cam(), &srgb, "the demosaic judges by the sRGB matrix");
+        for cam in [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.4, 0.9, 0.2]] {
+            let apply = |m: &[[f32; 3]; 3]| -> [f32; 3] { std::array::from_fn(|i| (0..3).map(|j| m[i][j] * cam[j]).sum()) };
+            let back = heeler_engine::Space::Rec2020.to_rec709(apply(&p.rgb_cam));
+            let want = apply(&srgb);
+            for c in 0..3 {
+                assert!((back[c] - want[c]).abs() < 1e-5, "{cam:?}: {back:?} against {want:?}");
+            }
+        }
+        let wide = p.rgb_cam;
+        assert!(!p.widen_gamut(), "widened once");
+        assert_eq!(p.rgb_cam, wide);
+        let gray = cfa_dng(&Spec { tile: None, linear: 1, pixel: &|_, _| 3000, ..Spec::default() });
+        let mut mono = Plan::new(&gray, &opts()).unwrap();
+        assert!(mono.mono());
+        let before = mono.rgb_cam;
+        assert!(!mono.widen_gamut(), "a gray frame is the same in both");
+        assert_eq!((mono.rgb_cam, mono.srgb_cam), (before, None));
+    }
 
     /// The DC120's narrow pixels are widened across the picture as it
     /// stands; turned a quarter, their narrow side runs down it, and the

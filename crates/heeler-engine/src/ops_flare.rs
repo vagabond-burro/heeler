@@ -166,20 +166,21 @@ fn value_noise(x: f32, y: f32) -> f32 {
 /// end), else its single `streak_color`. Sampled in display space like
 /// the gradient op, then brought to scene light.
 fn streak_ribbon(node: &Node) -> ParsedStops {
+    let space = crate::Space::of(node);
     let raw = node.params.get("streak_stops").and_then(|v| v.as_str()).unwrap_or("");
     if !raw.trim().is_empty() {
         if let Ok(mut list) = serde_json::from_str::<Vec<Stop>>(raw) {
             if list.len() >= 2 {
                 list.sort_by(|a, b| a.pos.partial_cmp(&b.pos).unwrap_or(std::cmp::Ordering::Equal));
-                return ParsedStops::new(&list);
+                return ParsedStops::new(&list, space);
             }
         }
     }
     let color = node.params.get("streak_color").and_then(|v| v.as_str()).unwrap_or("#5aa0ff").to_string();
-    ParsedStops::new(&[
-        Stop { pos: 0.0, color: color.clone(), alpha: 100.0, mid: 50.0 },
-        Stop { pos: 100.0, color, alpha: 100.0, mid: 50.0 },
-    ])
+    ParsedStops::new(
+        &[Stop { pos: 0.0, color: color.clone(), alpha: 100.0, mid: 50.0 }, Stop { pos: 100.0, color, alpha: 100.0, mid: 50.0 }],
+        space,
+    )
 }
 
 /// Signed-distance-ish inside test for a regular polygon of `n` sides
@@ -199,6 +200,7 @@ fn polygon_ratio(dx: f32, dy: f32, n: u32, r: f32, rot: f32) -> f32 {
 }
 
 pub(crate) fn flare(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let intensity = p(&node.params, "intensity", 100.0) / 100.0;
     let mut lights: Vec<FlareLight> = node
@@ -328,7 +330,7 @@ pub(crate) fn flare(node: &Node, inputs: &[(String, Value)]) -> Result<Value, En
         if gain <= 0.0 {
             continue;
         }
-        ready.push(Ready { pos, tint: warm(tint_of(&l.color)), gain, depth });
+        ready.push(Ready { pos, tint: space.named(warm(tint_of(&l.color))), gain, depth });
     }
     // The found sources: point lights at their centroids, as strong as
     // their energy says and Spot strength scales against the rig.
@@ -464,7 +466,7 @@ pub(crate) fn flare(node: &Node, inputs: &[(String, Value)]) -> Result<Value, En
                         if gx * gx + gy * gy > (r * 1.4) * (r * 1.4) {
                             continue;
                         }
-                        let hue = hue_rgb(g as f32 * 47.0 + 200.0);
+                        let hue = space.named(hue_rgb(g as f32 * 47.0 + 200.0));
                         let strength = ghost_opacity * 0.35 * (1.0 - 0.5 * f) * l.gain;
                         // Dispersion: the polygon sampled at three sizes,
                         // one per channel, fringes the edge.

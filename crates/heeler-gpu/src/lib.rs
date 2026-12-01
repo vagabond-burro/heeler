@@ -31,6 +31,16 @@ struct Params {
     p1: vec4<f32>,
     p2: vec4<f32>,
     p3: vec4<f32>,
+    // The photograph's working space, the same for every kernel in a
+    // chain: sp = (luminance weights, 0 in Rec. 709 and 1 in any other),
+    // then the rows of the matrix to Rec. 709 and of the one back.
+    sp: vec4<f32>,
+    to709_r: vec4<f32>,
+    to709_g: vec4<f32>,
+    to709_b: vec4<f32>,
+    from709_r: vec4<f32>,
+    from709_g: vec4<f32>,
+    from709_b: vec4<f32>,
 };
 
 @group(0) @binding(0) var<storage, read> src: array<f32>;
@@ -40,7 +50,7 @@ struct Params {
 const PIVOT: f32 = 0.18;
 
 fn luma_of(r: f32, g: f32, b: f32) -> f32 {
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return u.sp.x * r + u.sp.y * g + u.sp.z * b;
 }
 
 fn to_display(v: f32) -> f32 {
@@ -300,11 +310,11 @@ fn tone_profile(
             o[c] = profile_curve(v);
         }
     }
-    // Colorfulness: constant chroma factor around Rec.709 luma, the
+    // Colorfulness: constant chroma factor around the luminance, the
     // exact arithmetic of the CPU op, its floor zero or the sample
     // already under it.
     if (u.p1.y != 1.0) {
-        let y = dot(o, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let y = luma_of(o.x, o.y, o.z);
         o = max(min(o, vec3<f32>(0.0)), vec3<f32>(y) + (o - vec3<f32>(y)) * u.p1.y);
     }
     dst[i] = o.x;
@@ -359,7 +369,13 @@ fn cbrt(x: f32) -> f32 {
     return sign(x) * pow(abs(x), 1.0 / 3.0);
 }
 
-fn to_oklab(c: vec3<f32>) -> vec3<f32> {
+// OkLab is defined on Rec. 709 numbers. A photograph in another space
+// goes through them, unclamped, as Space::to_oklab does on the CPU.
+fn to_oklab(w: vec3<f32>) -> vec3<f32> {
+    var c = w;
+    if (u.sp.w != 0.0) {
+        c = vec3<f32>(dot(u.to709_r.xyz, w), dot(u.to709_g.xyz, w), dot(u.to709_b.xyz, w));
+    }
     let l = cbrt(0.41222147 * c.x + 0.53633254 * c.y + 0.05144599 * c.z);
     let m = cbrt(0.21190350 * c.x + 0.68069955 * c.y + 0.10739696 * c.z);
     let s = cbrt(0.08830246 * c.x + 0.28171884 * c.y + 0.62997870 * c.z);
@@ -377,14 +393,19 @@ fn from_oklab(lab: vec3<f32>) -> vec3<f32> {
     let l = l_ * l_ * l_;
     let m = m_ * m_ * m_;
     let s = s_ * s_ * s_;
-    return vec3<f32>(
+    let c = vec3<f32>(
         4.07674166 * l - 3.30771159 * m + 0.23096993 * s,
         -1.26843800 * l + 2.60975740 * m - 0.34131938 * s,
         -0.004196086 * l - 0.70341861 * m + 1.70761470 * s,
     );
+    if (u.sp.w != 0.0) {
+        return vec3<f32>(dot(u.from709_r.xyz, c), dot(u.from709_g.xyz, c), dot(u.from709_b.xyz, c));
+    }
+    return c;
 }
 
-// The engine's constant-luminance gamut floor (color::compress_gamut).
+// The engine's constant-luminance gamut floor (color::compress_gamut_in),
+// in the photograph's own space.
 fn grade_compress_gamut(c: vec3<f32>) -> vec3<f32> {
     let mn = min(c.x, min(c.y, c.z));
     if (mn >= 0.0) { return c; }
@@ -429,6 +450,10 @@ fn color_grade(
 
 /// Mirrors ops::CONTRAST_GAMMA; the shader receives the resolved gamma.
 const CONTRAST_GAMMA: f32 = 0.85;
+
+/// A kernel's uniform: its own sixteen numbers, then the working space's
+/// twenty-eight (see space_block), as the shader's Params lays them out.
+const UNIFORM_BYTES: u64 = 44 * 4;
 
 const ENTRY_POINTS: &[&str] = &[
     "exposure",
@@ -526,6 +551,26 @@ impl GpuEngine {
         })
     }
 
+    /// What every kernel is told of the working space: its luminance
+    /// weights, whether it is other than Rec. 709, and the matrices to
+    /// Rec. 709 and back, a row to a vec4. The numbers are the engine's
+    /// own, so the two backends cannot drift on them.
+    fn space_block(space: heeler_engine::Space) -> [f32; 28] {
+        use heeler_engine::Space;
+        let mut b = [0f32; 28];
+        b[..3].copy_from_slice(&space.luma_weights());
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let to = space.matrix_to(Space::Rec709);
+        let from = Space::Rec709.matrix_to(space);
+        b[3] = if to.is_some() { 1.0 } else { 0.0 };
+        for (at, m) in [(4, to.unwrap_or(identity)), (16, from.unwrap_or(identity))] {
+            for (r, row) in m.iter().enumerate() {
+                b[at + r * 4..at + r * 4 + 3].copy_from_slice(row);
+            }
+        }
+        b
+    }
+
     pub fn adapter_name(&self) -> String {
         // Informational only; callers log which backend rendering runs on.
         format!("{:?}", self.device.features())
@@ -533,7 +578,7 @@ impl GpuEngine {
 
     /// Derived (entry point, uniform payload) for a supported node,
     /// mirroring heeler-engine's derivations exactly (parity-enforced).
-    fn kernel_for(node: &Node) -> Result<(&'static str, [f32; 16]), GpuError> {
+    fn kernel_for(node: &Node, space: heeler_engine::Space) -> Result<(&'static str, [f32; 16]), GpuError> {
         let get = |name: &str, default: f64| -> f32 {
             node.params
                 .get(name)
@@ -588,25 +633,34 @@ impl GpuEngine {
                     pad([black, (white - black).max(1e-6), 1.0 / gamma, soft_b, soft_w, 0.0, 0.0, 0.0]),
                 ))
             }
-            "heeler.black_white" => Ok((
-                "black_white",
-                pad([
-                    get("red", 30.0) / 100.0,
-                    get("green", 59.0) / 100.0,
-                    get("blue", 11.0) / 100.0,
-                    (get("amount", 0.0) / 100.0).clamp(0.0, 1.0),
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ]),
-            )),
+            "heeler.black_white" => {
+                // The sliders weigh Rec. 709's channels; the engine's helper
+                // carries them onto the photograph's own, as the CPU does.
+                let [wr, wg, wb] = heeler_engine::ops::black_white_weights_in(
+                    space,
+                    [get("red", 30.0) / 100.0, get("green", 59.0) / 100.0, get("blue", 11.0) / 100.0],
+                );
+                Ok((
+                    "black_white",
+                    pad([
+                        wr,
+                        wg,
+                        wb,
+                        (get("amount", 0.0) / 100.0).clamp(0.0, 1.0),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ]),
+                ))
+            }
             "heeler.color_balance" => {
                 // Push vectors come from the engine's own helper, so the
                 // two backends cannot drift on wheel semantics.
                 let mut p = [0f32; 16];
                 for (i, range) in ["shadows", "midtones", "highlights"].iter().enumerate() {
-                    let push = heeler_engine::ops::wheel_push(
+                    let push = heeler_engine::ops::wheel_push_in(
+                        space,
                         get(&format!("{range}_hue"), 0.0),
                         get(&format!("{range}_sat"), 0.0),
                     );
@@ -619,11 +673,13 @@ impl GpuEngine {
                 Ok(("color_balance", p))
             }
             "heeler.split_tone" => {
-                let shadow = heeler_engine::ops::wheel_push(
+                let shadow = heeler_engine::ops::wheel_push_in(
+                        space,
                     get("shadow_hue", 0.0),
                     get("shadow_sat", 0.0),
                 );
-                let highlight = heeler_engine::ops::wheel_push(
+                let highlight = heeler_engine::ops::wheel_push_in(
+                        space,
                     get("highlight_hue", 0.0),
                     get("highlight_sat", 0.0),
                 );
@@ -717,6 +773,11 @@ impl GpuEngine {
         self.run_chain(&[node], src)
     }
 
+    /// `run_node` on a photograph in the given working space.
+    pub fn run_node_in(&self, node: &Node, src: &ImageBuf, space: heeler_engine::Space) -> Result<ImageBuf, GpuError> {
+        self.run_chain_keyed_in(None, &[node], src, space)
+    }
+
     /// Runs a linear chain of supported nodes GPU-resident: the source
     /// uploads once, each node is one dispatch ping-ponging between two
     /// on-device buffers, and only the final frame reads back. This is the
@@ -736,13 +797,27 @@ impl GpuEngine {
         nodes: &[&Node],
         src: &ImageBuf,
     ) -> Result<ImageBuf, GpuError> {
+        self.run_chain_keyed_in(key, nodes, src, heeler_engine::Space::Rec709)
+    }
+
+    /// `run_chain_keyed` on a photograph in the given working space:
+    /// luminance and the way to OkLab are that space's, as they are on
+    /// the CPU for a node of such a photograph.
+    pub fn run_chain_keyed_in(
+        &self,
+        key: Option<u64>,
+        nodes: &[&Node],
+        src: &ImageBuf,
+        space: heeler_engine::Space,
+    ) -> Result<ImageBuf, GpuError> {
         use wgpu::util::DeviceExt;
+        let space_block = Self::space_block(space);
 
         // Resolve every kernel first: an unsupported node anywhere means
         // the caller should fall back before any GPU work happens.
         let mut steps = Vec::with_capacity(nodes.len());
         for node in nodes {
-            steps.push(Self::kernel_for(node)?);
+            steps.push(Self::kernel_for(node, space)?);
         }
         if steps.is_empty() {
             return Ok(src.clone());
@@ -800,7 +875,7 @@ impl GpuEngine {
         while uniforms.len() < steps.len() {
             uniforms.push(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("params"),
-                size: 64, // [f32; 16], the uniform payload of every kernel
+                size: UNIFORM_BYTES,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
@@ -819,8 +894,11 @@ impl GpuEngine {
                 .get(entry)
                 .ok_or_else(|| GpuError::Unsupported(entry.to_string()))?;
             let uniform = &uniforms[i];
+            let mut payload = [0f32; 44];
+            payload[..16].copy_from_slice(params);
+            payload[16..].copy_from_slice(&space_block);
             self.queue
-                .write_buffer(uniform, 0, bytemuck::cast_slice(params));
+                .write_buffer(uniform, 0, bytemuck::cast_slice(&payload));
             // Step 0 reads the resident source; later steps ping-pong.
             let read: &wgpu::Buffer = if i == 0 {
                 src_buf
@@ -999,6 +1077,86 @@ mod tests {
             px[i % 3] = -px[i % 3] * 0.3;
         }
         img
+    }
+
+    /// The node as the executor hands it to an operator of a photograph
+    /// in the space, and the same node and space on the GPU.
+    fn assert_parity_in(space: heeler_engine::Space, node: &Node, src: &ImageBuf, tolerance: f32) {
+        let Some(gpu) = gpu() else { return };
+        let mut marked = node.clone();
+        marked
+            .params
+            .insert(heeler_engine::WORKING_SPACE_PARAM.to_string(), ParamValue::Text(space.id().to_string()));
+        let cpu = cpu_reference(&marked, src);
+        let gpu_out = gpu.run_node_in(node, src, space).unwrap();
+        let max_diff = cpu.data.iter().zip(gpu_out.data.iter()).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(
+            max_diff <= tolerance,
+            "GPU/CPU divergence {max_diff} exceeds {tolerance} for {} in {}",
+            node.node_type,
+            space.id()
+        );
+    }
+
+    /// Every kernel that reads luminance or goes through OkLab, on a
+    /// photograph in Rec. 2020: the preview must land on the export
+    /// there as it does in Rec. 709.
+    #[test]
+    fn kernels_follow_the_cpu_in_rec2020() {
+        let wide = heeler_engine::Space::Rec2020;
+        let cases: Vec<(Node, f32)> = vec![
+            (
+                node_with(
+                    "heeler.exposure",
+                    &[("exposure", 0.6), ("contrast", 40.0), ("highlights", -50.0), ("shadows", 35.0), ("color_contrast", 30.0)],
+                ),
+                2e-3,
+            ),
+            (
+                node_with(
+                    "heeler.color_balance",
+                    &[("shadows_hue", 220.0), ("shadows_sat", 60.0), ("highlights_hue", 40.0), ("highlights_sat", 50.0), ("midtones_lum", 20.0)],
+                ),
+                1e-4,
+            ),
+            (
+                node_with(
+                    "heeler.split_tone",
+                    &[("shadow_hue", 210.0), ("shadow_sat", 60.0), ("highlight_hue", 45.0), ("highlight_sat", 50.0)],
+                ),
+                1e-4,
+            ),
+            (node_with("heeler.tone_profile", &[("colorfulness", 60.0)]), 2e-3),
+            (node_with("heeler.tone_profile", &[("colorfulness", -70.0)]), 2e-3),
+            (node_with("heeler.color_grade", &[("hue_shift", 90.0), ("saturation", 100.0), ("uniformity", 55.0), ("band_center", 120.0)]), 5e-4),
+            (node_with("heeler.color_grade", &[("saturation", -100.0)]), 5e-4),
+            (node_with("heeler.levels", &[("black", 0.05), ("white", 0.9), ("gamma", 1.2)]), 2e-3),
+            (node_with("heeler.white_balance", &[("temperature", 4200.0), ("tint", 20.0)]), 1e-5),
+            (node_with("heeler.black_white", &[("amount", 100.0)]), 1e-5),
+            (node_with("heeler.black_white", &[("amount", 100.0), ("red", 100.0), ("green", -20.0), ("blue", 15.0)]), 1e-5),
+        ];
+        for (node, tolerance) in &cases {
+            assert_parity_in(wide, node, &test_image(), *tolerance);
+            assert_parity_in(wide, node, &wide_image(), *tolerance);
+            // The same call with Rec. 709 named is the plain one.
+            assert_parity_in(heeler_engine::Space::Rec709, node, &test_image(), *tolerance);
+        }
+    }
+
+    /// The space reaches the kernel: a saturated color desaturated to
+    /// gray lands on its Rec. 2020 luminance, which is not its Rec. 709
+    /// one.
+    #[test]
+    fn the_working_space_changes_what_a_kernel_computes() {
+        let Some(gpu) = gpu() else { return };
+        let mut img = ImageBuf::new(1, 1);
+        img.set_pixel(0, 0, [0.8, 0.1, 0.05, 1.0]);
+        let node = node_with("heeler.color_grade", &[("saturation", -100.0)]);
+        let narrow = gpu.run_node(&node, &img).unwrap();
+        let wide = gpu.run_node_in(&node, &img, heeler_engine::Space::Rec2020).unwrap();
+        assert!((narrow.data[0] - wide.data[0]).abs() > 0.01, "{:?} {:?}", narrow.data, wide.data);
+        let again = gpu.run_node_in(&node, &img, heeler_engine::Space::Rec709).unwrap();
+        assert_eq!(narrow.data, again.data);
     }
 
     fn assert_parity_on(node: &Node, src: &ImageBuf, tolerance: f32) {
@@ -1334,7 +1492,7 @@ mod tests {
     fn color_grade_identity_is_refused_for_cpu_fallback() {
         let node = node_with("heeler.color_grade", &[]);
         assert!(matches!(
-            GpuEngine::kernel_for(&node),
+            GpuEngine::kernel_for(&node, heeler_engine::Space::Rec709),
             Err(GpuError::Unsupported(_))
         ));
     }
@@ -1345,7 +1503,7 @@ mod tests {
     fn custom_tone_profile_is_refused_for_cpu_fallback() {
         let mut node = node_with("heeler.tone_profile", &[]);
         node.params.insert("mode".into(), heeler_graph::ParamValue::Text("custom".into()));
-        assert!(matches!(GpuEngine::kernel_for(&node), Err(GpuError::Unsupported(_))));
+        assert!(matches!(GpuEngine::kernel_for(&node, heeler_engine::Space::Rec709), Err(GpuError::Unsupported(_))));
     }
 
     #[test]

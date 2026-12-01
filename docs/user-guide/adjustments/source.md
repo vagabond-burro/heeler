@@ -4,12 +4,44 @@ Source controls raw decoding and the base tone rendering applied before creative
 
 ## Raw controls
 
-Highlights, Sharpening and Profile are dropdown menus, all one width. Click one, or focus it and press the Down arrow, to open its list; the arrow keys move through the choices, `Return` (`Enter` on Windows) picks one, and `Escape` closes the list unchanged. Resting the pointer on a choice shows what it does in the status bar.
+Highlights, Sharpening, Space and Profile are dropdown menus, all one width. Click one, or focus it and press the Down arrow, to open its list; the arrow keys move through the choices, `Return` (`Enter` on Windows) picks one, and `Escape` closes the list unchanged. Resting the pointer on a choice shows what it does in the status bar.
 
 - **As-shot white balance** uses the camera's recorded white-balance multipliers. Turn it off when you want the later Color section to begin from a neutral decoder state: the photograph then develops in daylight balance, the balance the camera's own color response gives a daylight scene. Canon's sRAW, the smaller RAW sizes of Sony and Nikon cameras and Sony's pixel shift files record the camera's balance in their samples, so for those the switch changes nothing.
 - **Highlights: Blend** (the default) fills a blown channel from the channels that survived. A blown sky stays neutral, white rather than pink, and pulling Exposure or Highlights down brings back what the other channels saw, such as the shape of clouds.
 - **Highlights: Clip** cuts blown sensor channels at white. Blown areas stay neutral too, but they are flat: pulled down, a blown sky turns an even gray.
 - **Sharpening** is capture sharpening: a small-scale detail correction applied while decoding sensor RAW data. **Standard** is the initial choice unless you change the import preference; **Low** is lighter, for soft subjects and high ISO; **High** is crisper, for landscapes and architecture at base ISO; **Off** shows the RAW as the demosaic leaves it. A newly imported RAW starts at the choice in **Preferences > Import & Files > RAW default sharpening** (Standard unless you change it); changing that preference never changes a photograph that already has edits, and one edited before Sharpening existed reads as Standard.
+
+- **Space** is the working space the photograph is edited in: **Rec. 709** (the default) or **Rec. 2020**. See [Working space](#working-space).
+
+## Working space
+
+Every edit works on the photograph's colors as red, green and blue amounts of three primaries. **Rec. 709** uses sRGB's primaries, the space every photograph has been worked in until now. **Rec. 2020** uses wider ones, so colors more saturated than sRGB can hold (a flower, a neon sign, a stage light) are carried through the edit instead of being cut at sRGB's edge.
+
+The space belongs to the photograph and is saved with its edits; it is not a preference. A new photograph starts in Rec. 709, and every photograph you have edited stays in it and looks as it did. Choosing a space is one undo step.
+
+Switching an edited photograph changes how its edits render. Saturation, hue, the red, green and blue curves, the color wheels and the tone controls act on the photograph's primaries, so the same settings give a slightly different picture in Rec. 2020, most of all in strongly saturated colors. Choose the space first, then edit.
+
+What Rec. 2020 brings in:
+
+- **RAW files** develop into Rec. 2020's primaries, so the saturated colors the camera recorded reach the edit. In Rec. 709 they are brought into sRGB's range first. Colors past even Rec. 2020 are still cut at its edge.
+- **Wide-gamut files** (a phone's Display P3 picture, an Adobe RGB or ProPhoto file, an EXR) keep their wider colors in either space; in Rec. 2020 the edit works on them without pressing them toward sRGB.
+
+To see and keep those colors, edit on a Display P3 screen ([Preview color](../image-viewport.md#preview-color)) and export in **Display P3** or **Rec. 2020** ([Color](../export.md#color)). An sRGB export of a Rec. 2020 photograph is an ordinary sRGB file.
+
+Tools that work the same in both spaces:
+
+- **Black & White** gives a color the same gray in either space, with the channel mixer and with a filter or film.
+- The **curve eyedropper** places its point by the photograph's own red, green and blue, which is what those curves change.
+- A **3D LUT** reads the encoding it was built for, under **Built for**: sRGB keeps every color inside sRGB, while Display P3 and ACEScct keep the wider ones. See [3D LUT](../graph/nodes/color.md#3d-lut-heelerlut).
+- **Color Transform**'s **Linear working space** is the photograph's own, Rec. 709 or Rec. 2020.
+- **Presets** and **node recipes** remember the space they were made in. Applying one never changes the photograph's space, and Heeler says so when the two differ ([Presets](../presets.md#working-space), [Node recipes](../graph/recipes.md#recipe-files)).
+
+Rec. 2020 shows an **Experimental** chip beside the menu while some parts still assume sRGB:
+
+- The red, green and blue histograms behind the Curves editor show sRGB channels.
+- A LUT built for sRGB keeps colors inside sRGB, and **Bake branch to LUT…** writes one built for sRGB.
+- Thumbnails stay sRGB.
+- An Apple ProRAW file in Rec. 2020 uses more memory while it is edited.
 
 ## Tone profile
 

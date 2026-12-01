@@ -8,6 +8,7 @@ pub mod buffers;
 pub mod downscale;
 pub mod memory;
 pub mod color;
+pub mod space;
 pub mod noise;
 pub mod executor;
 pub mod band;
@@ -53,6 +54,7 @@ pub mod ops_colorchecker;
 pub mod stack;
 
 pub use buffers::{ImageBuf, MaskBuf, Value};
+pub use space::{Space, WORKING_SPACE_PARAM};
 pub use executor::{applied_mask_weight, EngineError, ExecStats, Executor, SourceImage, MASK_OFF_PARAM, MASK_WEIGHT_PARAM, PLANTED_AS};
 pub use ops_depth::{band_weight, dof_reach, key_light_reach, plane_levels, DepthBand, DepthLevels};
 pub use ops_stylize::grain_reach;

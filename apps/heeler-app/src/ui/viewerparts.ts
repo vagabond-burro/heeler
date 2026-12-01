@@ -1,6 +1,7 @@
 // viewer.tsx's values and helpers that are not components, kept apart so
 // viewer.tsx exports components alone and Vite can refresh it in place as
 // it is edited instead of reloading the window.
+import type { CurveChannel } from "../state";
 
 /** The slice of the photograph the stage can currently see, normalized
  * to the frame, with a margin so small pans stay inside the patch that
@@ -141,3 +142,31 @@ export function visibleRoi(
  * busy detail). Curves, Tone Equalizer, Recolor and the Black & White hue curve
  * share it. */
 export const CURVE_PICK_REACH = 0.01;
+
+/** sRGB encode, matching the engine's to_display: the curve editor's
+ * axis is display space, samples arrive scene-linear. */
+function linearToDisplay(v: number): number {
+  const c = Math.max(0, v);
+  return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
+/** Which sampled value the armed curve channel reads: its own channel
+ * for R/G/B, luma for the RGB and LUM curves, display-encoded to match
+ * the curve editor's axis (the curves op runs in display space). A
+ * channel is the photograph's working space number (`channels`), which
+ * is what a red, green or blue curve acts on; luma is the same in any. */
+export function curveSampleX(
+  sample: { luma?: number; r?: number; g?: number; b?: number; luma_linear?: number; channels?: [number, number, number] },
+  channel: CurveChannel,
+): number | null {
+  const own = sample.channels;
+  const v =
+    channel === "r"
+      ? (own?.[0] ?? sample.r)
+      : channel === "g"
+        ? (own?.[1] ?? sample.g)
+        : channel === "b"
+          ? (own?.[2] ?? sample.b)
+          : sample.luma_linear;
+  return typeof v === "number" ? Math.min(1, Math.max(0, linearToDisplay(v))) : null;
+}

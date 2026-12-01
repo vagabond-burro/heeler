@@ -48,7 +48,7 @@ fn main() {
         let converted = ops::execute(&node, &inputs).unwrap();
         for i in 0..repeats {
             let start = Instant::now();
-            let result = heeler_engine::collision_overlay(converted.as_image().unwrap(), inputs[0].1.as_image().unwrap(), None, 1).unwrap();
+            let result = heeler_engine::collision_overlay(converted.as_image().unwrap(), inputs[0].1.as_image().unwrap(), None, 1, heeler_engine::Space::Rec709).unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1000.0;
             black_box(&result);
             println!("{scenario} {w}x{h} run={} ms={elapsed:.3}", i + 1);

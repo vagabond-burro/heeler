@@ -559,10 +559,11 @@ fn unit_step_peak(kernel: &[f32], op: EdgeOp) -> f32 {
 ///
 /// Reach: three sigmas of the gaussian and the operator's pixel.
 pub(crate) fn edge_field(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let (plane, w, h) = if let Some(m) = field_input(inputs, "field") {
         (m.data.par_iter().map(|&v| unit(v)).collect::<Vec<f32>>(), m.width, m.height)
     } else if let Some(img) = inputs.iter().find(|(n, _)| n == "in").and_then(|(_, v)| v.as_image()) {
-        let plane = img.data.par_chunks(4).map(|px| encode(crate::buffers::luma(px[0], px[1], px[2]))).collect();
+        let plane = img.data.par_chunks(4).map(|px| encode(space.luma(px[0], px[1], px[2]))).collect();
         (plane, img.width, img.height)
     } else {
         return Ok(Value::Mask(Arc::new(MaskBuf::new(1, 1))));

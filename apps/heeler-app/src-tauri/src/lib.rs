@@ -4787,7 +4787,7 @@ fn bake_render(
     full: bool,
     what: &str,
 ) -> Result<BakeRender, String> {
-    bake_render_watched(app, base, graph, image_id, node_ids, full, what, None)
+    bake_render_watched(app, base, graph, image_id, node_ids, full, what, None, false)
 }
 
 /// The progress op a watched bake reports under (Bake Warp, Layer via
@@ -4896,7 +4896,11 @@ fn cancel_settles() {
 /// A bake's renders on `exec`, each paired with its content key.
 /// Watched, each render is a step of the bar and Cancel stops the
 /// executor between nodes; the stop flag is taken off again either way,
-/// since the preview's executor can be the one lent.
+/// since the preview's executor can be the one lent. `display` is for a
+/// bake whose pictures are the Finish stack's, display-encoded (Layer
+/// via Copy, Bake Warp): they leave the graph through the display curve,
+/// as the File node that reads their file brings them back in, so a
+/// photograph worked in a wider space gets back the picture it baked.
 type BakeValues = Vec<(Result<Value, String>, u64)>;
 fn render_watched(
     exec: &mut Executor,
@@ -4904,6 +4908,7 @@ fn render_watched(
     node_ids: &[String],
     sources: &HashMap<String, SourceImage>,
     watch: Option<&BakeWatch>,
+    display: bool,
 ) -> Result<BakeValues, String> {
     if let Some(w) = watch {
         exec.set_stop(Some(w.stop()));
@@ -4914,7 +4919,12 @@ fn render_watched(
             if let Some(w) = watch {
                 w.step(1 + i, w.ports.get(i).copied().unwrap_or("Rendering at full size"))?;
             }
-            let value = exec.render(g, id, sources).map_err(|e| e.to_string());
+            let value = if display {
+                exec.render_working(g, id, sources).map(|v| heeler_engine::Space::of_graph(g).leaving_value(v, true))
+            } else {
+                exec.render(g, id, sources)
+            };
+            let value = value.map_err(|e| e.to_string());
             if let (Some(w), Err(e)) = (watch, &value) {
                 if w.canceled() {
                     return Err(w.answer(e.clone()));
@@ -4939,6 +4949,7 @@ fn bake_render_watched(
     full: bool,
     what: &str,
     watch: Option<&BakeWatch>,
+    display: bool,
 ) -> Result<BakeRender, String> {
     if let Some(w) = watch {
         w.step(0, "Reading the photograph at full size")?;
@@ -5009,7 +5020,7 @@ fn bake_render_watched(
     // A full-size bake renders on its own executor, so its
     // photograph-size intermediates go when it ends instead of
     // crowding the preview's cache (as the full-resolution pass).
-    let render_all = |exec: &mut Executor| render_watched(exec, &g, node_ids, &sources, watch);
+    let render_all = |exec: &mut Executor| render_watched(exec, &g, node_ids, &sources, watch, display);
     let values = if full {
         render_all(&mut Executor::new())?
     } else {
@@ -5204,7 +5215,7 @@ async fn bake_layer_copy(
         let _held = RenderLockHeld::hold(_guard);
         let base = vision_base(&app)?;
         let ids = [selection_id.clone(), source_id.clone()];
-        let mut r = bake_render_watched(&app, &base, &graph, &image_id, &ids, true, "Layer via Copy", Some(&watch))?;
+        let mut r = bake_render_watched(&app, &base, &graph, &image_id, &ids, true, "Layer via Copy", Some(&watch), true)?;
         if !r.full {
             file_log_stamped(&app, "Layer via Copy made at the preview's size");
         }
@@ -5329,7 +5340,7 @@ async fn bake_warp_layer(app: tauri::AppHandle, graph: UiGraph, image_id: String
     tauri::async_runtime::spawn_blocking(move || {
         let _held = RenderLockHeld::hold(_guard);
         let base = vision_base(&app)?;
-        let mut r = bake_render_watched(&app, &base, &graph, &image_id, &ports, true, "Bake Warp", Some(&watch))?;
+        let mut r = bake_render_watched(&app, &base, &graph, &image_id, &ports, true, "Bake Warp", Some(&watch), true)?;
         if !r.full {
             file_log_stamped(&app, "Bake Warp made at the preview's size");
         }
@@ -5556,8 +5567,23 @@ async fn inpaint_fill(
             .or_else(|| feed_of("mask"))
             .ok_or("wire a mask into the Inpaint node: the mask IS the hole")?;
 
+        // A Fill layer's picture below is the Finish stack's, held
+        // display-encoded, and its fill comes back in that way
+        // (ops_smart::inpaint), so it leaves through the display curve.
+        let layer_life = graph
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .and_then(|n| n.params.get("hole"))
+            .and_then(|v| v.as_str())
+            == Some("layer");
         let mut exec = with_session(&app, |s| Ok(std::mem::take(&mut s.executor)))?;
-        let img_v = exec.render(&g, &in_feed, &sources).map_err(|e| e.to_string());
+        let img_v = if layer_life {
+            exec.render_working(&g, &in_feed, &sources).map(|v| heeler_engine::Space::of_graph(&g).leaving_value(v, true))
+        } else {
+            exec.render(&g, &in_feed, &sources)
+        }
+        .map_err(|e| e.to_string());
         let mask_v = exec.render(&g, &mask_feed, &sources).map_err(|e| e.to_string());
         let key_in = Executor::key_of(&g, &in_feed, &sources).unwrap_or(0);
         let key_mask = Executor::key_of(&g, &mask_feed, &sources).unwrap_or(0);
@@ -7365,7 +7391,9 @@ async fn flare_spots(app: tauri::AppHandle, graph: UiGraph, image_id: String, no
             Value::Image(img) => img,
             Value::Mask(_) => return Err("the flare's input is not a picture".into()),
         };
-        let found = heeler_engine::find_bright_spots(&frame, dials);
+        // A rendered frame is in Rec. 709 numbers whatever the photograph
+        // is worked in.
+        let found = heeler_engine::find_bright_spots(&frame, dials, heeler_engine::Space::Rec709);
         let mut cache = flare_spot_cache().lock().map_err(|_| "flare cache poisoned")?;
         // A session's worth of photographs and dials; past that, start
         // over rather than keep an order.
@@ -7847,7 +7875,7 @@ const PRESET_HEADER: &str = "\
 
 /// The order a preset's fields are written in: what it is, then each
 /// node's identity before its settings. The rest follow alphabetically.
-const PRESET_ORDER: &[&str] = &["schema", "id", "name", "type", "cat", "enabled", "x", "y", "nodes", "wires", "from", "to"];
+const PRESET_ORDER: &[&str] = &["schema", "id", "name", "space", "type", "cat", "enabled", "x", "y", "nodes", "wires", "from", "to"];
 
 /// A preset file's text as its document: YAML, or JSON for a file
 /// written before presets were YAML.
@@ -7943,6 +7971,31 @@ struct PresetEntry {
     /// user presets: absolute file path; built-ins: the library index.
     path: String,
     builtin: bool,
+    /// The working space the look was made in, when it names one other
+    /// than Rec. 709 (the preset file's `space`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<String>,
+}
+
+/// A preset's `space` tag, read without parsing the whole file: None
+/// for Rec. 709, which a preset says by naming nothing. A YAML preset
+/// writes it among the top lines (PRESET_ORDER), before its nodes, so
+/// the listing reads only those; a JSON one, from before presets were
+/// YAML, is read whole.
+fn preset_space_tag(raw: &str) -> Option<String> {
+    let tag = if raw.trim_start().starts_with('{') {
+        #[derive(Deserialize)]
+        struct Tag {
+            space: Option<String>,
+        }
+        serde_json::from_str::<Tag>(raw).ok().and_then(|t| t.space)
+    } else {
+        raw.lines()
+            .take_while(|l| !l.starts_with("nodes:") && !l.starts_with("wires:"))
+            .find_map(|l| l.strip_prefix("space:"))
+            .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+    };
+    tag.filter(|s| s == "rec2020")
 }
 
 /// The built-in library's entries, in the library's own curated order.
@@ -7962,6 +8015,7 @@ fn builtin_entries() -> Result<Vec<PresetEntry>, String> {
                 .to_string(),
             path: i.to_string(),
             builtin: true,
+            space: b.get("preset").and_then(|p| p.get("space")).and_then(|s| s.as_str()).filter(|s| *s != "rec709").map(str::to_string),
         })
         .collect())
 }
@@ -7990,6 +8044,7 @@ fn list_user_presets(base: &Path) -> Vec<PresetEntry> {
                 out.push(PresetEntry {
                     category,
                     name: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    space: std::fs::read_to_string(&p).ok().and_then(|raw| preset_space_tag(&raw)),
                     path: p.to_string_lossy().to_string(),
                     builtin: false,
                 });
@@ -9616,6 +9671,21 @@ fn build_graph(ui: &UiGraph, registry: &Registry) -> Result<Graph, String> {
         if mask_turned_off(n) {
             node.params.insert(heeler_engine::MASK_OFF_PARAM.to_string(), ParamValue::Bool(true));
         }
+        // The photograph's working space, which its Source says. The
+        // spec's default is taken off again and the param kept for a
+        // space other than Rec. 709 only: a Rec. 709 photograph's
+        // Source, and so every key under it, is what it was. A look
+        // group runs as a Source and names none, so it never answers
+        // for the photograph (Space::of_graph).
+        if node_type == "heeler.image_source" {
+            node.params.remove(heeler_engine::WORKING_SPACE_PARAM);
+        }
+        if n.node_type == "heeler.image_source" {
+            let space = n.params.get(heeler_engine::WORKING_SPACE_PARAM).and_then(|v| v.as_str()).map(heeler_engine::Space::from_id).unwrap_or_default();
+            if space != heeler_engine::Space::Rec709 {
+                node.params.insert(heeler_engine::WORKING_SPACE_PARAM.to_string(), ParamValue::Text(space.id().to_string()));
+            }
+        }
         graph.add_node(node).map_err(|e| e.to_string())?;
     }
     for c in &ui.connections {
@@ -9880,11 +9950,11 @@ fn downscale_scratch_bytes(width: usize, height: usize, max_edge: usize) -> Resu
 
 /// The influence composite stays beside the graph's admitted frames
 /// and encoding workspace, so it adds one frame to that allowance.
-fn influence_frame_admitted(input: &ImageBuf, output: &ImageBuf, mode: heeler_engine::influence::InfluenceMode) -> Result<Option<ImageBuf>, String> {
+fn influence_frame_admitted(input: &ImageBuf, output: &ImageBuf, mode: heeler_engine::influence::InfluenceMode, space: heeler_engine::Space) -> Result<Option<ImageBuf>, String> {
     if (input.width, input.height) != (output.width, output.height) { return Ok(None); }
     let _paid = memory::bytes(output.width, output.height, 4, 4)
         .and_then(|need| Job::admit_additional(need, "influence view frame")).map_err(|e| e.to_string())?;
-    memory::catch(|| heeler_engine::influence::influence_frame(input, output, mode)).map_err(|e| e.to_string())
+    memory::catch(|| heeler_engine::influence::influence_frame(input, output, mode, space)).map_err(|e| e.to_string())
 }
 
 /// A rendered mask as the gray frame the preview sends, paying for its
@@ -9916,9 +9986,22 @@ fn downscale(src: &ImageBuf, max_edge: usize) -> ImageBuf {
     heeler_engine::downscale::downscale_area(src, max_edge)
 }
 
+/// The working space of a graph's photograph: what its Source node
+/// says, Rec. 709 when it says nothing (heeler_engine::space).
+pub(crate) fn working_space_of(ui: &UiGraph) -> heeler_engine::Space {
+    ui.nodes
+        .iter()
+        .filter(|n| n.node_type == "heeler.image_source")
+        .find_map(|n| n.params.get(heeler_engine::WORKING_SPACE_PARAM))
+        .and_then(|v| v.as_str())
+        .map(heeler_engine::Space::from_id)
+        .unwrap_or_default()
+}
+
 /// Reads the source node's develop toggles out of a UI graph. Absent
 /// params mean camera defaults (both on).
 pub(crate) fn source_opts_of(ui: &UiGraph) -> heeler_io::RawSourceOpts {
+    let wide = working_space_of(ui) != heeler_engine::Space::Rec709;
     ui.nodes
         .iter()
         .find(|n| n.node_type == "heeler.image_source")
@@ -9948,6 +10031,10 @@ pub(crate) fn source_opts_of(ui: &UiGraph) -> heeler_io::RawSourceOpts {
                 // it is resolved by the decoder, and a dial would buy a
                 // fresh RAW develop for every step of a drag.
                 capture_sharpen: capture_sharpen_of(n.params.get("sharpening").and_then(|v| v.as_str())),
+                // A RAW edited in a wider working space is developed
+                // into it, so the colors past sRGB the camera saw reach
+                // the edits.
+                wide,
             }
         })
         .unwrap_or_default()
@@ -10761,7 +10848,9 @@ fn write_named(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// toggles produced it. Also feeds the executor's source version so a
 /// toggle flip invalidates downstream renders.
 fn source_cache_key(image_id: &str, opts: heeler_io::RawSourceOpts) -> String {
-    format!("{image_id}|wb{}|mat{}|hl{}|dq{}|cs{}", opts.camera_wb as u8, opts.camera_matrix as u8, opts.highlight, opts.demosaic, opts.capture_sharpen)
+    // A wide develop is told apart; every other key is what it was.
+    let wide = if opts.wide { "|wide" } else { "" };
+    format!("{image_id}|wb{}|mat{}|hl{}|dq{}|cs{}{wide}", opts.camera_wb as u8, opts.camera_matrix as u8, opts.highlight, opts.demosaic, opts.capture_sharpen)
 }
 
 /// Input profile identity is included before lookup, so a cached frame is
@@ -12168,7 +12257,9 @@ async fn node_thumbs(
             |id| Executor::key_of(&g, id, &sources).ok(),
             // The last preview computed these intermediates at this tier:
             // read straight from the session executor's cache, no lock.
-            |key| with_session(&app, |s| Ok(s.executor.get(key))).ok().flatten(),
+            // The cache holds the working numbers; a card is a frame
+            // leaving the graph.
+            |key| with_session(&app, |s| Ok(s.executor.get(key))).ok().flatten().map(|v| heeler_engine::Space::of_graph(&g).leaving_value(v, false)),
             |id| {
                 let mut exec = with_session(&app, |s| Ok(std::mem::take(&mut s.executor))).ok()?;
                 let value = exec.render(&g, id, &sources).ok();
@@ -14227,6 +14318,11 @@ pub struct ColorSample {
     pub b: f32,
     /// scene-linear luma
     pub luma_linear: f32,
+    /// The same channel means as the photograph's working space numbers
+    /// (r, g and b are Rec. 709's whatever the photograph is in), held
+    /// to 0..1: what a red, green or blue curve acts on, so the curve
+    /// eyedropper reads its own channel from here.
+    pub channels: [f32; 3],
     /// which node's output the sample was read from ("original" for the
     /// pre-develop fallback). Surfaced in the app console so a pick that
     /// reads from the wrong place says so out loud instead of quietly
@@ -14239,6 +14335,11 @@ pub struct ColorSample {
 /// with what the viewer shows; a patch rather than a single pixel keeps
 /// the pick stable on noisy files.
 pub(crate) fn sample_patch(img: &ImageBuf, x: f32, y: f32, radius: f32) -> ColorSample {
+    sample_patch_in(img, x, y, radius, heeler_engine::Space::Rec709)
+}
+
+/// sample_patch with `channels` in the given working space.
+pub(crate) fn sample_patch_in(img: &ImageBuf, x: f32, y: f32, radius: f32, space: heeler_engine::Space) -> ColorSample {
     let px = (x.clamp(0.0, 1.0) * img.width.saturating_sub(1) as f32) as i64;
     let py = (y.clamp(0.0, 1.0) * img.height.saturating_sub(1) as f32) as i64;
     let r = ((radius.max(0.0) * img.width.min(img.height) as f32) as i64).clamp(0, 64);
@@ -14265,10 +14366,12 @@ pub(crate) fn sample_patch(img: &ImageBuf, x: f32, y: f32, radius: f32) -> Color
             g: 0.0,
             b: 0.0,
             luma_linear: 0.0,
+            channels: [0.0; 3],
             source: String::new(),
         };
     }
     let (r_, g_, b_) = (sr / n, sg / n, sb / n);
+    let channels = space.from_rec709([r_, g_, b_]).map(|v| v.clamp(0.0, 1.0));
     let lin = heeler_engine::buffers::luma(r_, g_, b_).max(0.0);
     // Match range_select: display-referred luma.
     let luma = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * lin.powf(1.0 / 2.4) - 0.055 };
@@ -14295,6 +14398,7 @@ pub(crate) fn sample_patch(img: &ImageBuf, x: f32, y: f32, radius: f32) -> Color
         g: g_.clamp(0.0, 1.0),
         b: b_.clamp(0.0, 1.0),
         luma_linear: lin.clamp(0.0, 1.0),
+        channels,
         source: String::new(),
     }
 }
@@ -14892,7 +14996,9 @@ async fn estimate_noise(
         let _held = RenderLockHeld::hold(_guard);
         let opts = source_opts_of(&graph);
         let source = preview_source(&app, &image_id, opts)?;
-        let est = heeler_engine::noise::estimate_noise(&source);
+        // The decoded photograph, which is Rec. 709 whatever space its
+        // graph works in.
+        let est = heeler_engine::noise::estimate_noise(&source, heeler_engine::Space::Rec709);
         Ok(NoiseOut { luma_sigma: est.luma_sigma, chroma_sigma: est.chroma_sigma })
     })
     .await
@@ -14930,6 +15036,7 @@ fn sample_image_blocking(
     input_port: Option<String>,
 ) -> Result<ColorSample, String> {
     let opts = source_opts_of(&graph);
+    let space = working_space_of(&graph);
     let source = preview_source(app, &image_id, opts)?;
     // The curve eyedropper passes its curve node's id and the sample is
     // the graph rendered up to whatever feeds that node, resolved HERE,
@@ -14950,14 +15057,14 @@ fn sample_image_blocking(
                 return Ok(sample);
             }
             if let Some(img) = value.as_image() {
-                let mut sample = sample_patch(img, x, y, radius);
+                let mut sample = sample_patch_in(img, x, y, radius, space);
                 sample.source = term;
                 return Ok(sample);
             }
         }
     }
     let framed = original_with_geometry(&graph, source)?;
-    let mut sample = sample_patch(&framed, x, y, radius);
+    let mut sample = sample_patch_in(&framed, x, y, radius, space);
     sample.source = "original".into();
     Ok(sample)
 }
@@ -15068,6 +15175,9 @@ fn guard_histogram_reference(input: &Arc<ImageBuf>, reference: Option<&Arc<Image
 
 fn chroma_histogram_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: String, node: String) -> Result<Vec<f32>, String> {
     let opts = source_opts_of(&graph);
+    // The strip reads a rendered frame, which leaves the graph in
+    // Rec. 709 numbers whatever the photograph is worked in.
+    let working = heeler_engine::Space::Rec709;
     let source = preview_source(app, &image_id, opts)?;
     let input = render_curve_input(app, &graph, &image_id, &source, opts, &node, "in")?;
     let reference = render_curve_input(app, &graph, &image_id, &source, opts, &node, "ref")?;
@@ -15078,7 +15188,7 @@ fn chroma_histogram_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: S
     let target = g.node(&node).ok_or_else(|| "Recolor node is missing".to_string())?;
     static CACHE: std::sync::OnceLock<Mutex<GuardHistogramCache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(GuardHistogramCache::default())).lock().map_err(|e| e.to_string())?
-        .read(&img, &target.params, |img, params| heeler_engine::chroma_histogram_with_params(img, params).map_err(|e| e.to_string()))
+        .read(&img, &target.params, |img, params| heeler_engine::chroma_histogram_with_params(img, params, working).map_err(|e| e.to_string()))
 }
 
 /// What a curve eyedropper reads where the engine indexes the curve
@@ -15141,7 +15251,7 @@ fn curve_lookup_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: Strin
     let params = g.node(&node).ok_or_else(|| "the node is missing".to_string())?.params.clone();
     static CACHE: std::sync::OnceLock<Mutex<CurveLookupCache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(CurveLookupCache::default()));
-    curve_lookup_in(cache, &img, &params, x, y, kind)
+    curve_lookup_in(cache, &img, &params, x, y, kind, heeler_engine::Space::Rec709)
 }
 
 /// curve_lookup over a picture and the node's params, through `cache`.
@@ -15152,19 +15262,20 @@ fn curve_lookup_in(
     x: f32,
     y: f32,
     kind: &str,
+    space: heeler_engine::Space,
 ) -> Result<CurveLookup, String> {
     let read = |names: &[&str]| -> String {
         names.iter().map(|n| format!("{n}={:?}", params.get(*n).and_then(|v| v.as_f64()))).collect::<Vec<_>>().join(",")
     };
     let key = match kind {
-        "tone" => format!("tone|{}", read(&["smoothing"])),
-        "around" => format!("around|{}", read(&["around_radius", "roi_w", "roi_h"])),
+        "tone" => format!("tone|{}|{}", space.id(), read(&["smoothing"])),
+        "around" => format!("around|{}|{}", space.id(), read(&["around_radius", "roi_w", "roi_h"])),
         other => return Err(format!("no curve lookup named {other}")),
     };
     let field = cache.lock().map_err(|e| e.to_string())?.read(img, key, || match kind {
-        "tone" => (Arc::new(heeler_engine::ops::tone_eq_lookup(params, img)), None),
+        "tone" => (Arc::new(heeler_engine::ops::tone_eq_lookup(params, img, space)), None),
         _ => {
-            let (a, b) = heeler_engine::recolor_around_lookup(params, img);
+            let (a, b) = heeler_engine::recolor_around_lookup(params, img, space);
             (Arc::new(a), Some(Arc::new(b)))
         }
     });
@@ -15211,6 +15322,7 @@ pub(crate) fn sample_mask_patch(mask: &heeler_engine::buffers::MaskBuf, x: f32, 
         g: coverage,
         b: coverage,
         luma_linear: coverage,
+        channels: [coverage; 3],
         source: String::new(),
     }
 }
@@ -19146,6 +19258,7 @@ fn render_preview_attempt(
     // rect is cropped in right after the user's geometry, so the whole
     // expensive tail runs on a few megapixels instead of the sensor.
     let full = full_res == Some(true);
+    let working = working_space_of(&graph);
     // The settle: the whole frame at full resolution, no slice.
     let settle = full && roi.is_none();
     // The Detail Equalizer's band view, "__detaileq__@band@node": that
@@ -19613,7 +19726,9 @@ fn render_preview_attempt(
         let gpu = if gpu_tail.is_some() { gpu_engine() } else { None };
         if let (Some((prefix, tail)), Some(gpu)) = (&gpu_tail, gpu) {
             let prefix_t0 = std::time::Instant::now();
-            let prefix_render = exec.render(&g, prefix, &sources);
+            // In the photograph's own working space, which the tail's
+            // kernels carry on in; the tail's frame leaves it below.
+            let prefix_render = exec.render_working(&g, prefix, &sources);
             let prefix_ms = prefix_t0.elapsed().as_millis();
             if let Ok(prefix_val) = prefix_render {
                 if let Some(prefix_img) = prefix_val.as_image() {
@@ -19651,7 +19766,11 @@ fn render_preview_attempt(
                     match Job::admit(memory::bytes(frame_bytes, gpu_frames, 1, 1).map_err(|e| e.to_string())?, "GPU source, working buffers and readback") {
                         Ok(_gpu_job) => {
                             let tail_t0 = std::time::Instant::now();
-                            let gpu_result = gpu.run_chain_keyed(src_key, &nodes, prefix_img);
+                            let tail_space = heeler_engine::Space::of_graph(&g);
+                            let gpu_result = gpu.run_chain_keyed_in(src_key, &nodes, prefix_img, tail_space).map(|mut out| {
+                                tail_space.leave(&mut out, false);
+                                out
+                            });
                             let tail_ms = tail_t0.elapsed().as_millis();
                             memory::budget().set_external("preview GPU", gpu.cached_bytes());
                             match gpu_result {
@@ -19695,6 +19814,17 @@ fn render_preview_attempt(
         }
         drop(exec);
         result.map_err(|e| e.to_string())?
+    };
+    // A single node's output asked for raw is display-referred (below),
+    // and left the graph as scene light does: back in, and out through
+    // the display curve. Nothing to do for a Rec. 709 photograph.
+    let value = match value {
+        Value::Image(i) if raw_encode == Some(true) && mask_node.is_some() && working != heeler_engine::Space::Rec709 => {
+            let mut own = (*i).clone();
+            working.left_as_display(&mut own);
+            Value::Image(Arc::new(own))
+        }
+        v => v,
     };
     // A mask renders as a grayscale image; a normal render must be an image.
     let gray;
@@ -19746,7 +19876,7 @@ fn render_preview_attempt(
     // and shows the node's output plainly.
     let influenced;
     let image = match (influence.as_ref(), influence_value.as_ref().and_then(|v| v.as_image())) {
-        (Some((mode, _, _)), Some(input)) => match influence_frame_admitted(input, image, *mode)? {
+        (Some((mode, _, _)), Some(input)) => match influence_frame_admitted(input, image, *mode, heeler_engine::Space::Rec709)? {
             Some(buf) => {
                 influenced = std::sync::Arc::new(buf);
                 &influenced
@@ -19758,7 +19888,7 @@ fn render_preview_attempt(
     // The zone map, on the frame as rendered.
     let zoned;
     let image = if zones_view {
-        zoned = std::sync::Arc::new(heeler_engine::zones::zone_map(image, zone_only));
+        zoned = std::sync::Arc::new(heeler_engine::zones::zone_map(image, zone_only, heeler_engine::Space::Rec709));
         &zoned
     } else {
         image
@@ -19779,7 +19909,7 @@ fn render_preview_attempt(
                 ),
                 _ => (x, y),
             });
-            heeler_engine::collision_overlay(image, cv, focus, collision_near)
+            heeler_engine::collision_overlay(image, cv, focus, collision_near, heeler_engine::Space::Rec709)
         })
     {
         Some(buf) => {
@@ -19815,9 +19945,9 @@ fn render_preview_attempt(
     // composites between to_display and to_scene), so it skips the
     // transfer conversion entirely: a second sRGB encode is what made a
     // dragged layer preview brighter than the engine's own composite.
-    // Every frame here is still in the working space, the views' own
-    // marks included, so one conversion shows them all as they were
-    // meant. The mask views are gray and stay sRGB PNGs.
+    // Every frame here is in linear Rec. 709 numbers, as it left the
+    // graph, the views' own marks included, so one conversion shows
+    // them all as they were meant. The mask views are gray and stay sRGB PNGs.
     let frame_space = space;
     let (mime, bytes) = if mask_node.is_some() && !overlay {
         if raw_encode == Some(true) {
@@ -30943,22 +31073,22 @@ mod tests {
         let mut params = std::collections::BTreeMap::new();
         params.insert("around_radius".to_string(), heeler_graph::ParamValue::Number(20.0));
         let cache = Mutex::new(CurveLookupCache::default());
-        let tone = heeler_engine::ops::tone_eq_lookup(&params, &img);
-        let (aa, ab) = heeler_engine::recolor_around_lookup(&params, &img);
+        let tone = heeler_engine::ops::tone_eq_lookup(&params, &img, heeler_engine::Space::Rec709);
+        let (aa, ab) = heeler_engine::recolor_around_lookup(&params, &img, heeler_engine::Space::Rec709);
         let i = 15 * 40 + 39;
-        let got = curve_lookup_in(&cache, &img, &params, 1.0, 0.5, "tone").unwrap();
+        let got = curve_lookup_in(&cache, &img, &params, 1.0, 0.5, "tone", heeler_engine::Space::Rec709).unwrap();
         assert_eq!(got.value, tone[i]);
-        let got = curve_lookup_in(&cache, &img, &params, 1.0, 0.5, "around").unwrap();
+        let got = curve_lookup_in(&cache, &img, &params, 1.0, 0.5, "around", heeler_engine::Space::Rec709).unwrap();
         assert!((got.value - ab[i].atan2(aa[i]).to_degrees().rem_euclid(360.0)).abs() < 1e-4);
         assert!((got.chroma - aa[i].hypot(ab[i])).abs() < 1e-6);
         assert_eq!(cache.lock().unwrap().entries.len(), 2, "one field per kind");
         // Hover moves read the held field; a new reach computes again.
-        curve_lookup_in(&cache, &img, &params, 0.2, 0.2, "around").unwrap();
+        curve_lookup_in(&cache, &img, &params, 0.2, 0.2, "around", heeler_engine::Space::Rec709).unwrap();
         assert_eq!(cache.lock().unwrap().entries.len(), 2);
         params.insert("around_radius".to_string(), heeler_graph::ParamValue::Number(40.0));
-        curve_lookup_in(&cache, &img, &params, 0.2, 0.2, "around").unwrap();
+        curve_lookup_in(&cache, &img, &params, 0.2, 0.2, "around", heeler_engine::Space::Rec709).unwrap();
         assert!(cache.lock().unwrap().entries.iter().any(|(_, k, _)| k.contains("Some(40.0)")));
-        assert!(curve_lookup_in(&cache, &img, &params, 0.2, 0.2, "luma").is_err());
+        assert!(curve_lookup_in(&cache, &img, &params, 0.2, 0.2, "luma", heeler_engine::Space::Rec709).is_err());
     }
 
     #[test]
@@ -30990,7 +31120,7 @@ mod tests {
         let ev = (actual.as_image().unwrap().data[1] / input.data[1]).log2();
         assert!(ev.abs() < 0.001, "the gray input is unchanged");
         let selected = guard_histogram_reference(&input, Some(&reference));
-        let hist = heeler_engine::chroma_histogram_with_params(&selected, &node.params).unwrap();
+        let hist = heeler_engine::chroma_histogram_with_params(&selected, &node.params, heeler_engine::Space::Rec709).unwrap();
         let reach: f32 = hist.iter().enumerate().map(|(i, v)| v * heeler_engine::guard_gate((i as f32 + 0.5) * heeler_engine::GUARD_HIST_MAX / hist.len() as f32, 10.0)).sum();
         assert!(reach < 0.001, "the strip must agree that gray pixels were protected: {reach}");
     }
@@ -36569,6 +36699,35 @@ mod tests {
         assert!(export_chart_to(&base, "no-such-chart", &dest).is_err());
     }
 
+    /// A preset made in Rec. 2020 lists with its tag; one that names
+    /// Rec. 709, or nothing, or is not a preset, lists with none.
+    #[test]
+    fn a_preset_lists_the_working_space_it_was_made_in() {
+        assert_eq!(preset_space_tag(r#"{"schema":1,"name":"W","nodes":[],"wires":[],"space":"rec2020"}"#).as_deref(), Some("rec2020"));
+        assert_eq!(preset_space_tag(r#"{"schema":1,"name":"N","nodes":[],"wires":[],"space":"rec709"}"#), None);
+        assert_eq!(preset_space_tag(r#"{"schema":1,"name":"N","nodes":[],"wires":[]}"#), None);
+        assert_eq!(preset_space_tag("not a preset"), None);
+        // A node's own `space` (a Source's display or scene) is not the tag.
+        assert_eq!(preset_space_tag("schema: 1\nname: N\nnodes:\n  - id: src\nspace: rec2020\n"), None);
+        let mut wide: serde_json::Value = serde_json::from_str(&preset_json("Wide")).unwrap();
+        wide["space"] = serde_json::json!("rec2020");
+        let wide = serde_json::to_string(&wide).unwrap();
+        let (_, vetted) = vet_preset(&wide).unwrap();
+        let yaml = preset_yaml(&vetted);
+        assert!(yaml.contains("\nspace: rec2020\n"), "{yaml}");
+        assert_eq!(preset_space_tag(&yaml).as_deref(), Some("rec2020"));
+        assert_eq!(parse_preset_text(&yaml).unwrap()["space"], serde_json::json!("rec2020"), "the file reads back with its tag");
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("presets");
+        save_preset_file(&base, "", "Wide", &wide).unwrap();
+        save_preset_file(&base, "", "Narrow", &preset_json("Narrow")).unwrap();
+        let listed = list_user_presets(&base);
+        let tag = |name: &str| listed.iter().find(|e| e.name == name).unwrap().space.clone();
+        assert_eq!(tag("Wide").as_deref(), Some("rec2020"));
+        assert_eq!(tag("Narrow"), None);
+        assert!(builtin_entries().unwrap().iter().all(|e| e.space.is_none()), "the built-ins were made in Rec. 709");
+    }
+
     #[test]
     fn preset_list_covers_both_roots_categories_sorting_and_junk() {
         let root = tempfile::tempdir().unwrap();
@@ -37346,6 +37505,106 @@ mod tests {
         assert_eq!(fnv1a64(&encoded), 3_157_796_139_334_150_032, "accepted default export bytes changed");
     }
 
+    /// The Source's working space reaches the engine's graph, which
+    /// brings the decoded Rec. 709 picture into it; a photograph that
+    /// names none, or names Rec. 709, builds the graph it always did.
+    /// Layer via Copy and Bake Warp keep the Finish stack's
+    /// display-encoded pixels in a file a File node brings back in
+    /// through the display curve. On a photograph worked in Rec. 2020
+    /// the bake's renders leave through that curve too, so the file
+    /// enters as the picture it was; through the linear matrix it would
+    /// come back another color.
+    #[test]
+    fn a_display_bake_leaves_as_its_file_comes_back() {
+        use heeler_engine::Space;
+        let mut src_params = HashMap::new();
+        src_params.insert(heeler_engine::WORKING_SPACE_PARAM.to_string(), serde_json::json!("rec2020"));
+        let ui = UiGraph {
+            graph_id: "display_bake".into(),
+            nodes: vec![
+                UiNode { id: "src".into(), node_type: "heeler.image_source".into(), enabled: true, params: src_params },
+                UiNode { id: "td".into(), node_type: "heeler.to_display".into(), enabled: true, params: HashMap::new() },
+            ],
+            connections: vec![UiConnection { from: ("src".into(), "out".into()), to: ("td".into(), "in".into()) }],
+        };
+        let g = build_graph(&ui, &Registry::builtin()).unwrap();
+        let image = Arc::new(ImageBuf::filled(4, 4, [0.6, 0.2, 0.1, 1.0]));
+        let sources = HashMap::from([("src".to_string(), SourceImage { image, version: 1, measured: false })]);
+        let mut exec = Executor::new();
+        let held = exec.render_working(&g, "td", &sources).unwrap().as_image().unwrap().pixel(1, 1);
+        let ids = ["td".to_string()];
+        let back = |display: bool, exec: &mut Executor| {
+            let values = render_watched(exec, &g, &ids, &sources, None, display).unwrap();
+            let mut out = values[0].0.as_ref().unwrap().as_image().unwrap().as_ref().clone();
+            Space::Rec2020.enter(&mut out, true);
+            out.pixel(1, 1)
+        };
+        let kept = back(true, &mut exec);
+        for c in 0..3 {
+            assert!((kept[c] - held[c]).abs() < 1e-5, "{kept:?} against {held:?}");
+        }
+        let linear = back(false, &mut exec);
+        assert!((0..3).any(|c| (linear[c] - held[c]).abs() > 1e-3), "{linear:?} against {held:?}");
+    }
+
+    #[test]
+    fn the_sources_working_space_reaches_the_engine() {
+        use heeler_engine::Space;
+        let registry = Registry::builtin();
+        let mut ui = ui_graph();
+        ui.nodes.truncate(2);
+        ui.connections.truncate(1);
+        ui.nodes[1].params.insert("exposure".into(), serde_json::json!(0.0));
+        // A look group runs as a Source and names no space; it does not answer for the photograph.
+        ui.nodes.insert(0, UiNode { id: "look".into(), node_type: "heeler.group".into(), enabled: true, params: HashMap::new() });
+        let plain = build_graph(&ui, &registry).unwrap();
+        // The Source declares the param, and its default never reaches
+        // the engine: a photograph that names none keeps its keys.
+        assert!(registry.get("heeler.image_source").unwrap().params.iter().any(|p| p.name == heeler_engine::WORKING_SPACE_PARAM));
+        assert!(plain.node("src").unwrap().params.get(heeler_engine::WORKING_SPACE_PARAM).is_none());
+        assert!(plain.node("look").unwrap().params.get(heeler_engine::WORKING_SPACE_PARAM).is_none());
+        let mut said = ui.clone();
+        said.nodes[1].params.insert(heeler_engine::WORKING_SPACE_PARAM.into(), serde_json::json!("rec709"));
+        let named = build_graph(&said, &registry).unwrap();
+        assert!(named.node("src").unwrap().params.get(heeler_engine::WORKING_SPACE_PARAM).is_none());
+        let image = Arc::new(ImageBuf::filled(4, 4, [0.6, 0.2, 0.1, 1.0]));
+        let sources: HashMap<String, SourceImage> =
+            ["src", "look"].into_iter().map(|id| (id.to_string(), SourceImage { image: image.clone(), version: 1, measured: false })).collect();
+        assert_eq!(Executor::key_of(&plain, "e", &sources).unwrap(), Executor::key_of(&named, "e", &sources).unwrap());
+
+        said.nodes[1].params.insert(heeler_engine::WORKING_SPACE_PARAM.into(), serde_json::json!("rec2020"));
+        assert_eq!(working_space_of(&said), Space::Rec2020);
+        let wide = build_graph(&said, &registry).unwrap();
+        assert_eq!(Space::of_graph(&wide), Space::Rec2020);
+        assert!(wide.node("look").unwrap().params.get(heeler_engine::WORKING_SPACE_PARAM).is_none());
+        assert_ne!(Executor::key_of(&plain, "e", &sources).unwrap(), Executor::key_of(&wide, "e", &sources).unwrap());
+        // Worked in Rec. 2020's numbers, and the same color.
+        let held = Executor::new().render_working(&wide, "e", &sources).unwrap().as_image().unwrap().pixel(1, 1);
+        let want = Space::Rec2020.from_rec709([0.6, 0.2, 0.1]);
+        for c in 0..3 {
+            assert!((held[c] - want[c]).abs() < 1e-6, "{held:?} against {want:?}");
+        }
+        assert!((held[0] - 0.6).abs() > 0.05);
+        // What an export is handed is in Rec. 709 numbers again, so the
+        // encoders, which take those, write the picture a Rec. 709
+        // photograph's export writes.
+        let out = render_export(&said, image.clone(), &HashMap::new()).unwrap();
+        let px = out.pixel(1, 1);
+        for (c, want) in [0.6f32, 0.2, 0.1].into_iter().enumerate() {
+            assert!((px[c] - want).abs() < 2e-6, "{px:?}");
+        }
+        let narrow_out = render_export(&ui, image.clone(), &HashMap::new()).unwrap();
+        for space in heeler_io::OutputSpace::ALL {
+            let read = |img: &ImageBuf| heeler_io::decode_bytes(&heeler_io::encode_png16_in(img, space).unwrap()).unwrap().pixel(1, 1);
+            let (a, b) = (read(&narrow_out), read(&out));
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-4, "{space:?}: {a:?} against {b:?}");
+            }
+        }
+        let narrow = render_export(&ui, image, &HashMap::new()).unwrap().pixel(1, 1);
+        assert_eq!([narrow[0], narrow[1], narrow[2]], [0.6, 0.2, 0.1]);
+    }
+
     #[test]
     fn source_opts_parse_from_the_ui_graph_with_camera_defaults() {
         let mut ui = ui_graph();
@@ -37378,6 +37637,44 @@ mod tests {
             source_cache_key("img", source_opts_of(&ui)),
             source_cache_key("img", heeler_io::RawSourceOpts::default())
         );
+    }
+
+    /// A photograph edited in Rec. 2020 is developed wide, and keyed apart;
+    /// one that names Rec. 709, or nothing, develops and keys as before.
+    #[test]
+    fn the_working_space_chooses_a_wide_develop() {
+        let ui = ui_graph();
+        assert!(!source_opts_of(&ui).wide);
+        let named = |id: &str| {
+            let mut g = ui.clone();
+            g.nodes[0].params.insert(heeler_engine::WORKING_SPACE_PARAM.into(), serde_json::json!(id));
+            g
+        };
+        assert!(!source_opts_of(&named("rec709")).wide);
+        assert!(source_opts_of(&named("rec2020")).wide);
+        let narrow = heeler_io::RawSourceOpts::default();
+        assert_eq!(source_cache_key("img", narrow), "img|wb1|mat1|hl2|dq-1|cs60", "an sRGB develop keeps its key");
+        assert_ne!(source_cache_key("img", source_opts_of(&named("rec2020"))), source_cache_key("img", narrow));
+    }
+
+    /// A sample keeps r, g and b as Rec. 709 numbers, which every color
+    /// picker reads, and carries the photograph's own numbers beside them
+    /// for the red, green and blue curves, which act on those.
+    #[test]
+    fn a_sample_carries_the_working_space_channels_beside_rec709s() {
+        let mut img = ImageBuf::new(1, 1);
+        img.data.copy_from_slice(&[0.6, 0.2, 0.1, 1.0]);
+        let narrow = sample_patch(&img, 0.5, 0.5, 0.0);
+        assert_eq!(narrow.channels, [0.6, 0.2, 0.1]);
+        let wide = sample_patch_in(&img, 0.5, 0.5, 0.0, heeler_engine::Space::Rec2020);
+        assert_eq!([wide.r, wide.g, wide.b], [narrow.r, narrow.g, narrow.b]);
+        assert_eq!(wide.luma_linear, narrow.luma_linear);
+        let want = heeler_engine::Space::Rec2020.from_rec709([0.6, 0.2, 0.1]);
+        for c in 0..3 {
+            assert!((wide.channels[c] - want[c]).abs() < 1e-6, "{:?}", wide.channels);
+        }
+        // Rec. 2020's red is less than Rec. 709's for the same color.
+        assert!(wide.channels[0] < 0.6);
     }
 
     #[test]

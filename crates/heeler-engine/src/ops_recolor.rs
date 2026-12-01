@@ -48,7 +48,10 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, ImageBuf, Value};
+use crate::buffers::{ImageBuf, Value};
+#[cfg(test)]
+use crate::buffers::luma;
+#[cfg(test)]
 use crate::color::{linear_to_oklab, oklab_to_linear};
 use crate::executor::EngineError;
 use crate::ops::{box_blur_pass, eval_eq_points, image_input, p, parse_eq_points, EqPoint};
@@ -598,8 +601,8 @@ pub const GUARD_HIST_MAX: f32 = 0.5;
 /// the reach it reports is read from (2026-10-08: a whole Hue>Lum
 /// curve at -2 left a muted dusk scene 0.11 stops darker at guard 10,
 /// with nothing on screen to say why). Empty for an empty picture.
-pub fn chroma_histogram(img: &ImageBuf) -> Vec<f32> {
-    crate::memory::or_unwind(chroma_histogram_with_params(img, &Default::default()))
+pub fn chroma_histogram(img: &ImageBuf, space: crate::Space) -> Vec<f32> {
+    crate::memory::or_unwind(chroma_histogram_with_params(img, &Default::default(), space))
 }
 
 /// The same lookup field and frame-relative smoothing as Recolor's
@@ -607,7 +610,8 @@ pub fn chroma_histogram(img: &ImageBuf) -> Vec<f32> {
 pub fn chroma_histogram_with_params(
     img: &ImageBuf,
     params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>,
-) -> Result<Vec<f32>, crate::memory::MemoryError> {
+    space: crate::Space,
+    ) -> Result<Vec<f32>, crate::memory::MemoryError> {
     let (w, h) = (img.width, img.height);
     let n = w * h;
     if n == 0 { return Ok(Vec::new()); }
@@ -618,7 +622,7 @@ pub fn chroma_histogram_with_params(
         use rayon::prelude::*;
         la.par_iter_mut().zip(lb.par_iter_mut()).zip(img.data.par_chunks_exact(4))
             .for_each(|((a, b), px)| {
-                let lab = linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+                let lab = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
                 *a = lab[1]; *b = lab[2];
             });
     }
@@ -637,7 +641,7 @@ pub fn chroma_histogram_with_params(
         for x in (0..w).step_by(step) {
             let i = y * w + x;
             let d = &img.data[i * 4..i * 4 + 3];
-            let lab = linear_to_oklab(d[0].max(0.0), d[1].max(0.0), d[2].max(0.0));
+            let lab = space.to_oklab(d[0].max(0.0), d[1].max(0.0), d[2].max(0.0));
             let raw = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
             let c = raw.min((la[i] * la[i] + lb[i] * lb[i]).sqrt());
             let b = ((c / GUARD_HIST_MAX * GUARD_HIST_BINS as f32) as usize).min(GUARD_HIST_BINS - 1);
@@ -676,14 +680,15 @@ fn around_field(
 pub fn recolor_around_lookup(
     params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>,
     src: &ImageBuf,
-) -> (Vec<f32>, Vec<f32>) {
+    space: crate::Space,
+    ) -> (Vec<f32>, Vec<f32>) {
     let (w, h) = (src.width, src.height);
     let mut ua = vec![0.0f32; w * h];
     let mut ub = vec![0.0f32; w * h];
     {
         use rayon::prelude::*;
         ua.par_iter_mut().zip(ub.par_iter_mut()).zip(src.data.par_chunks_exact(4)).for_each(|((a, b), px)| {
-            let lab = linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+            let lab = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
             *a = lab[1];
             *b = lab[2];
         });
@@ -716,6 +721,7 @@ pub(crate) fn recolor_reach(node: &Node, w: usize, h: usize) -> usize {
 }
 
 pub(crate) fn recolor(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let json = node.params.get("curves").and_then(|v| v.as_str()).unwrap_or("");
     let curves = Curves::parse(json);
@@ -826,11 +832,11 @@ pub(crate) fn recolor(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
                     // The picture's own OkLab: L for the lum index and the
                     // apply pass, a,b for the apply pass (the pixel keeps
                     // its own chroma; only the LOOKUP reads the reference).
-                    let own = linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+                    let own = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
                     rl[i] = own[0];
                     rua[i] = own[1];
                     rub[i] = own[2];
-                    let lab = linear_to_oklab(rx[0].max(0.0), rx[1].max(0.0), rx[2].max(0.0));
+                    let lab = space.to_oklab(rx[0].max(0.0), rx[1].max(0.0), rx[2].max(0.0));
                     ra[i] = lab[1];
                     rb[i] = lab[2];
                 }
@@ -864,7 +870,7 @@ pub(crate) fn recolor(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
             let chroma_idx = (la[i] * la[i] + lb[i] * lb[i]).sqrt();
             let hue_idx = lb[i].atan2(la[i]).to_degrees().rem_euclid(360.0);
             let sat_idx = (chroma_idx / C_FULL * 100.0).clamp(0.0, 100.0);
-            let ev_idx = (luma(s[0], s[1], s[2]).max(1e-7) / 0.18).log2().clamp(-8.0, 6.0);
+            let ev_idx = (space.luma(s[0], s[1], s[2]).max(1e-7) / 0.18).log2().clamp(-8.0, 6.0);
             // Every row folds into one set of terms. The hue-indexed
             // rows are gated (neutrals have no hue to read; the
             // Around row by its SURROUNDINGS' chroma); the sat, lum
@@ -880,7 +886,7 @@ pub(crate) fn recolor(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
                 (ua[i] * ua[i] + ub[i] * ub[i]).sqrt()
             } else {
                 let px = &hue_ref.data[i * 4..i * 4 + 3];
-                let lab = linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+                let lab = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
                 (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
             };
             let hue_gate = gate_of(chroma_idx.min(raw_chroma));
@@ -963,7 +969,7 @@ pub(crate) fn recolor(node: &Node, inputs: &[(String, Value)]) -> Result<Value, 
             // Then the exposure multiply in LINEAR light, after the
             // conversion, so chromaticity survives it and a saved
             // hue/sat/lum graph renders bit for bit as it always did.
-            let rgb = oklab_to_linear([l1, a1, b1]);
+            let rgb = space.from_oklab([l1, a1, b1]);
             o[0] = rgb[0].max(0.0) * gain;
             o[1] = rgb[1].max(0.0) * gain;
             o[2] = rgb[2].max(0.0) * gain;
@@ -1458,7 +1464,7 @@ mod tests {
             node.params.insert("smoothing".into(), heeler_graph::ParamValue::Number(smoothing));
             for guard in [10.0, 50.0] {
                 node.params.insert("neutral_guard".into(), heeler_graph::ParamValue::Number(guard));
-                let hist = chroma_histogram_with_params(&img, &node.params).unwrap();
+                let hist = chroma_histogram_with_params(&img, &node.params, crate::Space::Rec709).unwrap();
                 let predicted: f32 = hist.iter().enumerate().map(|(i, v)| v * guard_gate((i as f32 + 0.5) * GUARD_HIST_MAX / GUARD_HIST_BINS as f32, guard as f32)).sum();
                 let out = run_on(&node, img.clone()).unwrap();
                 let measured: f32 = img.data.chunks_exact(4).zip(out.as_image().unwrap().data.chunks_exact(4))
@@ -1480,12 +1486,12 @@ mod tests {
         for (x, c) in [gray, gray, gray, vivid].iter().enumerate() {
             img.data[x * 4..x * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 1.0]);
         }
-        let h = chroma_histogram(&img);
+        let h = chroma_histogram(&img, crate::Space::Rec709);
         assert_eq!(h.len(), GUARD_HIST_BINS);
         assert!((h.iter().sum::<f32>() - 1.0).abs() < 1e-6);
         assert!((h[0] - 0.75).abs() < 1e-6, "three grays in the first bin");
         assert!((h.iter().skip(100).sum::<f32>() - 0.25).abs() < 1e-6, "vivid chroma retains its gate above 0.1");
-        assert!(chroma_histogram(&ImageBuf::new(0, 0)).is_empty());
+        assert!(chroma_histogram(&ImageBuf::new(0, 0), crate::Space::Rec709).is_empty());
         // The op moves exactly what the gate admits: a Hue>Lum curve at
         // -2 across the wheel on a pixel of each strength.
         let mut node = make_node("heeler.recolor");
@@ -1519,7 +1525,7 @@ mod tests {
         crate::ops::test_util::set_num(&mut node, "around_radius", 20.0);
         let out = run_on(&node, img.clone()).unwrap();
         let out = out.as_image().unwrap();
-        let (aa, ab) = recolor_around_lookup(&node.params, &img);
+        let (aa, ab) = recolor_around_lookup(&node.params, &img, crate::Space::Rec709);
         let gain_of = |before: &[f32], after: &[f32]| (after[1] / before[1]).log2();
         for (x, y) in [(40usize, 30usize), (10, 10), (70, 50), (35, 25)] {
             let i = y * w + x;

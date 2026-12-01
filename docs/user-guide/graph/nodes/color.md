@@ -219,6 +219,7 @@ A `.cube` look-up table from disk, applied to the display-encoded picture.
 
 - **Menu:** Color > Looks > 3D LUT.
 - **Ports:** rgb in, mask in, rgb out.
-- **Path** and **Amount**.
+- **Path**, **Amount** and **Built for**.
+- **Built for** is the encoding the file expects, as its maker states: **sRGB** (the default, and what most creative LUTs are made against), **Display P3** or **ACEScct**. A LUT built for sRGB keeps every color inside sRGB, so the wider colors of a photograph worked in Rec. 2020 reach the export only through a LUT built for Display P3 or ACEScct.
 
 Film emulations and grades from elsewhere. The graph's own color branches can be baked to a LUT from the context menu.

@@ -8,6 +8,15 @@
 //! the tone profile does around its curve. `amount` blends in scene
 //! space afterwards.
 //!
+//! Built for: the encoding the LUT's file expects. sRGB, the default
+//! and what nearly every creative LUT is made against, is the sRGB
+//! curve on Rec. 709 primaries, so a color past sRGB reaches the cube's
+//! edge and comes back inside it. Display P3 (the sRGB curve on P3's
+//! primaries) and ACEScct (AP1 primaries, a log curve) are the wider
+//! encodings LUTs are made for, and hold what a photograph worked in
+//! Rec. 2020 carries past sRGB. The node runs on Rec. 709 numbers (ops.rs's
+//! in_rec709), so a wider encoding is one matrix from them and one back.
+//!
 //! The file rides as a PATH parameter, not embedded data: a 33³ LUT is
 //! four hundred kilobytes and a graph file should not carry it. The
 //! parsed table is cached per path and reloaded when the file's mtime
@@ -26,7 +35,7 @@ use heeler_graph::Node;
 
 use crate::buffers::Value;
 use crate::executor::EngineError;
-use crate::ops::{image_input, invalid_param, map_rgb, p, to_display, to_scene};
+use crate::ops::{choice, image_input, invalid_param, map_rgb, p, to_display, to_scene};
 
 pub struct Lut3d {
     pub title: String,
@@ -171,6 +180,10 @@ pub(crate) fn lut(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
         return Ok(Value::Image(src.clone()));
     }
     let table = cached(&path).map_err(|e| invalid_param(node, "path", e))?;
+    let built_for = choice(node, "built_for")?;
+    if built_for != "srgb" {
+        return Ok(Value::Image(Arc::new(wide_lut(src, &table, &built_for, amount))));
+    }
     let out = map_rgb(src, |r, g, b| {
         let enc = [to_display(r.max(0.0)), to_display(g.max(0.0)), to_display(b.max(0.0))];
         let looked = table.sample(enc);
@@ -183,6 +196,31 @@ pub(crate) fn lut(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
         o
     });
     Ok(Value::Image(Arc::new(out)))
+}
+
+/// A LUT built for a wider encoding: the Rec. 709 numbers into its
+/// primaries and curve (nothing clamped, the lookup holds them to the
+/// cube), looked up, and back. A curve that ends at 1 (Display P3's)
+/// has its answer held to 0..1 as the sRGB path does; ACEScct's runs
+/// past 1 and is read as it is.
+fn wide_lut(src: &crate::ImageBuf, table: &Lut3d, built_for: &str, amount: f32) -> crate::ImageBuf {
+    use crate::ops_advanced::{color_space, gamut_matrix, mat_vec, Transfer, GAMUT_709};
+    let (gamut, transfer) = color_space(built_for);
+    let into = gamut_matrix(&GAMUT_709, gamut);
+    let back = gamut_matrix(gamut, &GAMUT_709);
+    let bounded = transfer == Transfer::Srgb;
+    map_rgb(src, |r, g, b| {
+        let lin = mat_vec(&into, [r as f64, g as f64, b as f64]);
+        let enc = lin.map(|v| transfer.encode(v) as f32);
+        let looked = table.sample(enc).map(|v| if bounded { v.clamp(0.0, 1.0) } else { v });
+        let out = mat_vec(&back, looked.map(|v| transfer.decode(v as f64)));
+        let orig = [r, g, b];
+        std::array::from_fn(|c| {
+            let v = out[c] as f32;
+            let v = if v.is_finite() { v } else { 0.0 };
+            orig[c] + (v - orig[c]) * amount
+        })
+    })
 }
 
 #[cfg(test)]
@@ -228,6 +266,54 @@ mod tests {
             for c in 0..3 {
                 assert!((out[c] - v[c]).abs() < 1e-5, "{v:?} -> {out:?}");
             }
+        }
+    }
+
+    /// An identity .cube written to disk under a name of its own.
+    fn identity_on_disk(name: &str) -> String {
+        let dir = std::env::temp_dir().join("heeler-lut-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, identity_cube(17)).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_lut_built_for_a_wider_encoding_keeps_the_colors_past_srgb() {
+        let path = identity_on_disk("built-for.cube");
+        // Display P3's red, which sRGB cannot hold (green and blue below
+        // zero as Rec. 709 numbers), and Rec. 2020's green, which Display P3
+        // cannot hold either.
+        let p3_red = [1.2249, -0.0420, -0.0196];
+        let green_2020 = [-0.5876, 1.1329, -0.1006];
+        let mut img = ImageBuf::new(3, 1);
+        img.data.copy_from_slice(&[p3_red[0], p3_red[1], p3_red[2], 1.0, green_2020[0], green_2020[1], green_2020[2], 1.0, 0.18, 0.18, 0.18, 1.0]);
+        let run = |built_for: &str| {
+            let mut node = make_node("heeler.lut");
+            set_text(&mut node, "path", &path);
+            set_text(&mut node, "built_for", built_for);
+            run_on(&node, img.clone()).unwrap().as_image().unwrap().data.clone()
+        };
+        // Built for sRGB, an identity LUT still cuts what sRGB cannot hold.
+        let srgb = run("srgb");
+        assert!(srgb[..3].iter().all(|v| *v >= 0.0 && *v <= 1.0), "{srgb:?}");
+        // Built for Display P3, P3's red comes back as it went in.
+        let p3 = run("display_p3");
+        for c in 0..3 {
+            assert!((p3[c] - p3_red[c]).abs() < 2e-3, "{p3:?}");
+        }
+        assert!(p3[1] < -0.03, "{p3:?}");
+        // Built for ACEScct, Rec. 2020's green does too.
+        let cct = run("acescct");
+        for c in 0..3 {
+            assert!((cct[4 + c] - green_2020[c]).abs() < 5e-3, "{cct:?}");
+        }
+        // A gray is a gray whatever the file was built for, and alpha passes.
+        for out in [&srgb, &p3, &cct] {
+            for c in 8..11 {
+                assert!((out[c] - 0.18).abs() < 2e-3, "{out:?}");
+            }
+            assert_eq!(out[3], 1.0);
         }
     }
 

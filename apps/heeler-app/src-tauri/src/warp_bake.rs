@@ -539,7 +539,7 @@ fn a_canceled_bake_writes_nothing_at_every_stage() {
             vec![STAGE_CUT, STAGE_SAVE],
         );
         let total = watch.total();
-        let answer = render_watched(&mut Executor::new(), &g, &ports, &sources, Some(&watch)).and_then(|values| warp_bake_keep(dir, &before, carrier, values, &watch));
+        let answer = render_watched(&mut Executor::new(), &g, &ports, &sources, Some(&watch), true).and_then(|values| warp_bake_keep(dir, &before, carrier, values, &watch));
         let seen = seen.lock().unwrap().clone();
         (answer, seen, total)
     };

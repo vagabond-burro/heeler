@@ -350,6 +350,7 @@ pub(crate) fn median_pct(node: &Node) -> f32 {
 /// exact rank otherwise, and at 0 and 100 the exact minimum and maximum
 /// (the extreme filter Morphology runs). Alpha passes through.
 pub(crate) fn median(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let (w, h) = (src.width, src.height);
     let half = median_half(node, w, h);
@@ -368,7 +369,7 @@ pub(crate) fn median(node: &Node, inputs: &[(String, Value)]) -> Result<Value, E
         }
         return Ok(Value::Image(Arc::new(out)));
     }
-    let keys: Vec<u16> = src.data.par_chunks(4).map(|px| picture_key(rankable(crate::buffers::luma(px[0], px[1], px[2])))).collect();
+    let keys: Vec<u16> = src.data.par_chunks(4).map(|px| picture_key(rankable(space.luma(px[0], px[1], px[2])))).collect();
     let widths = disc_widths(half);
     // The disc's offsets nearest the center first, so the pixel taken
     // out of the rank's bin is the closest one.
@@ -633,6 +634,7 @@ fn key_distance(c: [f32; 2], k: [f32; 2]) -> f32 {
 /// picture; to make the matte the picture's alpha, Alpha Association's
 /// Replace.
 pub(crate) fn chroma_key(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let k = key_chroma(node);
     let tol = chroma_setting(node, "tolerance", 0.05);
@@ -641,7 +643,7 @@ pub(crate) fn chroma_key(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
         .data
         .par_chunks(4)
         .map(|px| {
-            let lab = crate::color::linear_to_oklab(px[0], px[1], px[2]);
+            let lab = space.to_oklab(px[0], px[1], px[2]);
             let d = key_distance([lab[1], lab[2]], k);
             unit(if soft <= 1e-6 { if d > tol { 1.0 } else { 0.0 } } else { (d - tol) / soft })
         })
@@ -658,6 +660,7 @@ pub(crate) fn chroma_key(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
 /// color as Chroma Key's; Spill 0 hands the picture through. Alpha
 /// passes through. Pixel-local.
 pub(crate) fn chroma_key_despill(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let spill = chroma_setting(node, "spill", 1.0);
     let k = key_chroma(node);
@@ -671,11 +674,11 @@ pub(crate) fn chroma_key_despill(node: &Node, inputs: &[(String, Value)]) -> Res
         if !(px[0].is_finite() && px[1].is_finite() && px[2].is_finite()) {
             return;
         }
-        let lab = crate::color::linear_to_oklab(px[0], px[1], px[2]);
+        let lab = space.to_oklab(px[0], px[1], px[2]);
         let along = lab[1] * u[0] + lab[2] * u[1];
         if along > 0.0 {
             let cut = spill * along;
-            let rgb = crate::color::oklab_to_linear([lab[0], lab[1] - cut * u[0], lab[2] - cut * u[1]]);
+            let rgb = space.from_oklab([lab[0], lab[1] - cut * u[0], lab[2] - cut * u[1]]);
             px[..3].copy_from_slice(&rgb);
         }
     });
@@ -764,13 +767,13 @@ pub fn depth_normals_reach() -> f64 {
 // Explicit Color Transform
 // ---------------------------------------------------------------------
 
-type Mat3 = [[f64; 3]; 3];
+pub(crate) type Mat3 = [[f64; 3]; 3];
 
 fn mat_mul(a: &Mat3, b: &Mat3) -> Mat3 {
     std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
 }
 
-fn mat_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn mat_vec(m: &Mat3, v: [f64; 3]) -> [f64; 3] {
     m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
 }
 
@@ -791,7 +794,7 @@ fn mat_inv(m: &Mat3) -> Mat3 {
 /// CIE xy chromaticities of an RGB encoding's primaries and white: the
 /// published values, the same ones heeler-io's input_color reads files
 /// by (REC709, REC2020, ACES_AP1, ACES_AP0), with Display P3's.
-struct Gamut {
+pub(crate) struct Gamut {
     red: [f64; 2],
     green: [f64; 2],
     blue: [f64; 2],
@@ -801,7 +804,7 @@ struct Gamut {
 const D65: [f64; 2] = [0.3127, 0.3290];
 /// The ACES white, near D60.
 const ACES_WHITE: [f64; 2] = [0.32168, 0.33767];
-const GAMUT_709: Gamut = Gamut { red: [0.64, 0.33], green: [0.30, 0.60], blue: [0.15, 0.06], white: D65 };
+pub(crate) const GAMUT_709: Gamut = Gamut { red: [0.64, 0.33], green: [0.30, 0.60], blue: [0.15, 0.06], white: D65 };
 const GAMUT_2020: Gamut = Gamut { red: [0.708, 0.292], green: [0.170, 0.797], blue: [0.131, 0.046], white: D65 };
 const GAMUT_P3: Gamut = Gamut { red: [0.680, 0.320], green: [0.265, 0.690], blue: [0.150, 0.060], white: D65 };
 const GAMUT_AP1: Gamut = Gamut { red: [0.713, 0.293], green: [0.165, 0.830], blue: [0.128, 0.044], white: ACES_WHITE };
@@ -840,7 +843,7 @@ fn bradford(from: [f64; 2], to: [f64; 2]) -> Mat3 {
 
 /// How an encoding's numbers relate to light.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Transfer {
+pub(crate) enum Transfer {
     Linear,
     /// The sRGB curve (IEC 61966-2-1), Display P3's too: a straight
     /// segment through zero (so negatives map and map back) and a 2.4
@@ -858,7 +861,7 @@ const CCT_B: f64 = 0.072_905_534_195_835_5;
 
 impl Transfer {
     /// Encoded value to linear light.
-    fn decode(self, v: f64) -> f64 {
+    pub(crate) fn decode(self, v: f64) -> f64 {
         match self {
             Transfer::Linear => v,
             Transfer::Srgb => {
@@ -874,7 +877,7 @@ impl Transfer {
         }
     }
     /// Linear light to the encoded value.
-    fn encode(self, v: f64) -> f64 {
+    pub(crate) fn encode(self, v: f64) -> f64 {
         match self {
             Transfer::Linear => v,
             Transfer::Srgb => {
@@ -888,7 +891,7 @@ impl Transfer {
 }
 
 /// The declared spaces: a gamut and a transfer each.
-fn color_space(name: &str) -> (&'static Gamut, Transfer) {
+pub(crate) fn color_space(name: &str) -> (&'static Gamut, Transfer) {
     match name {
         "srgb" => (&GAMUT_709, Transfer::Srgb),
         "linear_rec2020" => (&GAMUT_2020, Transfer::Linear),
@@ -902,16 +905,28 @@ fn color_space(name: &str) -> (&'static Gamut, Transfer) {
     }
 }
 
+/// A declared space as a node in a photograph reads it: "linear_rec709",
+/// the working space, is the photograph's own primaries, so in a
+/// photograph worked in Rec. 2020 it names the Rec. 2020 numbers the
+/// wires carry there.
+fn declared_space(name: &str, working: crate::Space) -> (&'static Gamut, Transfer) {
+    match (name, working) {
+        ("linear_rec709", crate::Space::Rec2020) => (&GAMUT_2020, Transfer::Linear),
+        _ => color_space(name),
+    }
+}
+
 /// The linear-to-linear matrix from one gamut to another: to XYZ under
 /// the source white, Bradford to the destination white, out of XYZ.
-fn gamut_matrix(from: &Gamut, to: &Gamut) -> Mat3 {
+pub(crate) fn gamut_matrix(from: &Gamut, to: &Gamut) -> Mat3 {
     mat_mul(&mat_inv(&to.to_xyz()), &mat_mul(&bradford(from.white, to.white), &from.to_xyz()))
 }
 
 /// Explicit Color Transform (heeler.color_transform): the picture's
 /// numbers reinterpreted from one declared color space and re-encoded
-/// in another, exactly. Heeler's wires carry linear Rec. 709 / sRGB
-/// primaries at D65 (the working space); this node is for the places a
+/// in another, exactly. Heeler's wires carry the working space, linear
+/// Rec. 709 / sRGB primaries at D65 (or Rec. 2020's, in a photograph
+/// worked in Rec. 2020, where Linear Rec. 709 names those); this node is for the places a
 /// recipe needs the numbers in another space for a while (a grade in
 /// ACEScct, a LUT built for Rec. 2020 or Display P3) and back again.
 ///
@@ -938,8 +953,9 @@ pub(crate) fn color_transform(node: &Node, inputs: &[(String, Value)]) -> Result
     if from == to {
         return Ok(Value::Image(src.clone()));
     }
-    let (g_from, t_from) = color_space(&from);
-    let (g_to, t_to) = color_space(&to);
+    let working = crate::Space::of(node);
+    let (g_from, t_from) = declared_space(&from, working);
+    let (g_to, t_to) = declared_space(&to, working);
     let m = gamut_matrix(g_from, g_to);
     let mut out = (**src).clone();
     out.data.par_chunks_mut(4).for_each(|px| {
@@ -2050,6 +2066,40 @@ mod tests {
         // sRGB encodes 0.18 to the engine's own display value.
         let px = convert("linear_rec709", "srgb", &gray).pixel(0, 0);
         assert!((px[0] - crate::ops::to_display(0.18)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn in_a_photograph_worked_in_rec2020_the_working_space_end_is_rec2020() {
+        let wide = |from: &str, to: &str| {
+            let mut n = transform(from, to);
+            set_text(&mut n, crate::space::WORKING_SPACE_PARAM, "rec2020");
+            n
+        };
+        let img = picture(3, 1, |x, _| {
+            let mut c = [0.0; 3];
+            c[x] = 1.0;
+            c
+        });
+        // The wires already carry Rec. 2020 numbers: to Linear Rec. 2020
+        // is no change at all.
+        let same = run_image(color_transform, &wide("linear_rec709", "linear_rec2020"), &img);
+        for (a, b) in same.data.iter().zip(img.data.iter()) {
+            assert!((a - b).abs() < 1e-6, "{:?}", same.data);
+        }
+        // To ACEScg is Rec. 2020's matrix to AP1, the same the plain
+        // Linear Rec. 2020 to ACEScg gives, and back is the wire again.
+        let ap1 = run_image(color_transform, &wide("linear_rec709", "acescg"), &img);
+        let want = convert("linear_rec2020", "acescg", &img);
+        for (a, b) in ap1.data.iter().zip(want.data.iter()) {
+            assert!((a - b).abs() < 1e-6, "{:?} against {:?}", ap1.data, want.data);
+        }
+        let home = run_image(color_transform, &wide("acescg", "linear_rec709"), &ap1);
+        for (a, b) in home.data.iter().zip(img.data.iter()) {
+            assert!((a - b).abs() < 1e-5, "{:?}", home.data);
+        }
+        // A photograph in Rec. 709 reads it as before.
+        let narrow = convert("linear_rec709", "linear_rec2020", &img);
+        assert!((narrow.pixel(0, 0)[0] - 0.6274).abs() < 1e-4);
     }
 
     #[test]

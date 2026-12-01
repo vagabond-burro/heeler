@@ -603,10 +603,6 @@ fn fill_polygon(
         });
 }
 
-fn luma(r: f32, g: f32, b: f32) -> f32 {
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
 /// The color under a normalized point.
 fn sample_at(src: &ImageBuf, x: f32, y: f32, win: &crate::ops_masks::FrameWindow) -> [f32; 3] {
     // The frame's pixel at (x, y), in the buffer (the frame's from
@@ -624,11 +620,11 @@ fn sample_at(src: &ImageBuf, x: f32, y: f32, win: &crate::ops_masks::FrameWindow
 /// leaf and the sky behind it has sampled two colors, and averaging
 /// them selects neither. Taking the closest match means every color
 /// passed over counts on its own.
-fn fill_key_multi(src: &ImageBuf, targets: &[[f32; 3]], tolerance: f32, luma_only: bool, out: &mut [f32]) {
+fn fill_key_multi(src: &ImageBuf, targets: &[[f32; 3]], tolerance: f32, luma_only: bool, out: &mut [f32], space: crate::Space) {
     if targets.is_empty() {
         return;
     }
-    let target_lumas: Vec<f32> = targets.iter().map(|c| luma(c[0], c[1], c[2])).collect();
+    let target_lumas: Vec<f32> = targets.iter().map(|c| space.luma(c[0], c[1], c[2])).collect();
     // A little softness either side of the tolerance, so the edge of a
     // keyed region is not a staircase.
     let tol = tolerance.clamp(0.0, 1.0).max(1e-4);
@@ -640,7 +636,7 @@ fn fill_key_multi(src: &ImageBuf, targets: &[[f32; 3]], tolerance: f32, luma_onl
     out.par_iter_mut().enumerate().for_each(|(p, o)| {
         let j = p * 4;
         let px = [src.data[j], src.data[j + 1], src.data[j + 2]];
-        let px_luma = luma(px[0], px[1], px[2]);
+        let px_luma = space.luma(px[0], px[1], px[2]);
         let mut nearest = f32::INFINITY;
         for (k, t) in targets.iter().enumerate() {
             let d = if luma_only {
@@ -677,7 +673,7 @@ fn fill_key_multi(src: &ImageBuf, targets: &[[f32; 3]], tolerance: f32, luma_onl
 /// pin flipped, and the owner ruled the engine to the histogram's
 /// side. The single-channel arms were never wrong: a display byte IS
 /// to_display of the channel.
-fn channel_plane(src: &ImageBuf, channel: &str) -> Vec<f32> {
+fn channel_plane(src: &ImageBuf, channel: &str, space: crate::Space) -> Vec<f32> {
     let n = src.width * src.height;
     // PERF: the plane fills ran serially; each element is a pure function
     // of its own pixel, and the parallel collect preserves index order,
@@ -693,7 +689,7 @@ fn channel_plane(src: &ImageBuf, channel: &str) -> Vec<f32> {
             // Luma of the display channels, not display of the linear
             // luma: the ants build their contrast plane from byte luma,
             // and the two orders do not commute.
-            let l = luma(
+            let l = space.luma(
                 to_display(src.data[i * 4].max(0.0)),
                 to_display(src.data[i * 4 + 1].max(0.0)),
                 to_display(src.data[i * 4 + 2].max(0.0)),
@@ -734,7 +730,7 @@ fn channel_plane(src: &ImageBuf, channel: &str) -> Vec<f32> {
                     let min = d[0].min(d[1]).min(d[2]);
                     if max <= 1e-6 { 0.0 } else { ((max - min) / max).clamp(0.0, 1.0) }
                 }
-                _ => luma(d[0], d[1], d[2]),
+                _ => space.luma(d[0], d[1], d[2]),
             }
         })
         .collect()
@@ -903,7 +899,8 @@ fn combine_regions(
     w: usize,
     h: usize,
     win: &crate::ops_masks::FrameWindow,
-) {
+    space: crate::Space,
+    ) {
     debug_assert_eq!(out.len(), w * h);
     if regions.is_empty() {
         return;
@@ -923,9 +920,9 @@ fn combine_regions(
                 fill_polygon(&pts, w, h, &mut scratch, &win);
                 *op
             }
-            Region::Key { op, x, y, tolerance, space } => {
+            Region::Key { op, x, y, tolerance, space: measure } => {
                 let target = sample_at(src, *x, *y, &win);
-                fill_key_multi(src, &[target], *tolerance, space == "luma", &mut scratch);
+                fill_key_multi(src, &[target], *tolerance, measure == "luma", &mut scratch, space);
                 *op
             }
             Region::Brush { op, points, radius } => {
@@ -941,12 +938,12 @@ fn combine_regions(
                 *op
             }
             Region::Range { op, channel, lo, hi, soft } => {
-                fill_range(src, channel, *lo, *hi, *soft, depth, &mut scratch);
+                fill_range(src, channel, *lo, *hi, *soft, depth, &mut scratch, space);
                 *op
             }
-            Region::Samples { op, points, tolerance, space } => {
+            Region::Samples { op, points, tolerance, space: measure } => {
                 let targets: Vec<[f32; 3]> = points.iter().map(|p| sample_at(src, p[0], p[1], &win)).collect();
-                fill_key_multi(src, &targets, *tolerance, space == "luma", &mut scratch);
+                fill_key_multi(src, &targets, *tolerance, measure == "luma", &mut scratch, space);
                 *op
             }
         };
@@ -976,6 +973,7 @@ pub(crate) fn regions_sample_points(raw: &str) -> bool {
 }
 
 pub(crate) fn combine_drawn_shapes(node: &Node, inputs: &[(String, Value)], src: &ImageBuf, mask: &mut MaskBuf) -> Result<(), EngineError> {
+    let space = crate::Space::of(node);
     let raw = node.params.get("regions").and_then(|v| v.as_str()).unwrap_or("[]");
     let regions: Vec<Region> =
         serde_json::from_str(raw).map_err(|e| invalid_param(node, "regions", format!("bad selection JSON: {e}")))?;
@@ -985,7 +983,7 @@ pub(crate) fn combine_drawn_shapes(node: &Node, inputs: &[(String, Value)], src:
     let (w, h) = (mask.width, mask.height);
     let win = crate::ops_masks::FrameWindow::of_band(w, h);
     let depth_in = crate::ops_depth::plane_for_node(node, inputs, "depth", w, h);
-    combine_regions(&mut mask.data, &regions, src, depth_in.as_deref(), w, h, &win);
+    combine_regions(&mut mask.data, &regions, src, depth_in.as_deref(), w, h, &win, space);
     Ok(())
 }
 
@@ -1006,14 +1004,15 @@ pub(crate) fn regions_coverage(
     src: &ImageBuf,
     depth: Option<&[f32]>,
     win: crate::ops_masks::FrameWindow,
-) -> Option<Vec<f32>> {
+    space: crate::Space,
+    ) -> Option<Vec<f32>> {
     let regions: Vec<Region> = serde_json::from_str(raw).ok()?;
     if regions.is_empty() {
         return None;
     }
     let (w, h) = (src.width, src.height);
     let mut out = vec![0.0f32; w * h];
-    combine_regions(&mut out, &regions, src, depth, w, h, &win);
+    combine_regions(&mut out, &regions, src, depth, w, h, &win, space);
     Some(out)
 }
 
@@ -1052,7 +1051,8 @@ fn fill_range(
     soft: f32,
     depth: Option<&[f32]>,
     out: &mut [f32],
-) {
+    space: crate::Space,
+    ) {
     let (lo, hi) = (lo.min(hi), lo.max(hi));
     let s = soft.clamp(0.0, 1.0).max(1e-4);
     // The depth channel reads the injected farness plane, not the
@@ -1067,7 +1067,7 @@ fn fill_range(
             }
         }
     } else {
-        channel_plane(src, channel)
+        channel_plane(src, channel, space)
     };
     // PERF: the window test ran serially; each output element reads only
     // its own plane value, so the parallel zip is bit for bit.
@@ -1283,7 +1283,7 @@ fn feather_mask(data: &mut [f32], w: usize, h: usize, radius: usize) {
 /// deliberately: the object's boundary is in the source whatever a later
 /// treatment does to its color, and a guide upstream of the edits does
 /// not re-run the feather when a slider on another layer moves.
-fn feather_along_picture(mask: &mut [f32], src: &ImageBuf, w: usize, h: usize, radius: usize) {
+fn feather_along_picture(mask: &mut [f32], src: &ImageBuf, w: usize, h: usize, radius: usize, space: crate::Space) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
@@ -1296,7 +1296,7 @@ fn feather_along_picture(mask: &mut [f32], src: &ImageBuf, w: usize, h: usize, r
         .zip(gb.par_iter_mut())
         .zip(src.data.par_chunks(4))
         .for_each(|(((l, a), b), px)| {
-            let lab = crate::color::linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+            let lab = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
             *l = lab[0];
             *a = lab[1] * 2.0;
             *b = lab[2] * 2.0;
@@ -1385,6 +1385,7 @@ pub(crate) fn selection_mask(
     node: &Node,
     inputs: &[(String, Value)],
 ) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     if let Some(v) = crate::ops_masks::beyond_render(node, inputs, selection_mask)? {
         return Ok(v);
     }
@@ -1475,7 +1476,7 @@ pub(crate) fn selection_mask(
     } else {
         regions
     };
-    combine_regions(&mut mask.data, regions, src, depth_in.as_deref(), w, h, &win);
+    combine_regions(&mut mask.data, regions, src, depth_in.as_deref(), w, h, &win, space);
     use rayon::prelude::*;
 
     // All three at the end rather than per region: doing any of them
@@ -1490,7 +1491,7 @@ pub(crate) fn selection_mask(
     apply_polish(&mut mask, node, src, w, h, &win)?;
     let radius = (feather * 0.05 * short).round() as usize;
     if p_bool(&node.params, "feather_guided", false) {
-        feather_along_picture(&mut mask.data, src, w, h, radius);
+        feather_along_picture(&mut mask.data, src, w, h, radius, space);
     } else {
         feather_mask(&mut mask.data, w, h, radius);
     }
@@ -1708,7 +1709,7 @@ mod tests {
                 let mut plain: Vec<f32> = (0..w * h).map(|i| shape(i % w, i / w)).collect();
                 let mut guided = plain.clone();
                 feather_mask(&mut plain, w, h, radius);
-                feather_along_picture(&mut guided, &img, w, h, radius);
+                feather_along_picture(&mut guided, &img, w, h, radius, crate::Space::Rec709);
                 let cover = |m: &[f32]| m.iter().sum::<f32>();
                 let worst = plain.iter().zip(guided.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
                 assert!(worst < 1e-4, "{name} at radius {radius}: the guided feather departs from the plain one by {worst}");

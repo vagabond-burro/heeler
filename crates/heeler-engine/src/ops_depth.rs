@@ -176,10 +176,6 @@ fn fractal_noise(x: f32, y: f32) -> f32 {
     n / 0.875
 }
 
-fn luma(px: &[f32]) -> f32 {
-    0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]
-}
-
 /// The buffer's rect in frame fractions, handed down by the desktop's
 /// inject_roi for a 1:1 sharp slice (the whole frame by default), and
 /// the FRAME's size in this buffer's pixels. Everything a depth op
@@ -392,6 +388,7 @@ pub fn plane_levels(levels: Option<DepthLevels>, near: f32) -> f32 {
 /// Atmosphere by farness: mix toward a fog color with 1-exp falloff,
 /// optional far desaturation (aerial perspective).
 pub(crate) fn fog(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let density = p(&node.params, "density", 0.0) / 100.0;
     if density <= 0.0 {
@@ -436,7 +433,7 @@ pub(crate) fn fog(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
     // and smoke, which DARKENS what it covers.
     let level = (p(&node.params, "fog_level", 72.0) / 100.0).clamp(0.02, 0.98);
     let base = to_scene(level);
-    let tint = hue_rgb(hue);
+    let tint = space.named(hue_rgb(hue));
     let fog_col = [
         base * (1.0 - sat + sat * tint[0]),
         base * (1.0 - sat + sat * tint[1]),
@@ -461,7 +458,7 @@ pub(crate) fn fog(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
                 let n = fractal_noise(px_x / wavelength + shift_x, px_y / wavelength + shift_y);
                 f = (f * (1.0 + texture * (n * 2.0 - 1.0) * 0.85)).clamp(0.0, 1.0);
             }
-            let y = luma(px);
+            let y = space.luma(px[0], px[1], px[2]);
             for c in 0..3 {
                 // Aerial perspective first (the far scene loses its own
                 // color), then the fog lays over.
@@ -705,12 +702,12 @@ const LAMP_LIT_RADIUS: f32 = 0.015;
 /// The light already on each pixel for the lamps' push (LAMP_MID): the
 /// local mean luminance, two box passes wide, or the pixel's own where
 /// brighter, never under the floor.
-fn lamp_lit(src: &ImageBuf, short: f32) -> Vec<f32> {
+fn lamp_lit(src: &ImageBuf, short: f32, space: crate::Space) -> Vec<f32> {
     let (w, h) = (src.width, src.height);
     let lum: Vec<f32> = src
         .data
         .chunks(4)
-        .map(|p| (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]).max(0.0))
+        .map(|p| space.luma(p[0], p[1], p[2]).max(0.0))
         .collect();
     let r = lamp_lit_radius(short);
     let mean = box_mean_clamped(&box_mean_clamped(&lum, w, h, r), w, h, r);
@@ -769,6 +766,7 @@ pub(crate) fn key_light(
     node: &Node,
     inputs: &[(String, Value)],
 ) -> Result<Value, EngineError> {
+    let named = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let mut lights: Vec<KeyLightSpec> = node
         .params
@@ -890,7 +888,7 @@ pub(crate) fn key_light(
     let rigs: Vec<Rig> = lights
         .iter()
         .map(|l| {
-            let tint = tint_of(&l.color);
+            let tint = named.named(tint_of(&l.color));
             if l.kind == "spot" {
                 // A JSON exponent past f32's range reads as infinity,
                 // and a huge finite one overflows the distance squared.
@@ -971,7 +969,7 @@ pub(crate) fn key_light(
     // the two contracts below; the arithmetic is the model path's,
     // unchanged.
     // Only a rig with a lamp pays for the read of the light already there.
-    let lit: Vec<f32> = if rigs.iter().any(|r| !matches!(r, Rig::Directional { .. })) { lamp_lit(&src, short) } else { Vec::new() };
+    let lit: Vec<f32> = if rigs.iter().any(|r| !matches!(r, Rig::Directional { .. })) { lamp_lit(&src, short, crate::Space::of(node)) } else { Vec::new() };
     // A lamp's push as a gain: its light over the light already on the
     // pixel, at middle gray what it always was. Negative pushes stay as
     // they were.
@@ -1748,7 +1746,7 @@ pub(crate) fn dof(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
     // did right - in-focus passthrough, aperture shape, disc energy,
     // HDR, determinism - plus the edge asymmetry it never had.
     Ok(Value::Image(Arc::new(dof_layered(
-        &src, &far, aperture, focus, blades, blade_curve, fringe, field_curve, glow, shape, roi,
+        &src, &far, aperture, focus, blades, blade_curve, fringe, field_curve, glow, shape, roi, crate::Space::of(node),
     ))))
 }
 
@@ -2199,6 +2197,7 @@ fn dof_layered(
     glow: f32,
     shape: DiscShape,
     roi: [f32; 4],
+    space: crate::Space,
 ) -> ImageBuf {
     let (w, h) = (src.width, src.height);
     // Aperture discs and the halo are measured against the FRAME's
@@ -2361,9 +2360,7 @@ fn dof_layered(
             .enumerate()
             .for_each(|(i, b)| {
                 let coc = coc_plane[i];
-                let l = 0.2126 * out.data[i * 4]
-                    + 0.7152 * out.data[i * 4 + 1]
-                    + 0.0722 * out.data[i * 4 + 2];
+                let l = space.luma(out.data[i * 4], out.data[i * 4 + 1], out.data[i * 4 + 2]);
                 let sharp = (1.0 - coc / 0.15).clamp(0.0, 1.0);
                 let lift = ((l - thresh) / thresh.max(1e-3)).clamp(0.0, 4.0) * sharp;
                 if lift > 0.0 {

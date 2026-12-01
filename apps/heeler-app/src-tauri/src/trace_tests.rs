@@ -19,7 +19,7 @@ fn a_cached_influence_frame_pays_beside_the_render() {
     let sources = HashMap::from([("src".into(), SourceImage { image: source.clone(), version: 1, measured: false })]);
     let mut exec = Executor::new();
     let warm = exec.render(&g, "exp", &sources).unwrap();
-    let expected = influence_frame(&source, warm.as_image().unwrap(), InfluenceMode::Both).unwrap();
+    let expected = influence_frame(&source, warm.as_image().unwrap(), InfluenceMode::Both, heeler_engine::Space::Rec709).unwrap();
     memory::with_budget(16 << 20, || {
         memory::budget().track_image(&source);
         exec.track_cache();
@@ -27,8 +27,8 @@ fn a_cached_influence_frame_pays_beside_the_render() {
         let output = exec.render(&g, "exp", &sources).unwrap();
         let input = exec.render(&g, "src", &sources).unwrap();
         let (input, output) = (input.as_image().unwrap(), output.as_image().unwrap());
-        assert!(memory::catch(|| influence_frame(input, output, InfluenceMode::Both)).is_err());
-        let frame = influence_frame_admitted(input, output, InfluenceMode::Both).unwrap().unwrap();
+        assert!(memory::catch(|| influence_frame(input, output, InfluenceMode::Both, heeler_engine::Space::Rec709)).is_err());
+        let frame = influence_frame_admitted(input, output, InfluenceMode::Both, heeler_engine::Space::Rec709).unwrap().unwrap();
         assert_eq!(frame.data, expected.data);
         assert_eq!(memory::budget().snapshot().reserved, 400 * 300 * 24);
         assert!(ImageBuf::try_new(400, 300).is_ok());
@@ -38,7 +38,7 @@ fn a_cached_influence_frame_pays_beside_the_render() {
         exec.track_cache();
         let _preview = Job::admit(0, "preview").unwrap();
         let output = exec.render(&g, "exp", &sources).unwrap();
-        assert!(influence_frame_admitted(&source, output.as_image().unwrap(), InfluenceMode::Both).is_err());
+        assert!(influence_frame_admitted(&source, output.as_image().unwrap(), InfluenceMode::Both, heeler_engine::Space::Rec709).is_err());
         assert_eq!(memory::budget().snapshot().reserved, 400 * 300 * 8);
     });
 }

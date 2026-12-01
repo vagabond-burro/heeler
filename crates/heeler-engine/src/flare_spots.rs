@@ -18,7 +18,7 @@
 //! input's hash and the dials) and writes them onto the node, so the
 //! fit view, every 1:1 slice and the export draw the very same list.
 
-use crate::buffers::{luma, ImageBuf};
+use crate::buffers::ImageBuf;
 
 /// The working size's long edge, in pixels.
 pub const WORK_LONG: usize = 640;
@@ -137,12 +137,12 @@ fn working_frame(img: &ImageBuf) -> (Vec<[f32; 3]>, usize, usize) {
 /// even sky) finds none; the threshold never rises above the frame's
 /// own peak, so a sun clipped at the sensor's white is still found
 /// when the stops ask for more than the file holds.
-pub fn find_bright_spots(img: &ImageBuf, dials: SpotDials) -> Vec<BrightSpot> {
+pub fn find_bright_spots(img: &ImageBuf, dials: SpotDials, space: crate::Space) -> Vec<BrightSpot> {
     if img.width == 0 || img.height == 0 {
         return Vec::new();
     }
     let (rgb, w, h) = working_frame(img);
-    let lum: Vec<f32> = rgb.iter().map(|p| luma(p[0], p[1], p[2])).collect();
+    let lum: Vec<f32> = rgb.iter().map(|p| space.luma(p[0], p[1], p[2])).collect();
     let mut sorted = lum.clone();
     let mid = sorted.len() / 2;
     let (_, median, _) = sorted.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn point_lights_on_a_dark_field_are_found_brightest_first() {
         let img = field(600, 400, &[(0.2, 0.3, 0.02, 4.0), (0.7, 0.6, 0.03, 8.0), (0.5, 0.8, 0.015, 2.0)]);
-        let found = find_bright_spots(&img, dials(4.0, 16, 0.0));
+        let found = find_bright_spots(&img, dials(4.0, 16, 0.0), crate::Space::Rec709);
         assert_eq!(found.len(), 3, "{found:?}");
         // Energy is peak times area: the big bright one, then the
         // middle, then the small dim one.
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(found[0].strength, 1.0);
         assert!(found[1].strength < 1.0 && found[2].strength < found[1].strength);
         // Sources caps the count, keeping the brightest.
-        let two = find_bright_spots(&img, dials(4.0, 2, 0.0));
+        let two = find_bright_spots(&img, dials(4.0, 2, 0.0), crate::Space::Rec709);
         assert_eq!(two.len(), 2);
         assert_eq!(two[0], found[0]);
         assert_eq!(two[1].x, found[1].x);
@@ -312,7 +312,7 @@ mod tests {
                 img.data[i + 2] = 0.4;
             }
         }
-        let found = find_bright_spots(&img, dials(4.0, 16, 0.5));
+        let found = find_bright_spots(&img, dials(4.0, 16, 0.5), crate::Space::Rec709);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!((found[0].x - 0.3).abs() < 0.003 && (found[0].y - 0.4).abs() < 0.003, "{found:?}");
         assert!((found[0].color[0] - 1.0).abs() < 1e-4);
@@ -327,9 +327,9 @@ mod tests {
             lights.push((0.1 + k as f32 * 0.15, 0.15, 0.002, 20.0));
         }
         let img = field(900, 600, &lights);
-        let all = find_bright_spots(&img, dials(4.0, 16, 0.0));
+        let all = find_bright_spots(&img, dials(4.0, 16, 0.0), crate::Space::Rec709);
         assert!(all.len() >= 8, "{all:?}");
-        let lamps = find_bright_spots(&img, dials(4.0, 16, 1.0));
+        let lamps = find_bright_spots(&img, dials(4.0, 16, 1.0), crate::Space::Rec709);
         assert_eq!(lamps.len(), 2, "{lamps:?}");
         assert!(lamps.iter().all(|s| (s.y - 0.5).abs() < 0.01));
     }
@@ -343,19 +343,19 @@ mod tests {
                 v[c] *= 0.125;
             }
         }
-        let a = find_bright_spots(&img, dials(4.0, 16, 0.0));
-        let b = find_bright_spots(&darker, dials(4.0, 16, 0.0));
+        let a = find_bright_spots(&img, dials(4.0, 16, 0.0), crate::Space::Rec709);
+        let b = find_bright_spots(&darker, dials(4.0, 16, 0.0), crate::Space::Rec709);
         assert_eq!(a.len(), 2);
         assert_eq!(a.len(), b.len());
         for (p, q) in a.iter().zip(&b) {
             assert!((p.x - q.x).abs() < 1e-4 && (p.y - q.y).abs() < 1e-4);
         }
         // Raised past the dim lamp's level, only the bright one is left.
-        let high = find_bright_spots(&img, dials(7.0, 16, 0.0));
+        let high = find_bright_spots(&img, dials(7.0, 16, 0.0), crate::Space::Rec709);
         assert_eq!(high.len(), 1);
         assert!((high[0].x - 0.3).abs() < 0.004);
         // A flat frame has no light in it.
-        assert!(find_bright_spots(&ImageBuf::filled(64, 48, [0.4, 0.4, 0.4, 1.0]), dials(1.0, 16, 0.0)).is_empty());
+        assert!(find_bright_spots(&ImageBuf::filled(64, 48, [0.4, 0.4, 0.4, 1.0]), dials(1.0, 16, 0.0), crate::Space::Rec709).is_empty());
     }
 
     #[test]
@@ -365,8 +365,8 @@ mod tests {
         let lights = [(0.21, 0.33, 0.02, 5.0), (0.68, 0.57, 0.025, 9.0), (0.47, 0.81, 0.018, 3.0), (0.9, 0.1, 0.01, 6.0)];
         let (fw, fh) = (600, 400);
         let (ew, eh) = (1800, 1200);
-        let fit = find_bright_spots(&field(fw, fh, &lights), dials(4.0, 16, 0.0));
-        let export = find_bright_spots(&field(ew, eh, &lights), dials(4.0, 16, 0.0));
+        let fit = find_bright_spots(&field(fw, fh, &lights), dials(4.0, 16, 0.0), crate::Space::Rec709);
+        let export = find_bright_spots(&field(ew, eh, &lights), dials(4.0, 16, 0.0), crate::Space::Rec709);
         assert_eq!(fit.len(), 4);
         assert_eq!(fit.len(), export.len());
         for (a, b) in fit.iter().zip(&export) {

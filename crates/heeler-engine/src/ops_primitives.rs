@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, Value};
+use crate::buffers::Value;
 use crate::executor::EngineError;
 use crate::ops::{image_input, p, range_weights};
 
@@ -152,6 +152,7 @@ pub(crate) fn channel_gain(
 /// out at both ends, which is the shape film grain actually has and which
 /// was previously a magic expression in the middle of a loop.
 pub(crate) fn tone_mask(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let range = node
         .params
@@ -164,7 +165,7 @@ pub(crate) fn tone_mask(node: &Node, inputs: &[(String, Value)]) -> Result<Value
     use rayon::prelude::*;
     let mut out = (**src).clone();
     out.data.par_chunks_mut(4).for_each(|o| {
-        let y = luma(o[0], o[1], o[2]);
+        let y = space.luma(o[0], o[1], o[2]);
         let l = y.clamp(0.0, 1.0);
         let weights = range_weights(y * range_gain);
         let w = match range.as_str() {

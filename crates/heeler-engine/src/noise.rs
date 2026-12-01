@@ -17,7 +17,7 @@
 //! floor, and the flat-region rule (flat regions vote, texture does not)
 //! is the percentile.
 
-use crate::buffers::{luma, ImageBuf};
+use crate::buffers::ImageBuf;
 use crate::ops::to_display;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +42,7 @@ fn percentile(sorted: &[f32], p: f32) -> f32 {
     sorted[i]
 }
 
-pub fn estimate_noise(img: &ImageBuf) -> NoiseEstimate {
+pub fn estimate_noise(img: &ImageBuf, space: crate::Space) -> NoiseEstimate {
     let (w, h) = (img.width, img.height);
     let mut luma_bins: Vec<Vec<f32>> = vec![Vec::new(); BINS];
     let mut chroma_bins: Vec<Vec<f32>> = vec![Vec::new(); BINS];
@@ -60,7 +60,7 @@ pub fn estimate_noise(img: &ImageBuf) -> NoiseEstimate {
                 for x in tx..tx + TILE {
                     let i = (y * w + x) * 4;
                     let (r, g, b) = (img.data[i], img.data[i + 1], img.data[i + 2]);
-                    let yl = luma(r, g, b);
+                    let yl = space.luma(r, g, b);
                     ls.push(to_display(yl.max(0.0)));
                     // Chroma residual magnitude, display-scaled by the
                     // same transfer so both sigmas share a ruler.
@@ -135,16 +135,16 @@ mod tests {
 
     #[test]
     fn a_clean_frame_reads_near_zero_and_a_noisy_one_does_not() {
-        let clean = estimate_noise(&flat_noisy(128, 0.2, 0.0));
+        let clean = estimate_noise(&flat_noisy(128, 0.2, 0.0), crate::Space::Rec709);
         assert!(clean.luma_sigma < 1e-4, "clean sigma {}", clean.luma_sigma);
-        let noisy = estimate_noise(&flat_noisy(128, 0.2, 0.06));
+        let noisy = estimate_noise(&flat_noisy(128, 0.2, 0.06), crate::Space::Rec709);
         assert!(
             noisy.luma_sigma > clean.luma_sigma + 0.01,
             "noise must register: {}",
             noisy.luma_sigma
         );
         // More noise reads as more sigma: the mapping is monotone.
-        let noisier = estimate_noise(&flat_noisy(128, 0.2, 0.12));
+        let noisier = estimate_noise(&flat_noisy(128, 0.2, 0.12), crate::Space::Rec709);
         assert!(noisier.luma_sigma > noisy.luma_sigma);
     }
 
@@ -164,8 +164,8 @@ mod tests {
                 img.set_pixel(x, y, [v, v, v, 1.0]);
             }
         }
-        let est = estimate_noise(&img);
-        let pure = estimate_noise(&flat_noisy(128, 0.15, 0.02));
+        let est = estimate_noise(&img, crate::Space::Rec709);
+        let pure = estimate_noise(&flat_noisy(128, 0.15, 0.02), crate::Space::Rec709);
         assert!(
             est.luma_sigma < pure.luma_sigma * 2.5,
             "structure leaked into the estimate: {} vs pure {}",
@@ -186,7 +186,7 @@ mod tests {
                 img.set_pixel(x, y, [0.3 + c, 0.3, 0.3 - c, 1.0]);
             }
         }
-        let est = estimate_noise(&img);
+        let est = estimate_noise(&img, crate::Space::Rec709);
         assert!(
             est.chroma_sigma > est.luma_sigma,
             "color speckle should read as chroma: L {} C {}",

@@ -153,11 +153,11 @@ Always use them as a pair around the blend. To Scene also has an optional second
 
 ### Color Transform (`heeler.color_transform`)
 
-Converts the picture's numbers between declared color spaces. A graph-only node. Heeler's wires carry linear light with the Rec. 709 (sRGB) primaries; use a pair of these around work that wants another space: a grade in ACEScct, a 3D LUT built for Rec. 2020 or Display P3, a log look, then back.
+Converts the picture's numbers between declared color spaces. A graph-only node. Heeler's wires carry linear light in the photograph's working space, the Rec. 709 (sRGB) primaries unless its Source says Rec. 2020; use a pair of these around work that wants another space: a grade in ACEScct, a 3D LUT built for Rec. 2020 or Display P3, a log look, then back.
 
 - **Menu:** Utility > Color Space > Color Transform.
 - **Ports:** rgb in, mask in, rgb out.
-- **From** and **To**: **Linear Rec. 709 (Heeler's working space)**, **sRGB** (the sRGB curve), **Linear Rec. 2020**, **ACEScg**, **ACEScct** (ACEScg's primaries with the ACEScct log curve), **ACES2065-1**, **Linear Display P3** and **Display P3** (the sRGB curve). Linear Rec. 709 to ACEScg to start; From and To the same hands the picture through. Leave **From** at Linear Rec. 709 unless a Color Transform earlier in the graph converted the picture: the picture on Heeler's wires is already linear, so choosing sRGB there decodes it a second time and darkens it.
+- **From** and **To**: **Linear working space (Rec. 709 or Rec. 2020)**, **sRGB** (the sRGB curve), **Linear Rec. 2020**, **ACEScg**, **ACEScct** (ACEScg's primaries with the ACEScct log curve), **ACES2065-1**, **Linear Display P3** and **Display P3** (the sRGB curve). The linear working space to ACEScg to start; From and To the same hands the picture through. Leave **From** at the linear working space unless a Color Transform earlier in the graph converted the picture: the picture on Heeler's wires is already linear, so choosing sRGB there decodes it a second time and darkens it.
 
 The conversion undoes the From space's curve, moves the primaries with one 3x3 matrix built from each space's published primaries and white (Bradford adaptation between the ACES white and D65), and applies the To space's curve. There and back again returns the same numbers to within a hundred-thousandth. Colors outside the To space's gamut come out with negative channels; nothing is clipped or mapped, so follow with **Gamut Map** or **Technical Soft Clip** when the next step needs the range. ACEScct encoding preserves values above 65504; its specified inverse caps them at 65504 in linear light. Alpha passes through.
 

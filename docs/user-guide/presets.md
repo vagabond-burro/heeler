@@ -57,12 +57,17 @@ wires:
 
 - `schema` is the preset format's version. A preset from a newer Heeler than yours is refused with a message, not half read.
 - `name` is the name the Presets tab shows.
+- `space` is the working space the look was made in, written only for `rec2020`; a preset without it was made in Rec. 709. See [Working space](#working-space).
 - `nodes` are the look's nodes: each one's `id`, its `type`, whether it is `enabled`, and its settings under `params` (numbers) and `textParams` (curves and other text).
 - `wires` connect them: `from` one node's id `to` another's.
 
 You can change a value in any text editor, and Heeler reads the file again when you apply the preset. If a file cannot be read, the error names the line that is wrong. Heeler does not keep your comments when it writes the file itself (Save look over an existing name, for example).
 
 Presets saved by Heeler before 2026.5.3 are JSON files with the same extension. They still import and apply exactly as before, and Heeler writes them as YAML the next time it saves or exports them.
+
+## Working space
+
+A preset remembers the working space of the photograph it was saved from (the Source's **Space**, Rec. 709 or Rec. 2020), and the list marks one made in Rec. 2020 with **2020**. Applying a preset never changes a photograph's space: the photograph keeps its own. Saturation, hue, curves and channel mixing act on the photograph's primaries, so a look made in the other space can render its colors a little differently, and the status line says so when you apply it. The built-in presets were made in Rec. 709.
 
 ## What a look includes
 

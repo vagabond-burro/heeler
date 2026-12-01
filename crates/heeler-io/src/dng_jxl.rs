@@ -487,10 +487,18 @@ fn camera_to_srgb(neutral: [f64; 3], forward: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 /// non-JXL file: linear, sRGB primaries, no tone curve, values above 1.0
 /// preserved where the file holds them.
 pub fn decode_jxl_dng(bytes: &[u8]) -> Result<ImageBuf, IoError> {
-    heeler_engine::memory::catch(|| decode_admitted(bytes)).map_err(IoError::from).and_then(|v| v)
+    decode_jxl_dng_with(bytes, false)
 }
 
-fn decode_admitted(bytes: &[u8]) -> Result<ImageBuf, IoError> {
+/// decode_jxl_dng for a photograph edited in the Rec. 2020 working space
+/// when `wide`: the floor at zero is taken in Rec. 2020 rather than sRGB,
+/// as the RAW develop takes it, so a color past sRGB keeps its
+/// saturation as Rec. 709 samples below zero.
+pub fn decode_jxl_dng_with(bytes: &[u8], wide: bool) -> Result<ImageBuf, IoError> {
+    heeler_engine::memory::catch(|| decode_admitted(bytes, wide)).map_err(IoError::from).and_then(|v| v)
+}
+
+fn decode_admitted(bytes: &[u8], wide: bool) -> Result<ImageBuf, IoError> {
     let fail = |why: &str| IoError::Unsupported(format!("JPEG XL DNG: {why}"));
 
     let t = Tiff::new(bytes).ok_or_else(|| fail("not a TIFF container"))?;
@@ -670,10 +678,14 @@ fn decode_admitted(bytes: &[u8]) -> Result<ImageBuf, IoError> {
                     *cam_c = if curved { opcodes.apply(c, normalised) } else { normalised };
                 }
                 let o = ((ty + y) * width + (tx + x)) * 4;
-                for c in 0..3 {
-                    let v = m[c][0] * cam[0] + m[c][1] * cam[1] + m[c][2] * cam[2];
-                    out.data[o + c] = v.max(0.0) as f32;
-                }
+                let v: [f64; 3] = std::array::from_fn(|c| m[c][0] * cam[0] + m[c][1] * cam[1] + m[c][2] * cam[2]);
+                let rgb = if wide {
+                    let w = heeler_engine::Space::Rec2020.from_rec709(v.map(|v| v as f32)).map(|v| v.max(0.0));
+                    heeler_engine::Space::Rec2020.to_rec709(w)
+                } else {
+                    v.map(|v| v.max(0.0) as f32)
+                };
+                out.data[o..o + 3].copy_from_slice(&rgb);
                 out.data[o + 3] = 1.0;
             }
         }

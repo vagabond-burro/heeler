@@ -71,6 +71,8 @@ export interface RecipeDoc {
   description?: string;
   category?: string;
   keywords?: string;
+  /** The working space the recipe was made in; absent is Rec. 709. */
+  space?: string;
   inputs?: { port: string; to: string[] }[];
   output: string;
   nodes: RecipeDocNode[];
@@ -120,7 +122,7 @@ function baseCard(type: string): NodeCard | null {
 /** A group as a recipe file's document, or why it cannot be one. */
 export function docFromGroup(
   group: NodeCard,
-  meta: { name: string; description?: string; category?: string; keywords?: string },
+  meta: { name: string; description?: string; category?: string; keywords?: string; space?: string },
 ): { doc: RecipeDoc } | { error: string } {
   const members = group.groupNodes ?? [];
   if (!members.length) return { error: `${group.name} has no nodes inside` };
@@ -200,6 +202,7 @@ export function docFromGroup(
     ...(meta.description ? { description: meta.description } : {}),
     ...(meta.category ? { category: meta.category } : {}),
     ...(meta.keywords ? { keywords: meta.keywords } : {}),
+    ...(meta.space && meta.space !== "rec709" ? { space: meta.space } : {}),
     ...(inputs.length ? { inputs } : {}),
     output: leaving[0],
     nodes,
@@ -218,6 +221,7 @@ export function docFromRecipe(r: NodeRecipe): { doc: RecipeDoc } | { error: stri
     ...(r.group.note?.trim() || r.builtin ? { description: r.group.note?.trim() || r.blurb } : {}),
     ...(r.category ? { category: r.category } : {}),
     ...(r.keywords ? { keywords: r.keywords } : {}),
+    ...(r.space ? { space: r.space } : {}),
   });
 }
 
@@ -391,6 +395,7 @@ export function groupFromDoc(parsed: ParsedRecipeFile, meta: { id: string; categ
       blurb: doc.description?.trim() || `Your recipe: ${count} node${count === 1 ? "" : "s"}`,
       builtin: false,
       ...(doc.keywords ? { keywords: doc.keywords } : {}),
+      ...(doc.space && doc.space !== "rec709" ? { space: doc.space } : {}),
       ...(meta.category ?? doc.category ? { category: meta.category ?? doc.category } : {}),
       ...(meta.path ? { path: meta.path } : {}),
       group,

@@ -489,15 +489,32 @@ describe("in the app", () => {
 // Rec. 709, and calling that sRGB decodes it again), so the default
 // says whose space it is and From says what to leave it at.
 describe("the Color Transform says what its default is", () => {
-  it("names Linear Rec. 709 as Heeler's working space, and From's hint says to leave it there", () => {
+  it("names the linear working space, and From's hint says to leave it there", () => {
     const s = reduce(bench([card("heeler.color_transform", "ct", 0, 0)]), { type: "select_nodes", ids: ["ct"] });
     render(<Inspector state={s} dispatch={() => {}} />);
     const from = screen.getByTestId("node-option-from");
     expect(menuValue(from)).toBe("linear_rec709");
-    expect(menuRows(from)).toContainEqual(["linear_rec709", "Linear Rec. 709 (Heeler's working space)"]);
-    expect(from.getAttribute("data-tip")).toMatch(/^Leave at Linear Rec\. 709, Heeler's working space, unless/);
+    expect(menuRows(from)).toContainEqual(["linear_rec709", "Linear working space (Rec. 709 or Rec. 2020)"]);
+    expect(from.getAttribute("data-tip")).toMatch(/^Leave at the linear working space unless/);
     expect(from.getAttribute("data-tip")).toMatch(/sRGB here decodes the picture again and darkens it/);
-    expect(screen.getByTestId("node-option-to").getAttribute("data-tip")).toMatch(/back to Linear Rec\. 709/);
+    expect(screen.getByTestId("node-option-to").getAttribute("data-tip")).toMatch(/back to the linear working space/);
+  });
+});
+
+// A LUT is made against one encoding, and the card says which: sRGB
+// first, as nearly every creative LUT is and as the node ran before.
+describe("the 3D LUT says what its file was built for", () => {
+  it("offers sRGB, Display P3 and ACEScct, sRGB to start, and says what each keeps", () => {
+    const s = reduce(bench([card("heeler.lut", "lut", 0, 0)]), { type: "select_nodes", ids: ["lut"] });
+    render(<Inspector state={s} dispatch={() => {}} />);
+    const row = screen.getByTestId("node-option-built_for");
+    expect(menuValue(row)).toBe("srgb");
+    expect(menuRows(row)).toEqual([
+      ["srgb", "sRGB"],
+      ["display_p3", "Display P3"],
+      ["acescct", "ACEScct"],
+    ]);
+    expect(row.getAttribute("data-tip")).toMatch(/Display P3 and ACEScct keep a Rec\. 2020 photograph's wider colors/);
   });
 });
 

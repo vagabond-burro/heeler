@@ -9,7 +9,7 @@ import { usePickSessions } from "../picksession";
 // or engine-rendered data URL (Tauri).
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { Command, CurveChannel, NodeCard, State, Take } from "../state";
+import type { Command, NodeCard, State, Take } from "../state";
 import { viewSpace } from "../state";
 import { pictureContext } from "./picturecanvas";
 import { activeStackMerge, cropTurnFrom, lineSetting, inspectDocked, pickMaskNode, antsSources, artLayerName, artMaskNode, chainTerminalId, frameLook, renderedSource, mainConversion, previewTarget, shapeLineWidth, transformDragOf, isPlacedLayer, layerFlipBlocked, photoTurn } from "../state";
@@ -73,34 +73,9 @@ import { MenuField } from "./menufield";
 
 import { maskOfLayer } from "../layerids";
 import { HoverSampler } from "../hoversampler";
-import { CURVE_PICK_REACH, layoutSplit, oneToOneBox, snapToDevice, visibleRoi, zoomSegActive } from "./viewerparts";
+import { CURVE_PICK_REACH, curveSampleX, layoutSplit, oneToOneBox, snapToDevice, visibleRoi, zoomSegActive } from "./viewerparts";
 import { Loupe, Navigator, ViewAidButtons } from "./viewaids";
 import { loupeWheel, loupeWheelStep, type LoupeWheelAt, type StageView } from "./viewaidsparts";
-
-/** sRGB encode, matching the engine's to_display: the curve editor's
- * axis is display space, samples arrive scene-linear. */
-function linearToDisplay(v: number): number {
-  const c = Math.max(0, v);
-  return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-}
-
-/** Which sampled value the armed curve channel reads: its own channel
- * for R/G/B, luma for the RGB and LUM curves, display-encoded to match
- * the curve editor's axis (the curves op runs in display space). */
-function curveSampleX(
-  sample: { luma?: number; r?: number; g?: number; b?: number; luma_linear?: number },
-  channel: CurveChannel,
-): number | null {
-  const v =
-    channel === "r"
-      ? sample.r
-      : channel === "g"
-        ? sample.g
-        : channel === "b"
-          ? sample.b
-          : sample.luma_linear;
-  return typeof v === "number" ? Math.min(1, Math.max(0, linearToDisplay(v))) : null;
-}
 
 /** The window's device pixel ratio, live: it changes when the window
  * moves to a display with another scale, or the display's scale is

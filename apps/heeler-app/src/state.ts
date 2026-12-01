@@ -841,6 +841,9 @@ export const PARAM_TEXT_DEFAULT: Record<string, Record<string, string>> = {
   "heeler.median": { rank: "luminance" },
   "heeler.depth_normals": { reads: "depth" },
   "heeler.color_transform": { from: "linear_rec709", to: "acescg" },
+  // What nearly every creative LUT is made against, and the node's
+  // behavior before the choice.
+  "heeler.lut": { built_for: "srgb" },
   // The warps' Edges, under the warps' default: Stretch, the node's
   // behavior before the choice, so a saved graph renders unchanged.
   "heeler.displacement_map": { edges: "clamp" },
@@ -868,7 +871,7 @@ const SOURCE_SPACES = [
 /** The Color Transform's declared spaces (ops_advanced.rs color_space),
  * the same list for From and To. */
 const COLOR_TRANSFORM_SPACES = [
-  { id: "linear_rec709", label: "Linear Rec. 709 (Heeler's working space)" },
+  { id: "linear_rec709", label: "Linear working space (Rec. 709 or Rec. 2020)" },
   { id: "srgb", label: "sRGB" },
   { id: "linear_rec2020", label: "Linear Rec. 2020" },
   { id: "acescg", label: "ACEScg" },
@@ -886,8 +889,12 @@ const COLOR_TRANSFORM_SPACES = [
 export const PARAM_CHOICE_HINTS: Record<string, Record<string, string>> = {
   "heeler.color_transform": {
     from:
-      "Leave at Linear Rec. 709, Heeler's working space, unless a Color Transform earlier in the graph converted the picture. sRGB here decodes the picture again and darkens it.",
-    to: "The space the picture leaves in. A second Color Transform back to Linear Rec. 709 returns it to Heeler's working space.",
+      "Leave at the linear working space unless a Color Transform earlier in the graph converted the picture. sRGB here decodes the picture again and darkens it.",
+    to: "The space the picture leaves in. A second Color Transform back to the linear working space returns it to the photograph's own space.",
+  },
+  "heeler.lut": {
+    built_for:
+      "The encoding the .cube file was made for. A LUT for sRGB keeps colors inside sRGB; Display P3 and ACEScct keep a Rec. 2020 photograph's wider colors.",
   },
   "heeler.displacement_map": {
     edges:
@@ -959,6 +966,12 @@ export const PARAM_OPTIONS: Record<string, Record<string, { id: string; label: s
       { id: "low", label: "Low" },
       { id: "standard", label: "Standard" },
       { id: "high", label: "High" },
+    ],
+    // The space the photograph is worked in; a Source that names none
+    // is Rec. 709.
+    working_space: [
+      { id: "rec709", label: "Rec. 709" },
+      { id: "rec2020", label: "Rec. 2020" },
     ],
   },
   "heeler.nlm_denoise": {
@@ -1154,6 +1167,14 @@ export const PARAM_OPTIONS: Record<string, Record<string, { id: string; label: s
   "heeler.color_transform": {
     from: COLOR_TRANSFORM_SPACES,
     to: COLOR_TRANSFORM_SPACES,
+  },
+  // The encodings a .cube file is made for (ops_lut.rs).
+  "heeler.lut": {
+    built_for: [
+      { id: "srgb", label: "sRGB" },
+      { id: "display_p3", label: "Display P3" },
+      { id: "acescct", label: "ACEScct" },
+    ],
   },
   "heeler.edge_field": {
     operator: [
@@ -11156,6 +11177,27 @@ export interface PresetFile {
   name: string;
   nodes: NodeCard[];
   wires: Wire[];
+  /** The working space the look was made in; absent is Rec. 709, as on
+   * the Source. Applying it never changes a photograph's space. */
+  space?: string;
+}
+
+/** A photograph's working space as its Source names it: "rec709" when it
+ * names none, as the engine reads it. */
+export function workingSpaceOf(nodes: NodeCard[]): string {
+  return nodes.find((n) => n.type === "heeler.image_source")?.textParams?.working_space === "rec2020" ? "rec2020" : "rec709";
+}
+
+const SPACE_LABEL: Record<string, string> = { rec709: "Rec. 709", rec2020: "Rec. 2020" };
+
+/** The note a look made in another working space leaves when it is
+ * applied: the photograph keeps its own space, and saturation, hue,
+ * curves and channel mixing act on its primaries, so the look's colors
+ * can render a little differently. Null when the spaces agree. */
+export function spaceMismatchNotice(what: string, madeIn: string | undefined, photograph: string): string | null {
+  const made = madeIn === "rec2020" ? "rec2020" : "rec709";
+  if (made === photograph) return null;
+  return `${what} was made in ${SPACE_LABEL[made]} and applied in this photograph's ${SPACE_LABEL[photograph]}; its colors may render a little differently`;
 }
 
 /** The photo's own facts: their params survive an apply untouched. */
@@ -11270,7 +11312,8 @@ export function capturePreset(s: State, name: string): PresetFile {
   });
   const ids = new Set(nodes.map((n) => n.id));
   const wires = chain.filter((w) => ids.has(w.from) && ids.has(w.to));
-  return { schema: PRESET_SCHEMA, name, nodes: structuredClone(nodes), wires: structuredClone(wires) };
+  const space = workingSpaceOf(s.nodes);
+  return { schema: PRESET_SCHEMA, name, nodes: structuredClone(nodes), wires: structuredClone(wires), ...(space !== "rec709" ? { space } : {}) };
 }
 
 /** The mask "Selection from Mask" would load: the active develop
@@ -20794,13 +20837,18 @@ function reduceInner(s: State, cmd: Command): State {
         enabled: true,
         groupNodes: migrateNodes(copy.groupNodes ?? []).map(withRegistryDials),
       };
-      return withUndo({ nodes: [...s.nodes, group], selection: [id] });
+      // The photograph keeps its working space; a recipe made in the
+      // other one says so (a built-in was made in Rec. 709).
+      const across = spaceMismatchNotice(`"${cmd.recipe.name}"`, cmd.recipe.space, workingSpaceOf(s.nodes));
+      return withUndo({ nodes: [...s.nodes, group], selection: [id], ...(across ? { notice: { text: across, at: Date.now() } } : {}) });
     }
     case "save_recipe": {
       const g = s.nodes.find((n) => n.id === cmd.id);
       const name = cmd.name.trim();
       if (!savableAsRecipe(g) || !name) return s;
-      const recipe = recipeFromGroup(g!, name, cmd.recipeId ?? `user_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`);
+      const made = recipeFromGroup(g!, name, cmd.recipeId ?? `user_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`);
+      const space = workingSpaceOf(s.nodes);
+      const recipe = space !== "rec709" ? { ...made, space } : made;
       // The list on screen changes now; the file follows (recipeOps,
       // run by the app against the recipes folder, recipefiles.ts).
       // "Saved" is said there, once the file is written: the write can

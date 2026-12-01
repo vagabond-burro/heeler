@@ -27,7 +27,7 @@ const MASK_CHIP: React.CSSProperties = {
 import { SourceMenuRow } from "./sourcemenus";
 import { SOURCE_MENU_ROWS } from "./sourcemenusparts";
 import { ProfileMenuRow, ToneCurveBlock } from "./tonecurve";
-import { capturePreset, maskBrushTarget, maskOverlayRgb, MODEL_DENOISE_ID, denoiseMethodIsModel, denoiseSectionOn, depthMapMissing, maskViewOverriddenBy, maskPreviewNode, depthMaskShown, maskOverlayWanted, DEPTH_EXPORT_CONVENTION } from "../state";
+import { capturePreset, spaceMismatchNotice, workingSpaceOf, maskBrushTarget, maskOverlayRgb, MODEL_DENOISE_ID, denoiseMethodIsModel, denoiseSectionOn, depthMapMissing, maskViewOverriddenBy, maskPreviewNode, depthMaskShown, maskOverlayWanted, DEPTH_EXPORT_CONVENTION } from "../state";
 import { useDenoiseStatus, useFullDenoiseStatus, requestFullDenoise, retryDenoise, denoiseMark } from "./denoisetoolparts";
 import { TrackSlider, ValueField } from "./track";
 // Re-exported from its new home so artlayers' import keeps working;
@@ -4124,8 +4124,12 @@ export function PresetsTab({ state, dispatch }: { state: State; dispatch: D }) {
     setBusy(true);
     void presetRead(e.builtin, e.path)
       .then((preset) => {
+        // The photograph keeps its own working space; a look made in the
+        // other one says so.
+        const across = spaceMismatchNotice(`"${e.name}"`, preset.space, workingSpaceOf(state.nodes));
         dispatch({ type: "apply_preset", preset });
-        flashStatus(`Applied "${e.name}"`);
+        if (across) logMsg("info", across);
+        flashStatus(across ?? `Applied "${e.name}"`);
       })
       .catch((err) => reportToolError("Apply preset", err))
       .finally(() => setBusy(false));
@@ -4183,6 +4187,16 @@ export function PresetsTab({ state, dispatch }: { state: State; dispatch: D }) {
                 >
                   {e.name}
                 </button>
+                {e.space === "rec2020" && (
+                  <span
+                    className="chip"
+                    data-testid={`preset-space-${e.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                    data-hint="Made in Rec. 2020. Applied to a photograph worked in Rec. 709 it keeps that photograph's space, so its colors may render a little differently"
+                    style={{ fontSize: 9, padding: "0 5px", cursor: "default" }}
+                  >
+                    2020
+                  </span>
+                )}
                 <button
                   className="chip"
                   data-testid={`preset-export-${e.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}

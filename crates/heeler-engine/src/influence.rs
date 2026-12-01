@@ -4,7 +4,7 @@
 //! input, around a middle gray). Views only: nothing here is a node, and
 //! nothing reaches an edit or an export.
 
-use crate::buffers::{luma, ImageBuf};
+use crate::buffers::ImageBuf;
 use crate::ops::{to_display, to_scene};
 
 /// What a view shows.
@@ -48,7 +48,7 @@ const COLOR: [f32; 3] = [0.95, 0.25, 0.85];
 /// The view for a node whose input is `input` and output `output`, both
 /// the same size; None when they are not (a node that moves or resizes
 /// the picture has no pixel-for-pixel change to show).
-pub fn influence_frame(input: &ImageBuf, output: &ImageBuf, mode: InfluenceMode) -> Option<ImageBuf> {
+pub fn influence_frame(input: &ImageBuf, output: &ImageBuf, mode: InfluenceMode, space: crate::Space) -> Option<ImageBuf> {
     use rayon::prelude::*;
     if input.width != output.width || input.height != output.height {
         return None;
@@ -60,8 +60,8 @@ pub fn influence_frame(input: &ImageBuf, output: &ImageBuf, mode: InfluenceMode)
         let px = match mode {
             InfluenceMode::Isolate => [0, 1, 2].map(|c| (0.5 + ISOLATE_GAIN * (dout[c] - din[c])).clamp(0.0, 1.0)),
             _ => {
-                let lin = to_display(luma(a[0], a[1], a[2]).max(0.0));
-                let lout = to_display(luma(b[0], b[1], b[2]).max(0.0));
+                let lin = to_display(space.luma(a[0], a[1], a[2]).max(0.0));
+                let lout = to_display(space.luma(b[0], b[1], b[2]).max(0.0));
                 let dl = lout - lin;
                 // Color moved apart from brightness: what is left of each
                 // channel's change once the brightness change is taken out.
@@ -101,28 +101,28 @@ mod tests {
     fn an_unchanged_pixel_is_dim_gray_or_middle_gray() {
         let a = flat(4, 4, [0.2, 0.2, 0.2]);
         for mode in [InfluenceMode::Luma, InfluenceMode::Color, InfluenceMode::Both] {
-            let v = influence_frame(&a, &a, mode).unwrap();
+            let v = influence_frame(&a, &a, mode, crate::Space::Rec709).unwrap();
             let p = v.pixel(1, 1);
             assert!((to_display(p[0]) - to_display(0.2) * DIM).abs() < 1e-4);
             assert!(p[0] == p[1] && p[1] == p[2]);
         }
-        let iso = influence_frame(&a, &a, InfluenceMode::Isolate).unwrap();
+        let iso = influence_frame(&a, &a, InfluenceMode::Isolate, crate::Space::Rec709).unwrap();
         assert!((to_display(iso.pixel(0, 0)[0]) - 0.5).abs() < 1e-4);
     }
 
     #[test]
     fn brightening_paints_warm_darkening_cool_and_a_color_shift_magenta() {
         let a = flat(2, 2, [0.2, 0.2, 0.2]);
-        let up = influence_frame(&a, &flat(2, 2, [0.5, 0.5, 0.5]), InfluenceMode::Luma).unwrap();
+        let up = influence_frame(&a, &flat(2, 2, [0.5, 0.5, 0.5]), InfluenceMode::Luma, crate::Space::Rec709).unwrap();
         let p = up.pixel(0, 0);
         assert!(p[0] > p[2], "brighter reads warm: {p:?}");
-        let down = influence_frame(&a, &flat(2, 2, [0.05, 0.05, 0.05]), InfluenceMode::Luma).unwrap();
+        let down = influence_frame(&a, &flat(2, 2, [0.05, 0.05, 0.05]), InfluenceMode::Luma, crate::Space::Rec709).unwrap();
         let p = down.pixel(0, 0);
         assert!(p[2] > p[0], "darker reads cool: {p:?}");
         // A hue shift at the same brightness shows under Color, not Luma.
         let tinted = flat(2, 2, [0.32, 0.17, 0.2]);
-        let l = influence_frame(&a, &tinted, InfluenceMode::Luma).unwrap();
-        let c = influence_frame(&a, &tinted, InfluenceMode::Color).unwrap();
+        let l = influence_frame(&a, &tinted, InfluenceMode::Luma, crate::Space::Rec709).unwrap();
+        let c = influence_frame(&a, &tinted, InfluenceMode::Color, crate::Space::Rec709).unwrap();
         assert!(c.pixel(0, 0)[0] > l.pixel(0, 0)[0] * 2.0);
         assert!(c.pixel(0, 0)[2] > c.pixel(0, 0)[1]);
     }
@@ -131,14 +131,14 @@ mod tests {
     fn isolate_is_the_change_around_middle_gray() {
         let a = flat(2, 2, [0.2, 0.2, 0.2]);
         let b = flat(2, 2, [0.3, 0.2, 0.1]);
-        let v = influence_frame(&a, &b, InfluenceMode::Isolate).unwrap();
+        let v = influence_frame(&a, &b, InfluenceMode::Isolate, crate::Space::Rec709).unwrap();
         let p = v.pixel(0, 0).map(to_display);
         assert!(p[0] > 0.5 && (p[1] - 0.5).abs() < 1e-4 && p[2] < 0.5, "{p:?}");
     }
 
     #[test]
     fn a_resized_picture_has_no_view() {
-        assert!(influence_frame(&flat(2, 2, [0.1; 3]), &flat(3, 2, [0.1; 3]), InfluenceMode::Both).is_none());
+        assert!(influence_frame(&flat(2, 2, [0.1; 3]), &flat(3, 2, [0.1; 3]), InfluenceMode::Both, crate::Space::Rec709).is_none());
         assert_eq!(InfluenceMode::parse("isolate"), Some(InfluenceMode::Isolate));
         assert_eq!(InfluenceMode::parse("nope"), None);
     }

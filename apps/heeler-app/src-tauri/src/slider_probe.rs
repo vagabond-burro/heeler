@@ -82,12 +82,14 @@ fn slider_probe_gesture_drag() {
             let terminal = terminal_of(&ui).unwrap();
             let mut out = None;
             if let (Some((prefix, tail)), Some(gpu)) = (&gpu_tail, gpu) {
-                let prefix_val = exec.render(&g, prefix, &sources).unwrap();
+                let prefix_val = exec.render_working(&g, prefix, &sources).unwrap();
                 let prefix_img = prefix_val.as_image().unwrap();
                 let nodes: Vec<&heeler_graph::Node> = tail.iter().filter_map(|id| g.node(id))
                     .filter(|n| n.enabled && heeler_gpu::GpuEngine::supports(&n.node_type)).collect();
                 let key = gpu_source_key(&g, prefix, &sources, prefix_img);
-                if let Ok(img) = gpu.run_chain_keyed(key, &nodes, prefix_img) {
+                let space = heeler_engine::Space::of_graph(&g);
+                if let Ok(mut img) = gpu.run_chain_keyed_in(key, &nodes, prefix_img, space) {
+                    space.leave(&mut img, false);
                     out = Some(Arc::new(img));
                 }
             }

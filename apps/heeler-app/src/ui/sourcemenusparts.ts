@@ -19,6 +19,15 @@ export const SOURCE_SHARPENING_HINTS: Record<string, string> = {
   high: "Crisper fine texture, for landscapes and architecture at base ISO",
 };
 
+export const WORKING_SPACE_HINTS: Record<string, string> = {
+  rec709: "Edit in the sRGB primaries, the space every photograph has been worked in (the default)",
+  rec2020: "Edit in wider primaries: the colors past sRGB a RAW or wide-gamut file holds, and those the edits make, reach a Display P3 or Rec. 2020 export",
+};
+
+/** Why Rec. 2020 carries the Experimental chip while it does. */
+export const WORKING_SPACE_EXPERIMENTAL =
+  "The curve histograms still show sRGB channels, and a LUT built for sRGB keeps colors inside sRGB";
+
 export const PROFILE_HINTS: Record<string, string> = {
   linear: "Flattest start: scene-linear, no contrast curve",
   standard: "A conventional camera and editor starting contrast",
@@ -48,13 +57,17 @@ export const HIGHLIGHT_CHOICES: Choice[] = withHints(sourceOptions("highlights")
 
 export const SHARPENING_CHOICES = withHints(sourceOptions("sharpening"), SOURCE_SHARPENING_HINTS);
 
+export const WORKING_SPACE_CHOICES: Choice[] = withHints(sourceOptions("working_space"), WORKING_SPACE_HINTS).map((o) =>
+  o.id === "rec2020" ? { ...o, experimental: WORKING_SPACE_EXPERIMENTAL } : o,
+);
+
 /** Every label in the given menus, once each: the list the fields fit. */
 export const fitOf = (...menus: Choice[][]): string[] => [
   ...new Set(menus.flatMap((m) => m.map((o) => o.label))),
 ];
 
-/** The Source section's four menus fit the longest word in all four. */
-export const SOURCE_FIT = fitOf(HIGHLIGHT_CHOICES, SHARPENING_CHOICES, PROFILE_CHOICES);
+/** The Source section's menus fit the longest word in all of them. */
+export const SOURCE_FIT = fitOf(HIGHLIGHT_CHOICES, SHARPENING_CHOICES, WORKING_SPACE_CHOICES, PROFILE_CHOICES);
 
 /** The image source's decoder rows, in the order both seats show them:
  * [label, param, default, choices, accessible name]. (The Demosaic row
@@ -62,4 +75,7 @@ export const SOURCE_FIT = fitOf(HIGHLIGHT_CHOICES, SHARPENING_CHOICES, PROFILE_C
 export const SOURCE_MENU_ROWS = [
   ["Highlights", "highlights", "blend", HIGHLIGHT_CHOICES, "Highlight reconstruction"],
   ["Sharpening", "sharpening", "standard", SHARPENING_CHOICES, "Capture sharpening"],
+  // The photograph's working space: not a decoder setting, but the
+  // Source is where the photograph says it.
+  ["Space", "working_space", "rec709", WORKING_SPACE_CHOICES, "Working color space"],
 ] as const;

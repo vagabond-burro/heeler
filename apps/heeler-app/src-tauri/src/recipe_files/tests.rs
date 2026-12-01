@@ -98,6 +98,26 @@ fn the_guide_example_parses() {
     assert_eq!(norm(&parse_recipe(&rewritten).unwrap().doc), norm(doc));
 }
 
+/// The working space a recipe was made in: `space: rec2020` reads and
+/// writes back as written, Rec. 709 is what naming none says (and a file
+/// that names it reads as naming none), and anything else is refused on
+/// its line.
+#[test]
+fn a_recipe_names_the_working_space_it_was_made_in() {
+    let wide = MINIMAL.replace("name: T\n", "name: T\nspace: rec2020\n");
+    let read = parse_recipe(&wide).unwrap();
+    assert_eq!(read.doc["space"], json!("rec2020"));
+    let text = write_recipe(&read.doc).unwrap();
+    assert!(text.contains("\nspace: rec2020\n"), "{text}");
+    assert_eq!(parse_recipe(&text).unwrap().doc, read.doc);
+    let named = parse_recipe(&MINIMAL.replace("name: T\n", "name: T\nspace: rec709\n")).unwrap();
+    assert!(named.doc.get("space").is_none());
+    assert!(parse_recipe(MINIMAL).unwrap().doc.get("space").is_none());
+    let e = error(&MINIMAL.replace("name: T\n", "name: T\nspace: prophoto\n"));
+    assert_eq!(e.line, 3);
+    assert!(e.message.contains("space should be rec709 or rec2020"), "{}", e.message);
+}
+
 #[test]
 fn yaml_1_2_keeps_no_yes_and_on_words() {
     let text = "heeler_recipe: 1\nname: no\nkeywords: on off yes\noutput: a\nnodes:\n  a:\n    type: heeler.blur\n    enabled: false\n    params:\n      kind: no\n      mode: on\n      flag: true\n      radius: 0x10\n";
@@ -246,7 +266,7 @@ fn a_broken_file_lists_with_its_error() {
     assert_eq!(listed.len(), 1, "the .trash and other files are not recipes");
     assert_eq!(listed[0].file, "Broken");
     assert!(listed[0].parsed.is_none());
-    assert_eq!(listed[0].error.as_deref(), Some("line 3: \"colr\" is not a field of a recipe; a recipe has heeler_recipe, name, description, category, keywords, inputs, output, nodes, wires and controls"));
+    assert_eq!(listed[0].error.as_deref(), Some("line 3: \"colr\" is not a field of a recipe; a recipe has heeler_recipe, name, description, category, keywords, space, inputs, output, nodes, wires and controls"));
 }
 
 #[test]

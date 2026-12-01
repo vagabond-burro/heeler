@@ -13,7 +13,9 @@ use std::sync::Arc;
 use heeler_graph::{Node, ParamValue};
 use serde::Deserialize;
 
-use crate::buffers::{luma, ImageBuf, MaskBuf, Value};
+#[cfg(test)]
+use crate::buffers::luma;
+use crate::buffers::{ImageBuf, MaskBuf, Value};
 use crate::executor::EngineError;
 
 /// Contrast pivots around mid-gray in scene-linear terms.
@@ -122,12 +124,12 @@ const DEHAZE_CHROMA_VEIL: f32 = 0.15;
 /// renormalization: capping the gain broke the grays-are-identity
 /// property on dark grays, which showed up instantly as a
 /// non-monotone neutral sweep.
-fn chroma_dehaze(img: &ImageBuf, amount: f32) -> ImageBuf {
+fn chroma_dehaze(img: &ImageBuf, amount: f32, space: crate::Space) -> ImageBuf {
     const SHADOW_FADE: (f32, f32) = (0.12, 0.40);
     let a = DEHAZE_CHROMA_VEIL * amount;
     map_rgb(img, |r, g, b| {
         let mut px = [r, g, b];
-        let l0 = luma(px[0], px[1], px[2]);
+        let l0 = space.luma(px[0], px[1], px[2]);
         if l0 > 1e-6 {
             let w = smoothstep(SHADOW_FADE.0, SHADOW_FADE.1, to_display(l0));
             if w > 0.0 {
@@ -136,7 +138,7 @@ fn chroma_dehaze(img: &ImageBuf, amount: f32) -> ImageBuf {
                     let d = to_display(px[i].max(0.0));
                     c[i] = if d < 1.0 { to_scene(((d - a) / (1.0 - a)).max(0.0)) } else { px[i] };
                 }
-                let l1 = luma(c[0], c[1], c[2]);
+                let l1 = space.luma(c[0], c[1], c[2]);
                 if l1 > 1e-6 {
                     let k = l0 / l1;
                     for i in 0..3 {
@@ -321,6 +323,34 @@ pub(crate) fn fit_of(node: &Node) -> String {
         .to_string()
 }
 
+/// Runs an operator whose model is defined on Rec. 709 primaries (a
+/// view transform's curves, a chromatic adaptation's matrices, a chart
+/// fit, a LUT made for sRGB) on the same colors as Rec. 709 numbers:
+/// its pictures go in converted from the photograph's working space
+/// and its picture comes back converted to it, nothing clamped on the
+/// way. In Rec. 709 the operator runs as it always did.
+fn in_rec709(
+    node: &Node,
+    inputs: &[(String, Value)],
+    op: fn(&Node, &[(String, Value)]) -> Result<Value, EngineError>,
+) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
+    if space == crate::Space::Rec709 {
+        return op(node, inputs);
+    }
+    let narrow: Vec<(String, Value)> = inputs
+        .iter()
+        .map(|(port, v)| match v {
+            Value::Image(img) => (port.clone(), Value::Image(Arc::new(space.convert(img, crate::Space::Rec709)))),
+            other => (port.clone(), other.clone()),
+        })
+        .collect();
+    Ok(match op(node, &narrow)? {
+        Value::Image(img) => Value::Image(Arc::new(crate::Space::Rec709.convert(&img, space))),
+        other => other,
+    })
+}
+
 pub(crate) fn map_rgb(src: &ImageBuf, f: impl Fn(f32, f32, f32) -> [f32; 3] + Sync) -> ImageBuf {
     use rayon::prelude::*;
     let mut out = ImageBuf::new(src.width, src.height);
@@ -409,7 +439,7 @@ pub fn execute(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
         "heeler.white_balance" => white_balance(node, inputs),
         "heeler.standard_color" => standard_color(node, inputs),
         // 26.3 Phase 11: camera calibration fitted against a chart.
-        "heeler.color_checker" => crate::ops_colorchecker::color_checker(node, inputs),
+        "heeler.color_checker" => in_rec709(node, inputs, crate::ops_colorchecker::color_checker),
         "heeler.curves" => curves(node, inputs),
         "heeler.levels" => levels(node, inputs),
         "heeler.color_balance" => color_balance(node, inputs),
@@ -425,12 +455,12 @@ pub fn execute(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
         "heeler.detail_eq" => crate::ops_detail_eq::detail_eq(node, inputs),
         "heeler.lens_correct" => crate::ops_lens::lens_correct(node, inputs),
         "heeler.gamut_map" => crate::ops_grade::gamut_map(node, inputs),
-        "heeler.view_transform" => crate::ops_view::view_transform(node, inputs),
+        "heeler.view_transform" => in_rec709(node, inputs, crate::ops_view::view_transform),
         "heeler.tone_eq" => tone_eq(node, inputs),
         "heeler.recolor" => crate::ops_recolor::recolor(node, inputs),
         "heeler.color_console" => crate::ops_console::color_console(node, inputs),
-        "heeler.lut" => crate::ops_lut::lut(node, inputs),
-        "heeler.chromatic_adapt" => crate::ops_adapt::chromatic_adapt(node, inputs),
+        "heeler.lut" => in_rec709(node, inputs, crate::ops_lut::lut),
+        "heeler.chromatic_adapt" => in_rec709(node, inputs, crate::ops_adapt::chromatic_adapt),
         "heeler.channel_mixer" => crate::ops_primitives::channel_mixer(node, inputs),
         "heeler.to_display" => crate::ops_layers::to_display(node, inputs),
         "heeler.to_scene" => crate::ops_layers::to_scene(node, inputs),
@@ -579,6 +609,7 @@ pub(crate) fn wb_gains(temperature: f32, tint: f32) -> [f32; 3] {
 /// the two reference RAW editors (envelopes measured against both,
 /// 2026-08-11, scripts/compare_renders.py; Heeler aims between them).
 fn exposure(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let ev = p(&node.params, "exposure", 0.0);
     let contrast = p(&node.params, "contrast", 0.0);
@@ -630,7 +661,7 @@ fn exposure(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineErro
         // they are shaped there and brought back. One scalar for the
         // whole pixel, derived from luma, so a tonal move cannot shift
         // a hue.
-        let l = luma(px[0], px[1], px[2]);
+        let l = space.luma(px[0], px[1], px[2]);
         if (con_gamma != 1.0 || hi != 0.0 || sh != 0.0 || wt != 0.0 || bl != 0.0) && l > 1e-6 {
             let d = to_display(l);
             let mut nd = d;
@@ -706,13 +737,13 @@ fn exposure(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineErro
         // above. Negative values converge the channels: contrast that
         // fades color instead of inflating it.
         if cc_gamma != 1.0 {
-            let l0 = luma(px[0], px[1], px[2]);
+            let l0 = space.luma(px[0], px[1], px[2]);
             if l0 > 1e-6 {
                 let mut c = [0.0f32; 3];
                 for i in 0..3 {
                     c[i] = to_scene(contrast_curve(to_display(px[i].max(0.0)), cc_gamma));
                 }
-                let l1 = luma(c[0], c[1], c[2]);
+                let l1 = space.luma(c[0], c[1], c[2]);
                 if l1 > 1e-6 {
                     let k = l0 / l1;
                     for i in 0..3 {
@@ -741,6 +772,7 @@ fn white_balance(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engin
 /// Saturation scales distance from luma. Vibrance does the same but
 /// weighted toward low-chroma pixels, so already-saturated colors move less.
 fn standard_color(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let [rg, gg, bg] = wb_gains(
         p(&node.params, "temperature", 6500.0),
@@ -758,7 +790,7 @@ fn standard_color(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
         // This is the same tonal contrast stage as the Exposure node.
         // Simple and Advanced modes are two views of one edit, so a
         // control with the same name must not change its rendering math.
-        let pre_contrast_luma = luma(px[0], px[1], px[2]);
+        let pre_contrast_luma = space.luma(px[0], px[1], px[2]);
         if con_gamma != 1.0 && pre_contrast_luma > 1e-6 {
             let adjusted = to_scene(contrast_curve(to_display(pre_contrast_luma), con_gamma));
             let scale = adjusted / pre_contrast_luma;
@@ -766,7 +798,7 @@ fn standard_color(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
                 *v *= scale;
             }
         }
-        let l = luma(px[0], px[1], px[2]);
+        let l = space.luma(px[0], px[1], px[2]);
         let max = px[0].max(px[1]).max(px[2]);
         let min = px[0].min(px[1]).min(px[2]);
         let chroma = ((max - min) / max.abs().max(1e-6)).clamp(0.0, 1.0);
@@ -779,7 +811,7 @@ fn standard_color(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
     // Texture, clarity and dehaze, which this node carried before they
     // had a node of their own (heeler.detail). Older graphs still say
     // them here, and the same pass answers both.
-    Ok(Value::Image(Arc::new(detail_pass(&node.params, out))))
+    Ok(Value::Image(Arc::new(detail_pass(&node.params, out, space))))
 }
 
 /// Detail (heeler.detail): texture, clarity and dehaze, with the
@@ -789,11 +821,12 @@ fn standard_color(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engi
 /// shared with the Standard Color node that used to carry these, so a
 /// graph split on load renders exactly as it did.
 fn detail(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     if detail_is_identity(&node.params) {
         return Ok(Value::Image(src.clone()));
     }
-    Ok(Value::Image(Arc::new(detail_pass(&node.params, (**src).clone()))))
+    Ok(Value::Image(Arc::new(detail_pass(&node.params, (**src).clone(), space))))
 }
 
 pub(crate) fn detail_is_identity(params: &std::collections::BTreeMap<String, ParamValue>) -> bool {
@@ -813,11 +846,11 @@ pub(crate) fn detail_is_identity(params: &std::collections::BTreeMap<String, Par
 /// A does -1 to -2.7, editor B -0.3 to -1.4). Display space bounds the subtraction
 /// the same way it bounded contrast, blacks, and clarity. White is
 /// anchored; over-range radiance passes through for the shoulder.
-fn dehaze_luma_veil(src: &ImageBuf, dehaze: f32) -> ImageBuf {
+fn dehaze_luma_veil(src: &ImageBuf, dehaze: f32, space: crate::Space) -> ImageBuf {
     let a = DEHAZE_VEIL * dehaze;
     map_rgb(src, |r, g, b| {
         let mut px = [r, g, b];
-        let l = luma(r, g, b);
+        let l = space.luma(r, g, b);
         if dehaze < 0.0 && l <= 1e-6 {
             // A neutral veil adds light even to clipped black. A ratio
             // cannot lift zero, so use an additive neutral lift here.
@@ -866,7 +899,7 @@ pub(crate) fn frame_short_of(params: &std::collections::BTreeMap<String, ParamVa
 /// Luminance dehaze, the shared multi-scale contrast pass, then chroma
 /// dehaze. Weights scale each contribution; Texture and Clarity compose
 /// the same ratios whether weights are neutral or edited.
-fn detail_pass(params: &std::collections::BTreeMap<String, ParamValue>, base: ImageBuf) -> ImageBuf {
+fn detail_pass(params: &std::collections::BTreeMap<String, ParamValue>, base: ImageBuf, space: crate::Space) -> ImageBuf {
     let dehaze = p(params, "dehaze", 0.0) / 100.0;
     let texture = p(params, "texture", 0.0);
     let clarity = p(params, "clarity", 0.0);
@@ -878,27 +911,28 @@ fn detail_pass(params: &std::collections::BTreeMap<String, ParamValue>, base: Im
     let short = frame_short_of(params, base.width, base.height);
     let range_gain = 2f32.powf(p(params, "range_ev", 0.0));
     if weights.iter().all(|w| w.is_none()) {
-        let mut out = if dehaze != 0.0 { dehaze_luma_veil(&base, dehaze) } else { base };
+        let mut out = if dehaze != 0.0 { dehaze_luma_veil(&base, dehaze, space) } else { base };
         if texture != 0.0 || clarity != 0.0 {
-            out = crate::ops_detail::local_contrast_boost_weighted(&out, texture, clarity, 0.0, [None; 3], short, range_gain);
+            out = crate::ops_detail::local_contrast_boost_weighted(&out, texture, clarity, 0.0, [None; 3], short, range_gain, space);
         }
         if dehaze != 0.0 {
-            out = chroma_dehaze(&out, dehaze.clamp(-1.0, 1.0));
+            out = chroma_dehaze(&out, dehaze.clamp(-1.0, 1.0), space);
         }
         return out;
     }
-    let dehazed = if dehaze != 0.0 { dehaze_luma_veil(&base, dehaze) } else { base.clone() };
+    let dehazed = if dehaze != 0.0 { dehaze_luma_veil(&base, dehaze, space) } else { base.clone() };
     let mut acc = base.clone();
-    add_weighted(&mut acc, &base, &dehazed, weights[2], range_gain);
+    add_weighted(&mut acc, &base, &dehazed, weights[2], range_gain, space);
     if texture != 0.0 || clarity != 0.0 {
         acc = crate::ops_detail::local_contrast_boost_weighted(
             &acc, texture, clarity, 0.0, [weights[0], weights[1], None], short, range_gain,
-        );
+        space,
+);
     }
     if dehaze != 0.0 {
-        let chroma = chroma_dehaze(&acc, dehaze.clamp(-1.0, 1.0));
+        let chroma = chroma_dehaze(&acc, dehaze.clamp(-1.0, 1.0), space);
         let before_chroma = acc.clone();
-        add_weighted_guided(&mut acc, &before_chroma, &chroma, &base, weights[2], range_gain);
+        add_weighted_guided(&mut acc, &before_chroma, &chroma, &base, weights[2], range_gain, space);
     }
     acc
 }
@@ -928,8 +962,9 @@ fn add_weighted(
     effected: &ImageBuf,
     w: Option<([f32; 3], [f32; 3])>,
     range_gain: f32,
-) {
-    add_weighted_guided(acc, base, effected, base, w, range_gain);
+    space: crate::Space,
+    ) {
+    add_weighted_guided(acc, base, effected, base, w, range_gain, space);
 }
 
 pub(crate) fn detail_pixel_gains(l: f32, w: Option<([f32; 3], [f32; 3])>) -> [f32; 3] {
@@ -941,11 +976,11 @@ pub(crate) fn detail_pixel_gains(l: f32, w: Option<([f32; 3], [f32; 3])>) -> [f3
 
 /// Chroma and luminance use membership from the same incoming frame.
 fn add_weighted_guided(acc: &mut ImageBuf, base: &ImageBuf, effected: &ImageBuf,
-    guide: &ImageBuf, w: Option<([f32; 3], [f32; 3])>, range_gain: f32) {
+    guide: &ImageBuf, w: Option<([f32; 3], [f32; 3])>, range_gain: f32, space: crate::Space) {
     use rayon::prelude::*;
     acc.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
         let i = px * 4;
-        let gains = detail_pixel_gains(luma(guide.data[i], guide.data[i+1], guide.data[i+2]) * range_gain, w);
+        let gains = detail_pixel_gains(space.luma(guide.data[i], guide.data[i+1], guide.data[i+2]) * range_gain, w);
         for c in 0..3 {
             let delta = gains[c] * (effected.data[i+c] - base.data[i+c]);
             if delta != 0.0 {
@@ -1199,6 +1234,7 @@ fn sorted(points: Option<Vec<[f32; 2]>>) -> Option<Vec<[f32; 2]>> {
 /// is (1, 1) passes them through untouched and one that lowers its top
 /// lowers them by the same amount, with no step at 1.0.
 fn curves(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let raw = node
         .params
@@ -1297,7 +1333,7 @@ fn curves(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError>
             px[2] = apply(c, px[2]);
         }
         if let Some(c) = &cl {
-            let l = luma(px[0], px[1], px[2]);
+            let l = space.luma(px[0], px[1], px[2]);
             if l > 1e-6 {
                 let scale = apply(c, l) / l;
                 for v in &mut px {
@@ -1434,12 +1470,18 @@ pub(crate) const WHEEL_PUSH: f32 = 0.15;
 /// control separately scales it. Clipping a negative channel can change
 /// the displayed brightness.
 pub fn wheel_push(hue_deg: f32, sat_pct: f32) -> [f32; 3] {
+    wheel_push_in(crate::Space::Rec709, hue_deg, sat_pct)
+}
+
+/// `wheel_push` for a photograph in the given space: the wheel's hue is
+/// the same color there, and the luma removed is that space's.
+pub fn wheel_push_in(space: crate::Space, hue_deg: f32, sat_pct: f32) -> [f32; 3] {
     let amount = (sat_pct / 100.0) * WHEEL_PUSH;
     if amount == 0.0 {
         return [0.0; 3];
     }
-    let rgb = hue_rgb(hue_deg);
-    let y = luma(rgb[0], rgb[1], rgb[2]);
+    let rgb = space.named(hue_rgb(hue_deg));
+    let y = space.luma(rgb[0], rgb[1], rgb[2]);
     [(rgb[0] - y) * amount, (rgb[1] - y) * amount, (rgb[2] - y) * amount]
 }
 
@@ -1450,18 +1492,19 @@ pub fn wheel_push(hue_deg: f32, sat_pct: f32) -> [f32; 3] {
 /// existing chroma plane instead, which did nothing to neutral pixels
 /// and swung saturated ones wildly: the "color wheels feel off" bug.
 fn color_balance(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let get = |name: &str| p(&node.params, name, 0.0);
     let push = [
-        wheel_push(get("shadows_hue"), get("shadows_sat")),
-        wheel_push(get("midtones_hue"), get("midtones_sat")),
-        wheel_push(get("highlights_hue"), get("highlights_sat")),
+        wheel_push_in(space, get("shadows_hue"), get("shadows_sat")),
+        wheel_push_in(space, get("midtones_hue"), get("midtones_sat")),
+        wheel_push_in(space, get("highlights_hue"), get("highlights_sat")),
     ];
     let lum = [get("shadows_lum"), get("midtones_lum"), get("highlights_lum")];
     let range_ev = get("range_ev");
 
     let out = map_rgb(src, |r, g, b| {
-        let y = luma(r, g, b);
+        let y = space.luma(r, g, b);
         let w = seen_range_weights(seen_tone(y, range_ev));
         let mix = |c: usize| (0..3).map(|i| push[i][c] * w[i]).sum::<f32>();
         let lum_gain: f32 = (0..3).map(|i| 0.4 * (lum[i] / 100.0) * w[i]).sum::<f32>() + 1.0;
@@ -1478,10 +1521,11 @@ fn color_balance(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engin
 /// with a balance control sliding the crossover. Uses the same wheel
 /// push as color balance, so a hue means the same thing in both.
 fn split_tone(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let get = |name: &str, d: f64| p(&node.params, name, d);
-    let shadow = wheel_push(get("shadow_hue", 0.0), get("shadow_sat", 0.0));
-    let highlight = wheel_push(get("highlight_hue", 0.0), get("highlight_sat", 0.0));
+    let shadow = wheel_push_in(space, get("shadow_hue", 0.0), get("shadow_sat", 0.0));
+    let highlight = wheel_push_in(space, get("highlight_hue", 0.0), get("highlight_sat", 0.0));
     let balance = (get("balance", 0.0) / 100.0).clamp(-1.0, 1.0);
     // The crossover is placed on the tonal scale the viewer sees, the
     // same scale the wheels read (see seen_tone).
@@ -1492,7 +1536,7 @@ fn split_tone(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineEr
     let (lo, hi) = (mid - 0.35, mid + 0.35);
 
     let out = map_rgb(src, |r, g, b| {
-        let y = seen_tone(luma(r, g, b), range_ev);
+        let y = seen_tone(space.luma(r, g, b), range_ev);
         let wh = smoothstep(lo, hi, y);
         let ws = 1.0 - wh;
         [
@@ -1594,6 +1638,7 @@ fn chroma_floor(v: f32) -> f32 {
 }
 
 fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let mode = node
         .params
@@ -1647,7 +1692,7 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
                 *v = carried_below_zero(*v, |v| stock.display(v.max(0.0) * gain, n, strength));
             }
             if color != 1.0 {
-                let y = luma(px[0], px[1], px[2]);
+                let y = space.luma(px[0], px[1], px[2]);
                 for v in &mut px {
                     *v = (y + (*v - y) * color).max(chroma_floor(*v));
                 }
@@ -1688,7 +1733,7 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
                 });
             }
             if color != 1.0 {
-                let y = luma(px[0], px[1], px[2]);
+                let y = space.luma(px[0], px[1], px[2]);
                 for v in &mut px {
                     *v = (y + (*v - y) * color).max(chroma_floor(*v));
                 }
@@ -1716,7 +1761,7 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
             });
         }
         if color != 1.0 {
-            let y = luma(px[0], px[1], px[2]);
+            let y = space.luma(px[0], px[1], px[2]);
             for v in &mut px {
                 *v = (y + (*v - y) * color).max(chroma_floor(*v));
             }
@@ -2367,7 +2412,7 @@ pub(crate) fn eval_eq_points(pts: &[EqPoint], x: f32) -> f32 {
 /// picked point lands at the tone the curve is applied to (the 26.4.3
 /// latest review's R2: the picker read a patch's raw luma, up to 2.3
 /// stops away on foliage and cloud edges).
-pub fn tone_eq_illuminance(params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>, src: &ImageBuf) -> Vec<f32> {
+pub fn tone_eq_illuminance(params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>, src: &ImageBuf, space: crate::Space) -> Vec<f32> {
     let (w, h) = (src.width, src.height);
     let radius = tone_eq_radius(params, w, h);
 
@@ -2394,7 +2439,7 @@ pub fn tone_eq_illuminance(params: &std::collections::BTreeMap<String, heeler_gr
         .zip(src.data.par_chunks(w * 4))
         .for_each(|((rl, rs), srow)| {
             for (i, px) in srow.chunks(4).enumerate() {
-                let v = luma(px[0], px[1], px[2]).max(1e-7).log2();
+                let v = space.luma(px[0], px[1], px[2]).max(1e-7).log2();
                 rl[i] = v;
                 rs[i] = v * v;
             }
@@ -2448,12 +2493,13 @@ pub(crate) fn tone_eq_radius(params: &std::collections::BTreeMap<String, heeler_
     ((w.min(h) as f32) * (0.004 + 0.028 * smoothing)) as usize
 }
 
-pub fn tone_eq_lookup(params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>, src: &ImageBuf) -> Vec<f32> {
+pub fn tone_eq_lookup(params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>, src: &ImageBuf, space: crate::Space) -> Vec<f32> {
     use rayon::prelude::*;
-    tone_eq_illuminance(params, src).par_iter().map(|v| (v / 0.18).log2().clamp(-8.0, 6.0)).collect()
+    tone_eq_illuminance(params, src, space).par_iter().map(|v| (v / 0.18).log2().clamp(-8.0, 6.0)).collect()
 }
 
 fn tone_eq(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     const ZONES: [&str; 9] = [
         "ev_m4", "ev_m3", "ev_m2", "ev_m1", "ev_0", "ev_p1", "ev_p2", "ev_p3", "ev_p4",
@@ -2486,7 +2532,7 @@ fn tone_eq(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError
         return Ok(Value::Image(src.clone()));
     }
     let (w, h) = (src.width, src.height);
-    let illum = tone_eq_illuminance(&node.params, src);
+    let illum = tone_eq_illuminance(&node.params, src, space);
     use rayon::prelude::*;
     let mut out = ImageBuf::new(w, h);
     out.data
@@ -2509,6 +2555,7 @@ fn tone_eq(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError
 /// enough to split channels because outputs fan out: wire the source to
 /// three extracts, process each, then merge.
 fn channel_extract(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let channel = node
         .params
@@ -2521,7 +2568,7 @@ fn channel_extract(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Eng
             "r" => r,
             "g" => g,
             "b" => b,
-            _ => luma(r, g, b),
+            _ => space.luma(r, g, b),
         };
         [v, v, v]
     });
@@ -2556,10 +2603,12 @@ fn channel_extract(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Eng
 /// that is zero everywhere, leaves the mixer path untouched and
 /// bit-exact.
 fn black_white(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
-    let wr = p(&node.params, "red", 30.0) / 100.0;
-    let wg = p(&node.params, "green", 59.0) / 100.0;
-    let wb = p(&node.params, "blue", 11.0) / 100.0;
+    let [wr, wg, wb] = black_white_weights_in(
+        space,
+        [p(&node.params, "red", 30.0) / 100.0, p(&node.params, "green", 59.0) / 100.0, p(&node.params, "blue", 11.0) / 100.0],
+    );
     // Identity until asked: the registry default is 0 (a graph that
     // omitted the param used to render fully monochrome), and this
     // fallback is the same answer for a graph that omits it still.
@@ -2619,7 +2668,7 @@ fn black_white(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
     };
     let mix = |r: f32, g: f32, b: f32| -> f32 {
         match &spectral {
-            Some(c) => c.gray(r, g, b),
+            Some(c) => c.gray_in(space, r, g, b),
             None => (r * wr + g * wg + b * wb).max(0.0),
         }
     };
@@ -2640,7 +2689,7 @@ fn black_white(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
     // read it from the smoothed field so a JPEG's chroma blocks and the
     // sensor's chroma noise never become the answer.
     let (w, h) = (src.width, src.height);
-    let field = (curve_active || infrared || (graded && far_infrared)).then(|| black_white_hue_field_cached(src));
+    let field = (curve_active || infrared || (graded && far_infrared)).then(|| black_white_hue_field_cached(src, space));
     // Two gates over the one saturation: the curve's at the default floor,
     // the infrared guess's at the Neutral dial's, which lives in the
     // Infrared fold (2026-09-15: "Move Neutral into the Infrared fold") and
@@ -2664,17 +2713,17 @@ fn black_white(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
             let (hue, sat) = field.as_ref().map(|f| f[i]).unwrap_or((0.0, 0.0));
             let (r, g, b) = (s[0], s[1], s[2]);
             let near = match &spectral {
-                Some(c) if infrared => c.gray_at(r, g, b, hue, black_white_hue_gate(sat, ir_floor)),
-                Some(c) => c.gray(r, g, b),
+                Some(c) if infrared => c.gray_at_in(space, r, g, b, hue, black_white_hue_gate(sat, ir_floor)),
+                Some(c) => c.gray_in(space, r, g, b),
                 None => (r * wr + g * wg + b * wb).max(0.0),
             };
             let base = match (&far, &plane) {
                 (Some(f), Some(pl)) => {
                     let t = (eval_eq_points(&depth_curve, (pl[i] * 100.0).clamp(0.0, 100.0)) / 100.0).clamp(0.0, 1.0);
                     let far_gray = if far_infrared {
-                        f.gray_at(r, g, b, hue, black_white_hue_gate(sat, ir_floor))
+                        f.gray_at_in(space, r, g, b, hue, black_white_hue_gate(sat, ir_floor))
                     } else {
-                        f.gray(r, g, b)
+                        f.gray_in(space, r, g, b)
                     };
                     near + (far_gray - near) * t
                 }
@@ -2694,6 +2743,21 @@ fn black_white(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
     Ok(Value::Image(Arc::new(out)))
 }
 
+/// The channel mixer's Red, Green and Blue weights as the weights on a
+/// photograph's own channels. The sliders weigh Rec. 709's red, green
+/// and blue, so a photograph worked in Rec. 2020 gives a color the gray
+/// a Rec. 709 one does: the pixel read as Rec. 709 numbers and then
+/// weighed is one dot product, the weights carried through the matrix
+/// (its transpose times them). Nothing is clamped on the way, so a color
+/// past sRGB weighs what its Rec. 709 numbers say. In Rec. 709 the
+/// weights are the sliders', untouched. The GPU's mixer takes the same.
+pub fn black_white_weights_in(space: crate::Space, w: [f32; 3]) -> [f32; 3] {
+    match space.matrix_to(crate::Space::Rec709) {
+        None => w,
+        Some(m) => std::array::from_fn(|c| w[0] * m[0][c] + w[1] * m[1][c] + w[2] * m[2][c]),
+    }
+}
+
 /// The last few hue fields, by the buffer they were read from. The
 /// field is a pure function of the conversion's input, and the
 /// executor keeps that input's buffer across renders while nothing
@@ -2710,8 +2774,8 @@ static HUE_FIELD_CACHE: HueFieldCache = std::sync::Mutex::new(Vec::new());
 static HUE_FIELD_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const HUE_FIELD_CACHE_CAP: usize = 2;
 
-pub(crate) fn black_white_hue_field_cached(src: &Arc<ImageBuf>) -> Arc<Vec<(f32, f32)>> {
-    hue_field_cached_in(&HUE_FIELD_CACHE, src)
+pub(crate) fn black_white_hue_field_cached(src: &Arc<ImageBuf>, space: crate::Space) -> Arc<Vec<(f32, f32)>> {
+    hue_field_cached_in(&HUE_FIELD_CACHE, src, space)
 }
 
 /// The cache's rule over any cache: the engine's static above, or a
@@ -2721,7 +2785,7 @@ pub(crate) fn black_white_hue_field_cached(src: &Arc<ImageBuf>) -> Arc<Vec<(f32,
 /// gave it (the owner's run on the Mac before building, 2026-09-16,
 /// after a clean merge: green on the branch, red on main, the same
 /// code).
-fn hue_field_cached_in(cache: &HueFieldCache, src: &Arc<ImageBuf>) -> Arc<Vec<(f32, f32)>> {
+fn hue_field_cached_in(cache: &HueFieldCache, src: &Arc<ImageBuf>, space: crate::Space) -> Arc<Vec<(f32, f32)>> {
     let tick = HUE_FIELD_CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut cache) = cache.lock() {
         cache.retain(|(weak, _, _)| weak.strong_count() > 0);
@@ -2733,7 +2797,7 @@ fn hue_field_cached_in(cache: &HueFieldCache, src: &Arc<ImageBuf>) -> Arc<Vec<(f
             return entry.1.clone();
         }
     }
-    let field = Arc::new(black_white_hue_field(src));
+    let field = Arc::new(black_white_hue_field(src, space));
     if let Ok(mut cache) = cache.lock() {
         cache.push((Arc::downgrade(src), field.clone(), tick));
         while cache.len() > HUE_FIELD_CACHE_CAP {
@@ -2764,7 +2828,7 @@ pub(crate) fn black_white_hue_radius(w: usize, h: usize) -> usize {
     ((w.min(h) as f32) * 0.006) as usize
 }
 
-pub(crate) fn black_white_hue_field(src: &ImageBuf) -> Vec<(f32, f32)> {
+pub(crate) fn black_white_hue_field(src: &ImageBuf, space: crate::Space) -> Vec<(f32, f32)> {
     let (w, h) = (src.width, src.height);
     if w == 0 || h == 0 {
         return Vec::new();
@@ -2780,7 +2844,7 @@ pub(crate) fn black_white_hue_field(src: &ImageBuf) -> Vec<(f32, f32)> {
             .zip(src.data.par_chunks(w * 4))
             .for_each(|(((ra, rb), rl), srow)| {
                 for (i, px) in srow.chunks(4).enumerate() {
-                    let lab = crate::color::linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+                    let lab = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
                     rl[i] = lab[0];
                     ra[i] = lab[1];
                     rb[i] = lab[2];
@@ -2870,11 +2934,12 @@ pub fn black_white_hue_gate(saturation: f32, floor: f32) -> f32 {
 
 fn luminance_extract(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
     let src = image_input(inputs, "in", &node.id)?;
+    let space = crate::Space::of(node);
     let mut out = MaskBuf::new(src.width, src.height);
     use rayon::prelude::*;
     out.data.par_iter_mut().enumerate().for_each(|(i, m)| {
         let j = i * 4;
-        *m = luma(src.data[j], src.data[j + 1], src.data[j + 2]);
+        *m = space.luma(src.data[j], src.data[j + 1], src.data[j + 2]);
     });
     Ok(Value::Mask(Arc::new(out)))
 }
@@ -2890,6 +2955,7 @@ fn luminance_extract(node: &Node, inputs: &[(String, Value)]) -> Result<Value, E
 /// The owner ruled they stay different because their contracts are
 /// different.
 fn luminance_range_mask(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let low = p(&node.params, "low", 0.0);
     let high = p(&node.params, "high", 1.0);
@@ -2900,7 +2966,7 @@ fn luminance_range_mask(node: &Node, inputs: &[(String, Value)]) -> Result<Value
     use rayon::prelude::*;
     out.data.par_iter_mut().enumerate().for_each(|(i, m)| {
         let j = i * 4;
-        let l = luma(src.data[j], src.data[j + 1], src.data[j + 2]);
+        let l = space.luma(src.data[j], src.data[j + 1], src.data[j + 2]);
         let v = smoothstep(low - feather, low, l) * (1.0 - smoothstep(high, high + feather, l));
         *m = if invert { 1.0 - v } else { v };
     });
@@ -4500,7 +4566,7 @@ mod tests {
     fn review_hue_field_handles_empty_and_tiny_frames() {
         for (w, h) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 2)] {
             let img = ImageBuf::filled(w, h, [2.0, 0.3, 0.1, 1.0]);
-            let field = black_white_hue_field(&img);
+            let field = black_white_hue_field(&img, crate::Space::Rec709);
             assert_eq!(field.len(), w * h);
             assert!(field.iter().all(|(hue, sat)| hue.is_finite() && sat.is_finite()));
         }
@@ -4772,7 +4838,71 @@ mod tests {
     }
 
     /// The hue field stops at a lightness edge: a bright blue sky over
-     /// Near and Far (phase 5): with a Far filter and a planted plane the
+     /// A filter on a photograph worked in Rec. 2020 renders a color the
+    /// gray the same filter gives it in Rec. 709: the conversion reads
+    /// the pixel as Rec. 709 numbers.
+    #[test]
+    fn black_white_with_a_filter_reads_the_working_space() {
+        let colors = [[0.8, 0.05, 0.05, 1.0], [0.1, 0.2, 0.9, 1.0], [0.3, 0.6, 0.2, 1.0]];
+        let mut img = ImageBuf::new(3, 1);
+        let mut wide = ImageBuf::new(3, 1);
+        for (x, c) in colors.iter().enumerate() {
+            img.set_pixel(x, 0, *c);
+            let w = crate::Space::Rec2020.from_rec709([c[0], c[1], c[2]]);
+            wide.set_pixel(x, 0, [w[0], w[1], w[2], 1.0]);
+        }
+        let mut node = make_node("heeler.black_white");
+        set_num(&mut node, "amount", 100.0);
+        set_text(&mut node, "filter", "w25");
+        set_text(&mut node, "film", "hp5");
+        let narrow = run_on(&node, img).unwrap();
+        set_text(&mut node, crate::space::WORKING_SPACE_PARAM, "rec2020");
+        let wide = run_on(&node, wide).unwrap();
+        for x in 0..3 {
+            let (a, b) = (narrow.as_image().unwrap().pixel(x, 0), wide.as_image().unwrap().pixel(x, 0));
+            // A gray is the same numbers in either space.
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-4, "{x}: {a:?} against {b:?}");
+            }
+        }
+    }
+
+    /// The channel mixer, too, gives a color in a Rec. 2020 photograph
+    /// the gray it has in Rec. 709, past sRGB included, and leaves the
+    /// Rec. 709 weights as they are.
+    #[test]
+    fn black_white_mixer_matches_across_spaces() {
+        let w = [0.4, 0.5, 0.1];
+        assert_eq!(black_white_weights_in(crate::Space::Rec709, w), w);
+        let colors = [[0.8, 0.05, 0.05, 1.0], [0.1, 0.2, 0.9, 1.0], [1.2249, -0.0420, -0.0196, 1.0]];
+        let mut img = ImageBuf::new(3, 1);
+        let mut wide = ImageBuf::new(3, 1);
+        for (x, c) in colors.iter().enumerate() {
+            img.set_pixel(x, 0, *c);
+            let v = crate::Space::Rec2020.from_rec709([c[0], c[1], c[2]]);
+            wide.set_pixel(x, 0, [v[0], v[1], v[2], 1.0]);
+        }
+        let mut node = make_node("heeler.black_white");
+        set_num(&mut node, "amount", 100.0);
+        set_num(&mut node, "red", 40.0);
+        set_num(&mut node, "green", 50.0);
+        set_num(&mut node, "blue", 10.0);
+        let narrow = run_on(&node, img).unwrap();
+        for (x, c) in colors.iter().enumerate() {
+            let want = (c[0] * 0.4 + c[1] * 0.5 + c[2] * 0.1).max(0.0);
+            assert!((narrow.as_image().unwrap().pixel(x, 0)[0] - want).abs() < 1e-6);
+        }
+        set_text(&mut node, crate::space::WORKING_SPACE_PARAM, "rec2020");
+        let wide = run_on(&node, wide).unwrap();
+        for x in 0..3 {
+            let (a, b) = (narrow.as_image().unwrap().pixel(x, 0), wide.as_image().unwrap().pixel(x, 0));
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-4, "{x}: {a:?} against {b:?}");
+            }
+        }
+    }
+
+    /// Near and Far (phase 5): with a Far filter and a planted plane the
     /// frame is graded between the two conversions along depth; the
     /// curve's default is linear, so half way is the mean. Without the
     /// plane the near conversion stands alone, and a Far the same as
@@ -4845,17 +4975,17 @@ mod tests {
         // is the scheduler's business, not this test's.
         let cache: HueFieldCache = std::sync::Mutex::new(Vec::new());
         let a = Arc::new(ImageBuf::filled(8, 8, [0.3, 0.5, 0.9, 1.0]));
-        let f1 = hue_field_cached_in(&cache, &a);
-        let f2 = hue_field_cached_in(&cache, &a);
+        let f1 = hue_field_cached_in(&cache, &a, crate::Space::Rec709);
+        let f2 = hue_field_cached_in(&cache, &a, crate::Space::Rec709);
         assert!(Arc::ptr_eq(&f1, &f2), "the same buffer is the same field, not a rebuild");
         let b = Arc::new(ImageBuf::filled(8, 8, [0.3, 0.5, 0.9, 1.0]));
-        let f3 = hue_field_cached_in(&cache, &b);
+        let f3 = hue_field_cached_in(&cache, &b, crate::Space::Rec709);
         assert!(!Arc::ptr_eq(&f1, &f3), "another buffer, even alike, is its own entry");
         assert_eq!(f1.as_slice(), f3.as_slice(), "and the same answer");
         assert_eq!(cache.lock().unwrap().len(), 2, "two buffers, two entries");
         drop(b);
         let c = Arc::new(ImageBuf::filled(4, 4, [0.9, 0.2, 0.2, 1.0]));
-        let _ = hue_field_cached_in(&cache, &c);
+        let _ = hue_field_cached_in(&cache, &c, crate::Space::Rec709);
         let held = cache.lock().unwrap();
         assert!(held.len() <= HUE_FIELD_CACHE_CAP, "the cache holds its cap: {}", held.len());
         assert!(held.iter().all(|(w, _, _)| w.strong_count() > 0), "a buffer that is gone is not kept");
@@ -5004,7 +5134,7 @@ mod tests {
                 img.set_pixel(x, y, px);
             }
         }
-        let field = black_white_hue_field(&img);
+        let field = black_white_hue_field(&img, crate::Space::Rec709);
         let (sky_hue, _) = crate::color::oklch_of(crate::color::linear_to_oklab(0.30, 0.48, 0.90));
         // The last row of sky before the edge: still the sky's hue, gated in.
         let (hue, gate) = gated(&field, 99 * w + 100);
@@ -5020,7 +5150,7 @@ mod tests {
                 soft.set_pixel(x, y, px);
             }
         }
-        let field = black_white_hue_field(&soft);
+        let field = black_white_hue_field(&soft, crate::Space::Rec709);
         assert!(gated(&field, 99 * w + 100).1 > 0.9, "sky held at a soft ridge: {}", gated(&field, 99 * w + 100).1);
         // The first row of ground may carry half a gate (one pixel of edge
         // softness, not a band); the second is a gray outright.
@@ -5041,7 +5171,7 @@ mod tests {
                 flat.set_pixel(x, y, px);
             }
         }
-        let field = black_white_hue_field(&flat);
+        let field = black_white_hue_field(&flat, crate::Space::Rec709);
         let far = gated(&field, 20 * w + 100).1;
         assert!(far > 0.2 && far < 0.9, "a hazy sky is part way in: {far}");
         for y in [96usize, 98, 99] {
@@ -5341,7 +5471,7 @@ mod tests {
         test_util::set_num(&mut node, "range_shift", 0.5);
         let out = test_util::run_on(&node, img.clone()).unwrap();
         let out = out.as_image().unwrap();
-        let lookup = tone_eq_lookup(&node.params, &img);
+        let lookup = tone_eq_lookup(&node.params, &img, crate::Space::Rec709);
         let curve = |x: f32| if x <= 0.0 { -1.0 + 2.0 * (x + 6.0) / 6.0 } else { 1.0 - 2.0 * x / 3.0 };
         let mut apart = 0.0f32;
         for i in (0..w * h).step_by(37) {
@@ -6554,8 +6684,8 @@ mod detail_contracts {
     #[test]
     fn detail_negative_haze_is_continuous_at_black() {
         let src = ImageBuf::filled(3, 3, [0.0, 0.0, 0.0, 0.37]);
-        let black = dehaze_luma_veil(&src, -1.0).pixel(1, 1);
-        let near = dehaze_luma_veil(&ImageBuf::filled(3, 3, [1.01e-6, 1.01e-6, 1.01e-6, 0.37]), -1.0).pixel(1, 1);
+        let black = dehaze_luma_veil(&src, -1.0, crate::Space::Rec709).pixel(1, 1);
+        let near = dehaze_luma_veil(&ImageBuf::filled(3, 3, [1.01e-6, 1.01e-6, 1.01e-6, 0.37]), -1.0, crate::Space::Rec709).pixel(1, 1);
         assert!(black[0] > 0.0);
         assert!((black[0] - near[0]).abs() < 3e-6);
         assert_eq!(black[3], 0.37);
@@ -6628,8 +6758,8 @@ mod detail_scale_contract {
         // sensor decoding and from detail that a preview cannot resolve.
         let large = resample_bilinear(&small, 3072, h * 3);
         for (t, c) in [(100.0, 0.0), (0.0, 100.0)] {
-            let a = local_contrast_boost(&small, t, c, 0.0);
-            let b = resample_bilinear(&local_contrast_boost(&large, t, c, 0.0), 1024, h);
+            let a = local_contrast_boost(&small, t, c, 0.0, crate::Space::Rec709);
+            let b = resample_bilinear(&local_contrast_boost(&large, t, c, 0.0, crate::Space::Rec709), 1024, h);
             let mse = a.data.chunks(4).zip(b.data.chunks(4)).map(|(a,b)| {
                 let a = to_display(luma(a[0], a[1], a[2]).max(0.0));
                 let b = to_display(luma(b[0], b[1], b[2]).max(0.0));

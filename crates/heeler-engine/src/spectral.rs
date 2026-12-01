@@ -332,6 +332,28 @@ impl Conversion {
     /// pixel, so it is as happy above white as below.
     pub fn gray(&self, r: f32, g: f32, b: f32) -> f32 {
         let (r, g, b) = (r.max(0.0), g.max(0.0), b.max(0.0));
+        self.gray_of(r, g, b)
+    }
+
+    /// The gray of a pixel in a photograph's working space. The basis
+    /// spectra are Rec. 709's, so a photograph worked in Rec. 2020 has its
+    /// pixel read as Rec. 709 numbers first, the same color, and the gray
+    /// is the same one a Rec. 709 photograph gives it. A color past sRGB
+    /// has a channel below zero there, and keeps it: the decomposition is
+    /// linear in the channels, so the white below zero takes flat energy
+    /// out of a spectrum purer than any sRGB holds, where clamping would
+    /// have turned it into the nearest sRGB color. A photograph in Rec. 709
+    /// is read as `gray` reads it, bit for bit.
+    pub fn gray_in(&self, space: crate::Space, r: f32, g: f32, b: f32) -> f32 {
+        if space == crate::Space::Rec709 {
+            return self.gray(r, g, b);
+        }
+        let [r, g, b] = space.to_rec709([r, g, b]);
+        self.gray_of(r, g, b)
+    }
+
+    /// `gray` once the channels are what the conversion reads.
+    fn gray_of(&self, r: f32, g: f32, b: f32) -> f32 {
         if self.nir < 1e-4 {
             return self.visible(r, g, b);
         }
@@ -341,7 +363,7 @@ impl Conversion {
             crate::ops::black_white_saturation(chroma, lab[0]),
             crate::ops::black_white_neutral_floor(crate::ops::BW_NEUTRAL_DEFAULT),
         );
-        self.gray_at(r, g, b, hue, gate)
+        self.gray_at_of(r, g, b, hue, gate)
     }
 
     /// The gray with the hue and its gate supplied: the render reads them
@@ -350,6 +372,22 @@ impl Conversion {
     /// pixelates (look at the clouds)").
     pub fn gray_at(&self, r: f32, g: f32, b: f32, hue: f32, gate: f32) -> f32 {
         let (r, g, b) = (r.max(0.0), g.max(0.0), b.max(0.0));
+        self.gray_at_of(r, g, b, hue, gate)
+    }
+
+    /// `gray_at` for a pixel in a photograph's working space, read as
+    /// `gray_in` reads it. The hue and its gate come from the field,
+    /// which reads the working space already.
+    pub fn gray_at_in(&self, space: crate::Space, r: f32, g: f32, b: f32, hue: f32, gate: f32) -> f32 {
+        if space == crate::Space::Rec709 {
+            return self.gray_at(r, g, b, hue, gate);
+        }
+        let [r, g, b] = space.to_rec709([r, g, b]);
+        self.gray_at_of(r, g, b, hue, gate)
+    }
+
+    /// `gray_at` once the channels are what the conversion reads.
+    fn gray_at_of(&self, r: f32, g: f32, b: f32, hue: f32, gate: f32) -> f32 {
         let visible = self.visible(r, g, b);
         if self.nir < 1e-4 {
             return visible;
@@ -438,6 +476,65 @@ mod tests {
                 for v in [0.02f32, 0.18, 1.0, 3.0] {
                     assert!((c.gray(v, v, v) - v).abs() < 1e-4, "{f}/{s} at {v}: {}", c.gray(v, v, v));
                 }
+            }
+        }
+    }
+
+    /// The pairs worth checking: each filter alone, each film alone, a
+    /// red filter on a film, and the infrared pair.
+    fn pairs() -> Vec<Conversion> {
+        let mut out: Vec<Conversion> = FILTERS.iter().filter_map(|f| Conversion::new(f.key, "")).collect();
+        out.extend(SENSITIVITIES.iter().filter_map(|s| Conversion::new("", s.key)));
+        out.extend(Conversion::new("w25", "hp5"));
+        out.extend(Conversion::new("r72", "rolleiir"));
+        out
+    }
+
+    #[test]
+    fn a_photograph_in_rec2020_gives_a_color_the_gray_it_has_in_rec709() {
+        use crate::Space;
+        let colors = [[0.8, 0.05, 0.05], [0.05, 0.6, 0.1], [0.1, 0.2, 0.9], [0.18, 0.18, 0.18], [0.9, 0.7, 0.2], [2.5, 1.2, 0.4], [-0.02, 0.3, 0.5]];
+        for c in pairs() {
+            for rgb in colors {
+                // Rec. 709 is read as it always was, bit for bit, a
+                // negative channel clamped as before.
+                assert_eq!(c.gray_in(Space::Rec709, rgb[0], rgb[1], rgb[2]).to_bits(), c.gray(rgb[0], rgb[1], rgb[2]).to_bits());
+                assert_eq!(
+                    c.gray_at_in(Space::Rec709, rgb[0], rgb[1], rgb[2], 140.0, 1.0).to_bits(),
+                    c.gray_at(rgb[0], rgb[1], rgb[2], 140.0, 1.0).to_bits()
+                );
+                if rgb.iter().any(|v| *v < 0.0) {
+                    continue;
+                }
+                // The same color as Rec. 2020 numbers: the same gray.
+                let wide = Space::Rec2020.from_rec709(rgb);
+                let want = c.gray(rgb[0], rgb[1], rgb[2]);
+                let got = c.gray_in(Space::Rec2020, wide[0], wide[1], wide[2]);
+                assert!((got - want).abs() <= 1e-4 * want.max(1.0), "{rgb:?}: {got} against {want}");
+                let want = c.gray_at(rgb[0], rgb[1], rgb[2], 140.0, 1.0);
+                let got = c.gray_at_in(Space::Rec2020, wide[0], wide[1], wide[2], 140.0, 1.0);
+                assert!((got - want).abs() <= 1e-4 * want.max(1.0), "{rgb:?} with the guess: {got} against {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_green_past_srgb_is_purer_under_a_red_filter_not_srgbs_green() {
+        use crate::Space;
+        // Rec. 2020's own green: past sRGB, red and blue below zero as
+        // Rec. 709 numbers. Clamped it would be sRGB's green, which carries
+        // some red light; the purer green carries less, so a red filter
+        // renders it darker, and never below black.
+        let red = Conversion::new("w25", "").unwrap();
+        let as709 = Space::Rec2020.to_rec709([0.0, 1.0, 0.0]);
+        let clamped = red.gray(as709[0], as709[1], as709[2]);
+        let wide = red.gray_in(Space::Rec2020, 0.0, 1.0, 0.0);
+        assert!(wide < clamped, "{wide} against {clamped}");
+        assert!(wide >= 0.0);
+        for c in pairs() {
+            for rgb in [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0]] {
+                let g = c.gray_in(Space::Rec2020, rgb[0], rgb[1], rgb[2]);
+                assert!(g.is_finite() && g >= 0.0, "{rgb:?}: {g}");
             }
         }
     }

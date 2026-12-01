@@ -14,7 +14,7 @@ use std::sync::Arc;
 use heeler_graph::Node;
 
 use crate::buffers::Value;
-use crate::color::{compress_gamut, hue_delta, linear_to_oklab, oklab_to_linear};
+use crate::color::{compress_gamut_in, hue_delta};
 use crate::executor::EngineError;
 use crate::ops::{eval_eq_points, image_input, map_rgb, p, parse_eq_points, EqPoint};
 use crate::ops_recolor::expand_eq_periodic;
@@ -56,13 +56,14 @@ impl GradeCurves {
 /// blends toward the compressed color, so 100 is the full correction
 /// and 0 is a bypass wearing a slider.
 pub(crate) fn gamut_map(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let amount = p(&node.params, "amount", 100.0).clamp(0.0, 100.0) / 100.0;
     if amount <= 0.0 {
         return Ok(Value::Image(src.clone()));
     }
     let out = map_rgb(src, |r, g, b| {
-        let [cr, cg, cb] = compress_gamut([r, g, b]);
+        let [cr, cg, cb] = compress_gamut_in(space, [r, g, b]);
         [
             r + (cr - r) * amount,
             g + (cg - g) * amount,
@@ -73,6 +74,7 @@ pub(crate) fn gamut_map(node: &Node, inputs: &[(String, Value)]) -> Result<Value
 }
 
 pub(crate) fn color_grade(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let hue_shift = p(&node.params, "hue_shift", 0.0);
     let saturation = p(&node.params, "saturation", 0.0);
@@ -128,7 +130,7 @@ pub(crate) fn color_grade(node: &Node, inputs: &[(String, Value)]) -> Result<Val
     const C_FULL: f32 = 0.3;
     let vib = vibrance / 100.0;
     let out = map_rgb(src, |r, g, b| {
-        let [l, a, bb] = linear_to_oklab(r, g, b);
+        let [l, a, bb] = space.to_oklab(r, g, b);
         let c0 = a.hypot(bb);
         let mut c = c0 * sat_gain;
         if vib != 0.0 {
@@ -162,7 +164,7 @@ pub(crate) fn color_grade(node: &Node, inputs: &[(String, Value)]) -> Result<Val
             h = center_rad + (d.to_radians()) * (1.0 - uni);
         }
         let lab = [l, c * h.cos(), c * h.sin()];
-        let [r2, g2, b2] = compress_gamut(oklab_to_linear(lab));
+        let [r2, g2, b2] = compress_gamut_in(space, space.from_oklab(lab));
         [r2 * px_gain, g2 * px_gain, b2 * px_gain]
     });
     Ok(Value::Image(Arc::new(out)))

@@ -6,9 +6,9 @@ Export renders the selected photographs through their edits into new files. It d
 
 ## Reading tagged photographs
 
-Heeler reads embedded matrix/TRC ICC profiles from JPEG, PNG, TIFF, and HEIF photographs and converts their color once into its linear sRGB working space. This includes Display P3, Adobe RGB, and ProPhoto profiles with RGB primaries and supported transfer curves. Preview and export use the same conversion, and alpha remains unchanged.
+Heeler reads embedded matrix/TRC ICC profiles from JPEG, PNG, TIFF, and HEIF photographs and converts their color once into its linear working space: sRGB's primaries, or Rec. 2020's when the Source's **Space** says so. This includes Display P3, Adobe RGB, and ProPhoto profiles with RGB primaries and supported transfer curves. Preview and export use the same conversion, and alpha remains unchanged.
 
-Untagged photographs are read as sRGB. Malformed, gray, unsupported, and LUT-based profiles also fall back to sRGB, with the reason and source filename in the log. HEIF uses the operating system's decoder on macOS and Windows; it requires the platform's HEIF support. RAW development retains its existing color interpretation. Export profiles remain sRGB.
+Untagged photographs are read as sRGB. Malformed, gray, unsupported, and LUT-based profiles also fall back to sRGB, with the reason and source filename in the log. HEIF uses the operating system's decoder on macOS and Windows; it requires the platform's HEIF support. RAW development brings the camera's colors into the working space itself, without a profile. An export's profile follows its [Color](#color) setting.
 
 ## Open the Export panel
 
@@ -90,7 +90,7 @@ sRGB is what every screen, browser and print lab expects, and the safe choice fo
 
 What a wider space holds today:
 
-- A color more saturated than sRGB is kept where the photograph has one and the edit carries it as far as the export. A raw file does not have one yet: Heeler's raw development brings the camera's colors into sRGB's range before the edit begins. A photograph that arrives in a wider space does (a phone's Display P3 picture, an Adobe RGB or ProPhoto file, an EXR), and so does an edit that pushes saturation past sRGB.
+- A color more saturated than sRGB is kept where the photograph has one and the edit carries it as far as the export. A photograph that arrives in a wider space has them (a phone's Display P3 picture, an Adobe RGB or ProPhoto file, an EXR), and so does an edit that pushes saturation past sRGB. A RAW file has them when the photograph is worked in Rec. 2020 (the Source's **Space**); in Rec. 709, the default, its development brings the camera's colors into sRGB's range before the edit begins. See [Working space](adjustments/source.md#working-space).
 - The Tone Profile carries those colors through its curve. The Finish tab's layers, Sharpening, Skin Softening, Halation and Print limit their result to sRGB's range; with any of those on, a wider export holds the same colors as the sRGB one, placed correctly inside the wider space.
 - On a Display P3 screen the canvas, the scopes and the gamut warning show the picture in Display P3, so a Display P3 export can be judged as it will look. Turn on **View > Soft Proof in sRGB** to see the sRGB export instead ([Preview color](image-viewport.md#preview-color)). A color outside Display P3 cannot be shown, so a Rec. 2020 export can hold colors the canvas did not. Thumbnails stay sRGB.
 - A program that ignores profiles shows a wide file dull and off in hue. Use sRGB for anywhere you cannot be sure.

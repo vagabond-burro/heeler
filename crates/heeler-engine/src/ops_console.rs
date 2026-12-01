@@ -23,6 +23,7 @@ use std::sync::Arc;
 use heeler_graph::Node;
 
 use crate::buffers::{ImageBuf, Value};
+#[cfg(test)]
 use crate::color::{linear_to_oklab, oklab_to_linear};
 use crate::executor::EngineError;
 use crate::ops::{box_blur_pass, image_input, invalid_param, p};
@@ -138,6 +139,7 @@ fn band_weight(band: &Band, hue: f32) -> f32 {
 }
 
 pub(crate) fn color_console(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let bands = parse_bands(node).map_err(|e| invalid_param(node, "bands", e))?;
     if bands.is_empty() {
@@ -157,7 +159,7 @@ pub(crate) fn color_console(node: &Node, inputs: &[(String, Value)]) -> Result<V
         .zip(lb.par_iter_mut())
         .zip(src.data.par_chunks(4))
         .for_each(|((a, b), px)| {
-            let lab = linear_to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
+            let lab = space.to_oklab(px[0].max(0.0), px[1].max(0.0), px[2].max(0.0));
             *a = lab[1];
             *b = lab[2];
         });
@@ -187,7 +189,7 @@ pub(crate) fn color_console(node: &Node, inputs: &[(String, Value)]) -> Result<V
             let hue_idx = lb[i].atan2(la[i]).to_degrees().rem_euclid(360.0);
             // Smoothing selects a stable hue, but cannot lend a colored
             // neighbor's eligibility to an originally neutral pixel.
-            let lab = linear_to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
+            let lab = space.to_oklab(s[0].max(0.0), s[1].max(0.0), s[2].max(0.0));
             let c0 = (lab[1] * lab[1] + lab[2] * lab[2]).sqrt();
             let t = ((chroma_idx.min(c0) - 0.01) / 0.04).clamp(0.0, 1.0);
             let gate = t * t * (3.0 - 2.0 * t);
@@ -224,7 +226,7 @@ pub(crate) fn color_console(node: &Node, inputs: &[(String, Value)]) -> Result<V
             }
             let h1 = lab[2].atan2(lab[1]) + dh.clamp(-90.0, 90.0).to_radians();
             let c1 = (c0 * sat_scale.max(0.0)).min(1.5);
-            let rgb = oklab_to_linear([lab[0], c1 * h1.cos(), c1 * h1.sin()]);
+            let rgb = space.from_oklab([lab[0], c1 * h1.cos(), c1 * h1.sin()]);
             let gain = 2f32.powf(ev.clamp(-2.0, 2.0));
             o[0] = rgb[0].max(0.0) * gain;
             o[1] = rgb[1].max(0.0) * gain;

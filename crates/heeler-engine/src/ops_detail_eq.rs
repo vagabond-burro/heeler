@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use heeler_graph::Node;
 
-use crate::buffers::{luma, ImageBuf, Value};
+use crate::buffers::{ImageBuf, Value};
+#[cfg(test)]
+use crate::buffers::luma;
 use crate::executor::EngineError;
 use crate::ops::{image_input, p};
 
@@ -103,6 +105,7 @@ pub fn detail_eq_reach(short: f32, bases: usize) -> f32 {
 }
 
 pub(crate) fn detail_eq(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     use rayon::prelude::*;
     let src = image_input(inputs, "in", &node.id)?;
     let needed = bases_needed(node);
@@ -112,7 +115,7 @@ pub(crate) fn detail_eq(node: &Node, inputs: &[(String, Value)]) -> Result<Value
     let (w, h) = (src.width, src.height);
     let short = crate::ops::frame_short_of(&node.params, w, h);
     let radii = band_radii(short);
-    let display: Vec<f32> = src.data.par_chunks(4).map(|px| crate::ops::to_display(luma(px[0], px[1], px[2]).max(0.0))).collect();
+    let display: Vec<f32> = src.data.par_chunks(4).map(|px| crate::ops::to_display(space.luma(px[0], px[1], px[2]).max(0.0))).collect();
 
     // A band preview: the band alone, magnified, around a middle gray.
     if let Some(k) = view_band(node) {
@@ -152,7 +155,7 @@ pub(crate) fn detail_eq(node: &Node, inputs: &[(String, Value)]) -> Result<Value
     let floor = crate::ops_detail::DETAIL_DARK_FLOOR;
     let mut out = (**src).clone();
     out.data.par_chunks_mut(4).enumerate().for_each(|(i, o)| {
-        let l = luma(o[0], o[1], o[2]);
+        let l = space.luma(o[0], o[1], o[2]);
         if l <= 1e-6 || change[i] == 0.0 {
             return;
         }

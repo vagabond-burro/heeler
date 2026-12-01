@@ -354,6 +354,20 @@ fn render_export_layers_holding(
             let group = n.params.get("group").and_then(|v| v.as_str()).unwrap_or("").to_string();
             Some((blend_id.to_string(), FinishMeta { mode, opacity, group }))
         });
+        // A Finish layer's pixels are display-encoded, and are written
+        // display-referred; they left the graph as scene light does, so
+        // on a photograph worked in a wider space they leave again
+        // through the display curve.
+        if finish.is_some() {
+            if let Value::Image(img) = &value {
+                let space = heeler_engine::Space::of_graph(&g);
+                if space != heeler_engine::Space::Rec709 {
+                    let mut own = (**img).clone();
+                    space.left_as_display(&mut own);
+                    value = Value::Image(Arc::new(own));
+                }
+            }
+        }
         // The folded alpha: the tapped image's own, the layer mask
         // multiplied in, the blend's opacity applied. A mask tap has no
         // alpha beyond itself and skips all of this.

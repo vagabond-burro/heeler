@@ -1069,9 +1069,11 @@ pub fn render_banded(
     let _job = crate::memory::Job::admit(estimate_cut(graph, terminals, sources, band_rows, &cut)?, "banded render")?;
     let band_rows = band_rows.max(1);
     let mut resident: HashMap<String, Value> = HashMap::new();
+    let space = crate::Space::of_graph(graph);
     for (id, src) in sources {
-        if graph.node(id).is_some_and(|n| is_source(&n.node_type)) && row_source(id).is_none() {
-            resident.insert(id.clone(), Value::Image(src.image.clone()));
+        if let Some(n) = graph.node(id).filter(|n| is_source(&n.node_type) && row_source(id).is_none()) {
+            // Registered in Rec. 709, held in the photograph's space.
+            resident.insert(id.clone(), Value::Image(space.entering(&src.image, crate::Space::display_held(n))));
         }
     }
     // In the graph's order: a node the bands do not follow is made whole
@@ -1098,7 +1100,9 @@ pub fn render_banded(
             if is_source(&node.node_type) {
                 if let Some(r) = row_source(id) {
                     let (_, h) = r.size();
-                    resident.insert(id.clone(), Value::Image(Arc::new(r.rows(0, h)?)));
+                    let mut rows = r.rows(0, h)?;
+                    space.enter(&mut rows, crate::Space::display_held(node));
+                    resident.insert(id.clone(), Value::Image(Arc::new(rows)));
                 }
                 continue;
             }
@@ -1136,7 +1140,9 @@ pub fn render_banded(
             Value::Image(i) => i.height,
             Value::Mask(m) => m.height,
         };
-        sink(t, y0, v)?;
+        // Out of the graph in Rec. 709 numbers, as Executor::render's are.
+        let display = graph.node(terminals[t]).is_some_and(crate::Space::display_held);
+        sink(t, y0, space.leaving_value(v, display))?;
         if t == 0 && !BAND_PROGRESS.with(|p| p.borrow_mut().as_mut().is_none_or(|f| f(y0 + rows, frame_h))) {
             return Err(EngineError::Cancelled);
         }
@@ -1214,7 +1220,7 @@ fn make_whole(
             None => return Err(EngineError::MissingInput { node: id.into(), port: port.name.clone() }),
         }
     }
-    apply_node(id, node, inputs, depth_measured, sources)
+    apply_node(id, node, inputs, depth_measured, sources, crate::Space::of_graph(graph))
 }
 
 /// A band-made node's whole frame, put together from a banded pass.
@@ -1479,6 +1485,15 @@ fn estimate_cut(
         return Err(EngineError::Band("terminals of different heights".into()));
     }
     let mut source_bytes = source_bytes(graph, terminals, sources)?;
+    // In a space other than Rec. 709 each resident source is held a
+    // second time, converted, beside the registered picture.
+    if crate::Space::of_graph(graph) != crate::Space::Rec709 {
+        for (id, s) in sources {
+            if row_source(id).is_none() && graph.node(id).is_some_and(|n| is_source(&n.node_type)) {
+                source_bytes = sum([source_bytes, crate::memory::bytes(s.image.width, s.image.height, 4, 4)?])?;
+            }
+        }
+    }
     for id in &plan.order {
         if plan.mode[id] == Mode::Resident {
             if let Some(r) = row_source(id) {
@@ -1488,6 +1503,17 @@ fn estimate_cut(
         }
     }
     let band_rows = band_rows.max(1);
+    // And a terminal held whole leaves as a copy in Rec. 709 numbers
+    // when one band is all of it; a band cut from a slab is turned in
+    // place.
+    if crate::Space::of_graph(graph) != crate::Space::Rec709 {
+        for t in terminals {
+            let (w, h, c) = plan.dims[*t];
+            if plan.mode[*t] == Mode::Resident && c == 4 && band_rows >= h {
+                source_bytes = sum([source_bytes, crate::memory::bytes(w, h, 4, 4)?])?;
+            }
+        }
+    }
     // The reduced blurs' small images, kept from their prepass on.
     let mut wides = 0usize;
     for id in &plan.wide {
@@ -2149,7 +2175,7 @@ fn render_band(
                 let made = if plan.carried.contains(id) {
                     let mut carry = carries.remove(id).unwrap_or_default();
                     carry.next_b0 = later.iter().find_map(|l| l.reads.get(id).map(|r| r.0));
-                    let (made, carry) = with_carry(carry, || with_frame(frame, || apply_node(id, node, inputs, depth_measured, sources)));
+                    let (made, carry) = with_carry(carry, || with_frame(frame, || apply_node(id, node, inputs, depth_measured, sources, crate::Space::of_graph(graph))));
                     if let Some(e) = &carry.error {
                         return Err(EngineError::Band(format!("'{id}': {e}")));
                     }
@@ -2157,12 +2183,12 @@ fn render_band(
                     carries.insert(id.clone(), carry);
                     made?
                 } else if let Some(wide) = wides.remove(id) {
-                    let (made, wide) = with_wide(wide, || with_frame(frame, || apply_node(id, node, inputs, depth_measured, sources)));
+                    let (made, wide) = with_wide(wide, || with_frame(frame, || apply_node(id, node, inputs, depth_measured, sources, crate::Space::of_graph(graph))));
                     debug_assert!(wide.slots.len() <= wide_slots(node), "'{id}' makes {} reduced blurs, charged {}", wide.slots.len(), wide_slots(node));
                     wides.insert(id.clone(), wide);
                     made?
                 } else {
-                    with_frame(frame, || apply_node(id, node, inputs, depth_measured, sources))?
+                    with_frame(frame, || apply_node(id, node, inputs, depth_measured, sources, crate::Space::of_graph(graph)))?
                 };
                 let (mw, mh) = match &made {
                     Value::Image(i) => (i.width, i.height),
@@ -2189,7 +2215,7 @@ fn render_band(
                     .map(|(port, from)| (port.clone(), if port == "base" { rows_from(&slabs, from, lo_new, hi_new) } else { resident[from].clone() }))
                     .collect();
                 let frame = BandFrame { full_w: fw, full_h: fh, y0: lo_new, rows: hi_new - lo_new, layers_whole: true, planes_whole: false };
-                let made = with_frame(frame, || apply_node(id, node, inputs, false, sources))?;
+                let made = with_frame(frame, || apply_node(id, node, inputs, false, sources, crate::Space::of_graph(graph)))?;
                 let (mw, mh) = match &made {
                     Value::Image(i) => (i.width, i.height),
                     Value::Mask(m) => (m.width, m.height),
@@ -2203,7 +2229,7 @@ fn render_band(
                 let inputs: Vec<(String, Value)> =
                     plan.inputs[id].iter().map(|(port, from)| (port.clone(), resident[from].clone())).collect();
                 let frame = BandFrame { full_w: fw, full_h: fh, y0: lo_new, rows: hi_new - lo_new, layers_whole: false, planes_whole: false };
-                let made = with_frame(frame, || apply_node(id, node, inputs, false, sources))?;
+                let made = with_frame(frame, || apply_node(id, node, inputs, false, sources, crate::Space::of_graph(graph)))?;
                 let (mw, mh) = match &made {
                     Value::Image(i) => (i.width, i.height),
                     Value::Mask(m) => (m.width, m.height),
@@ -2220,7 +2246,9 @@ fn render_band(
             }
             Mode::Lazy => {
                 let r = row_source(id).ok_or_else(|| EngineError::Band(format!("'{id}' has no rows to make")))?;
-                Value::Image(Arc::new(r.rows(lo_new, hi_new)?))
+                let mut rows = r.rows(lo_new, hi_new)?;
+                crate::Space::of_graph(graph).enter(&mut rows, crate::Space::display_held(node));
+                Value::Image(Arc::new(rows))
             }
             Mode::Resident => unreachable!(),
         };

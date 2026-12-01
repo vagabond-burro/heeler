@@ -1384,6 +1384,7 @@ pub(crate) fn paint_band_reach(node: &Node, w: usize, h: usize) -> Option<usize>
 }
 
 pub(crate) fn paint(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let (strokes, roi) = strokes_and_roi(node)?;
     let node_heal = p_bool(&node.params, "heal", false);
@@ -1408,7 +1409,7 @@ pub(crate) fn paint(node: &Node, inputs: &[(String, Value)]) -> Result<Value, En
         // No clip on the stroke means it was painted freely, and it goes
         // down everywhere.
         if let Some(raw) = &stroke.clip {
-            if let Some(sel) = crate::ops_selection::regions_coverage(raw, src, None, win) {
+            if let Some(sel) = crate::ops_selection::regions_coverage(raw, src, None, win, space) {
                 for i in 0..w * h {
                     cov.data[i] *= sel[i];
                 }
@@ -1634,7 +1635,7 @@ pub(crate) fn paint(node: &Node, inputs: &[(String, Value)]) -> Result<Value, En
             continue;
         }
         let cloning = stroke.src_dx != 0.0 || stroke.src_dy != 0.0;
-        let color = parse_hex_display(&stroke.color).unwrap_or([0.0, 0.0, 0.0]);
+        let color = space.named_display(parse_hex_display(&stroke.color).unwrap_or([0.0, 0.0, 0.0]));
         // A heal with no source picked lays nothing down. It used to
         // fall through to content-aware fill; that was removed, because
         // exemplar synthesis never came close to what a layer editor does and
@@ -1805,6 +1806,7 @@ pub(crate) fn color_range_mask(node: &Node, inputs: &[(String, Value)]) -> Resul
         .unwrap_or("#ffffff");
     let target = parse_hex_linear(hex)
         .ok_or_else(|| invalid_param(node, "color", format!("bad hex color '{hex}'")))?;
+    let target = crate::Space::of(node).named(target);
     let range = p(&node.params, "range", 0.2);
     let falloff = p(&node.params, "falloff", 0.1).max(1e-6);
     let invert = p_bool(&node.params, "invert", false);
@@ -1838,6 +1840,7 @@ pub(crate) fn hue_range_mask(
     node: &Node,
     inputs: &[(String, Value)],
 ) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let center = p(&node.params, "band_center", 30.0);
     // Full width of the fully-selected core, in degrees of OkLab hue.
@@ -1859,7 +1862,7 @@ pub(crate) fn hue_range_mask(
         .par_iter_mut()
         .zip(src.data.par_chunks(4))
         .for_each(|(m, px)| {
-            let lab = crate::color::linear_to_oklab(px[0], px[1], px[2]);
+            let lab = space.to_oklab(px[0], px[1], px[2]);
             let (h, c) = crate::color::oklch_of(lab);
             let d = crate::color::hue_distance(h, center);
             let in_hue = 1.0 - smootherstep(half, half + falloff, d);
@@ -1931,6 +1934,7 @@ pub(crate) fn hue_sat(r: f32, g: f32, b: f32) -> (f32, f32) {
 /// Luminance is preserved throughout: this moves color, it does not
 /// change how bright anything is.
 pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let strength = (p(&node.params, "amount", 100.0) / 100.0).clamp(0.0, 1.0);
     let falloff = p(&node.params, "falloff", 1.0 / 3.0).max(1e-4);
@@ -1957,7 +1961,7 @@ pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
     out.data.par_chunks_mut(4).enumerate().for_each(|(px, o)| {
         let i = px * 4;
         let (r, g, b) = (src.data[i], src.data[i + 1], src.data[i + 2]);
-        let l = crate::buffers::luma(r, g, b);
+        let l = space.luma(r, g, b);
         if l <= 0.0 {
             return;
         }
@@ -1982,7 +1986,7 @@ pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
             1.0 + ns * (base[1] - 1.0),
             1.0 + ns * (base[2] - 1.0),
         ];
-        let ml = crate::buffers::luma(mixed[0], mixed[1], mixed[2]).max(1e-6);
+        let ml = space.luma(mixed[0], mixed[1], mixed[2]).max(1e-6);
         let scale = l / ml;
         for c in 0..3 {
             o[c] = mixed[c] * scale;
@@ -1995,6 +1999,7 @@ pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
 /// saturation, and hue all fall inside the configured windows. Softness
 /// feathers every edge; hue distance is circular.
 pub(crate) fn range_select(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
+    let space = crate::Space::of(node);
     let src = image_input(inputs, "in", &node.id)?;
     let luma_low = p(&node.params, "luma_low", 0.0);
     let luma_high = p(&node.params, "luma_high", 1.0);
@@ -2019,7 +2024,7 @@ pub(crate) fn range_select(node: &Node, inputs: &[(String, Value)]) -> Result<Va
         // a display histogram does too; the Luminance Mask node in
         // ops.rs is the scene-linear, unclamped sibling for selecting
         // true HDR. Both as designed, per the mask audit's ruling.
-        let l = to_display(crate::buffers::luma(r, g, b).max(0.0)).clamp(0.0, 1.0);
+        let l = to_display(space.luma(r, g, b).max(0.0)).clamp(0.0, 1.0);
         let (hue, sat) = hue_sat(r, g, b);
         let m_l = window(l, luma_low, luma_high, soft);
         let m_s = window(sat, sat_low, sat_high, soft);
@@ -4308,7 +4313,7 @@ mod stroke_parity {
             for points in paths() {
                 for radius_px in [0.3f32, 0.5, 0.75, 1.0, 2.0, 8.0, 50.0] {
                     let brush = format!(r#"[{{"kind":"brush","op":"add","radius":{},"points":{points}}}]"#, radius_px / short);
-                    let (d, x, y) = fit_gap_at(w, h, |w, h| crate::ops_selection::regions_coverage(&brush, &ImageBuf::new(w, h), None, FrameWindow::whole(w, h)).unwrap());
+                    let (d, x, y) = fit_gap_at(w, h, |w, h| crate::ops_selection::regions_coverage(&brush, &ImageBuf::new(w, h), None, FrameWindow::whole(w, h), crate::Space::Rec709).unwrap());
                     assert!(d <= 0.01, "{w}x{h} r {radius_px}: a selection brush at Fit is {d} off the export reduced at ({x}, {y})");
                 }
             }
@@ -4793,7 +4798,7 @@ mod small_brush_tests {
             let total: f32 = mask.as_mask().unwrap().data.iter().sum();
             assert!((total - area).abs() < 0.01, "brush mask at ({cx}, {cy}): {total} against {area}");
             let sel = format!(r#"[{{"kind":"brush","op":"add","radius":{r},"points":{dab}}}]"#);
-            let cov = crate::ops_selection::regions_coverage(&sel, &ImageBuf::new(w, h), None, FrameWindow::whole(w, h)).unwrap();
+            let cov = crate::ops_selection::regions_coverage(&sel, &ImageBuf::new(w, h), None, FrameWindow::whole(w, h), crate::Space::Rec709).unwrap();
             let total: f32 = cov.iter().sum();
             assert!((total - area).abs() < 0.01, "selection brush at ({cx}, {cy}): {total} against {area}");
             let mut picture = ImageBuf::new(w, h);
