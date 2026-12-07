@@ -155,6 +155,10 @@ describe("Add", () => {
     expect(list.getAttribute("role")).toBe("dialog");
     expect(screen.getByTestId("simple-panel").contains(list)).toBe(false);
     expect(document.activeElement).toBe(screen.getByTestId("section-add-search"));
+    // In the middle of the window, top to bottom and side to side.
+    const backdrop = screen.getByTestId("section-add-backdrop");
+    expect(backdrop.style.alignItems).toBe("center");
+    expect(backdrop.style.justifyContent).toBe("center");
     // Every section but Source is on offer, under a group.
     for (const x of SECTIONS.filter((x) => !x.hideToggle)) {
       const row = within(list).getByTestId(`section-add-${x.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);

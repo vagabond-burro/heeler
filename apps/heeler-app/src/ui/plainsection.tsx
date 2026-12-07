@@ -40,8 +40,9 @@ const CHOICE_NOTE: Record<AddChoice["state"], { tag: string; hint: (title: strin
 
 /** Add's popup: every section that can go into the photograph, searched
  * by name, group or description, grouped, each with its one-line
- * description. The graph's Find a Node, for sections: the same centered
- * box over a dimmed window, the same type sizes, the same keys (type to
+ * description. The graph's Find a Node, for sections: the same box over
+ * a dimmed window, here in the middle of it top to bottom as well as
+ * side to side, the same type sizes, the same keys (type to
  * search, the arrows, Enter, Escape) and the same hotkey in its own
  * workspace. A pick adds the section and closes the popup; the reducer
  * opens the section and brings it into view. Drawn through a portal,
@@ -85,7 +86,7 @@ export function AddSectionList({
   const box = (
     <div
       data-testid="section-add-backdrop"
-      style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(12,11,10,.45)", display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "min(120px, 12vh) 12px 12px", boxSizing: "border-box" }}
+      style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(12,11,10,.45)", display: "flex", justifyContent: "center", alignItems: "center", padding: 12, boxSizing: "border-box" }}
       onMouseDown={onClose}
     >
       <div
@@ -98,7 +99,7 @@ export function AddSectionList({
         onMouseDown={(e) => e.stopPropagation()}
         style={{
           width: "min(480px, calc((100vw - 24px) / var(--chrome-zoom)))",
-          maxHeight: "calc((100vh - min(120px, 12vh) - 12px) / var(--chrome-zoom))",
+          maxHeight: "calc((100vh - 24px) / var(--chrome-zoom))",
           display: "flex",
           flexDirection: "column",
           boxSizing: "border-box",
