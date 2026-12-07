@@ -54,6 +54,7 @@ import { hexToRgb255 } from "./colorfieldparts";
 import React, { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColorSetsBlock } from "./colorsets";
+import { bindingFor, formatBinding } from "../hotkeys";
 import { AddSectionList, OtherNodes, PlainSection } from "./plainsection";
 import { panePropsEqual } from "./viewmemo";
 import type { Command, NodeCard, State } from "../state";
@@ -4560,7 +4561,12 @@ function AdjustBody({
   const sectionMenuRef = useDismiss<HTMLDivElement>(sectionMenu !== null, () => setSectionMenu(null));
   // What the graph holds, in the order it runs.
   const { entries, others } = panelEntries(real);
-  const [addOpen, setAddOpen] = useState(false);
+  // Add's popup is app state, so its hotkey can open it. This pane
+  // draws it while it is the one showing.
+  const addOpen = state.sectionAdd && showing;
+  // The key as the user has it bound, for the button's hint.
+  const addBinding = bindingFor("develop.add_section", state.prefs.hotkeys);
+  const addKey = addBinding ? `(${formatBinding(addBinding)})` : "";
   // Inside a link, sections and dials can be overridden for this photo.
   const linked = linkedWith(state, state.activeImage).length > 0;
   const [paramMenu, setParamMenu] = useState<{ x: number; y: number; nodeId: string; param: string; label: string } | null>(null);
@@ -4624,11 +4630,11 @@ graph holds, and this is how a section gets into it.*/}
             aria-expanded={addOpen}
             data-hint={
               real.activeLayer
-                ? "Add a section to the selected layer: it goes into the graph behind the layer's mask, switched on"
-                : "Add a section to this photograph: it goes into the graph at its place in the chain, switched on"
+                ? `Search every section and add one to the selected layer, behind its mask, switched on ${addKey}`
+                : `Search every section and add one to this photograph, at its place in the chain, switched on ${addKey}`
             }
             style={{ fontSize: 11, padding: "1px 10px" }}
-            onClick={() => setAddOpen((open) => !open)}
+            onClick={() => dispatch({ type: addOpen ? "close_section_add" : "open_section_add" })}
           >
             + Add
           </button>
@@ -4650,7 +4656,7 @@ menu's search, one glass away from the list it searches.*/}
             </svg>
           </button>
         </div>
-        {addOpen && <AddSectionList choices={addChoices(real)} onLayer={!!real.activeLayer} dispatch={dispatch} onClose={() => setAddOpen(false)} />}
+        {addOpen && <AddSectionList choices={addChoices(real)} onLayer={!!real.activeLayer} dispatch={dispatch} onClose={() => dispatch({ type: "close_section_add" })} />}
         {/* A layer starts with no sections of its own: say so, and where
             they come from, rather than show a list that looks like the
             photograph's. */}

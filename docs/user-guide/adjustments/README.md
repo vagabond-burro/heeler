@@ -46,7 +46,7 @@ Alphabetical here, which is the order the guide's sidebar takes from this list. 
 
 Adjustments lists the sections in the photograph's graph, and nothing else. A section is a node in the graph: the panel lists the nodes in the order the graph runs them, top to bottom from the Source to the Output, so the panel and the [Graph workspace](../graph/README.md) are two views of one thing and cannot disagree. A photograph you have not touched lists Source, Color and Exposure; a section you have never used is not in the way.
 
-- **Add** a section with the **+ Add** button above the list. See [Adding a section](#adding-a-section).
+- **Add** a section with the **+ Add** button above the list, or `Shift+Space`. See [Adding a section](#adding-a-section).
 - **Switch a section off** with its switch. Off bypasses its node and leaves the section where it is, with its settings, so before and after can be compared.
 - **Delete a section** by right-clicking its header and choosing **Delete**. Its node leaves the graph and its settings go with it; Undo brings both back. Deleting the node in the Graph workspace does the same thing and takes the section out of the panel. Source cannot be deleted.
 - **A node added in the Graph workspace** appears here as a section, whatever kind it is. A kind that has no section of its own gets a plain one under the node's name, with the sliders the node has in the graph's inspector, a switch, a reset, and **Open in Graph** for its wiring and anything a slider cannot hold.
@@ -59,7 +59,7 @@ Photographs edited before this version open looking the same, with every section
 
 ## Adding a section
 
-**+ Add** opens the list of every section Heeler has, grouped under Tone, Color, Detail, Depth and optics, and Geometry, each with a line saying what it does. Type in the search field to narrow the list by name, group or description; the arrow keys move through it, Enter adds the highlighted section and Escape closes the list.
+**+ Add**, or `Shift+Space` in Develop, opens a popup over the window that lists every section Heeler has, grouped under Tone, Color, Detail, Depth and optics, and Geometry, each with a line saying what it does. It works like **Find a Node** in the Graph workspace and uses the same key: start typing to narrow the list by name, group or description, move through it with the arrow keys, press Enter to add the highlighted section, and press Escape or click outside to close it. The key can be changed in **Preferences > Hotkeys** (**Add a Section…**).
 
 The new section goes into the graph at the place in the chain its kind belongs, switched on, opened, and scrolled into view. It is one undo step and marks the photograph edited.
 

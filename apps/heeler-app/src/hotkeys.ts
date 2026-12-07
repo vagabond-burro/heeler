@@ -318,6 +318,9 @@ export const COMMANDS: CommandSpec[] = [
 
   // Nodes
   { id: "node.palette", label: "Find a Node…", group: "Nodes", scope: "graph", binding: "Shift+Space" },
+  // The same key in Develop, where the thing to add is a section: one
+  // reach for "add something here", whichever workspace is up.
+  { id: "develop.add_section", label: "Add a Section…", group: "Develop", scope: "develop", binding: "Shift+Space", blurb: "Search every Adjustments section and add one to the photograph, or to the selected layer" },
   // D is a compositor's disable key, kept letter for letter: load-bearing muscle
   // memory. Rename would be N there too, but N has toggled Develop/Graph in THIS
   // app since long before today, and the owner's own muscle memory outranks the

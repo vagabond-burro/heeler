@@ -25,6 +25,8 @@ import {
   type Wire,
 } from "../state";
 import { SHIPPED_DEFAULT_SECTIONS } from "../recipes";
+import { COMMANDS } from "../hotkeys";
+import { runCommand } from "../commands";
 import { TOUR_STOPS } from "../tourstops";
 import { FindControl } from "../ui/findcontrol";
 import { Preferences } from "../ui/preferences";
@@ -143,10 +145,16 @@ describe("the panel follows the graph", () => {
 
 describe("Add", () => {
   it("opens a searchable, grouped list with each section's description", () => {
-    render(<SimplePanel state={fresh()} dispatch={(() => {}) as never} />);
+    const box = panel(fresh());
     expect(screen.queryByTestId("section-add-list")).toBeNull();
     fireEvent.click(screen.getByTestId("section-add"));
+    expect(box.s.sectionAdd).toBe(true);
+    // A popup like the graph's Find a Node: a dialog over the window,
+    // outside the panel, with the search field holding the keyboard.
     const list = screen.getByTestId("section-add-list");
+    expect(list.getAttribute("role")).toBe("dialog");
+    expect(screen.getByTestId("simple-panel").contains(list)).toBe(false);
+    expect(document.activeElement).toBe(screen.getByTestId("section-add-search"));
     // Every section but Source is on offer, under a group.
     for (const x of SECTIONS.filter((x) => !x.hideToggle)) {
       const row = within(list).getByTestId(`section-add-${x.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
@@ -172,6 +180,13 @@ describe("Add", () => {
     expect(all.every((c) => c.blurb.length > 0 || c.title === "Color Sets")).toBe(true);
     expect(searchAddChoices(all, "")).toBe(all);
     expect(searchAddChoices(all, "equal").map((c) => c.title)).toEqual(["Tone Equalizer"]);
+    // Best first, since Enter adds the first: the section named for what
+    // was typed, ahead of one whose description mentions it.
+    const grain = searchAddChoices(all, "grain").map((c) => c.title);
+    expect(grain[0]).toBe("Grain");
+    expect(grain).toContain("Detail");
+    expect(searchAddChoices(all, "cur")[0].title).toBe("Curves");
+    expect(searchAddChoices(all, "wheels")[0].title).toBe("Color Wheels");
     expect(searchAddChoices(all, "depth").map((c) => c.title)).toEqual(expect.arrayContaining(["Depth Map", "Fog", "Depth of Field"]));
     expect(searchAddChoices(all, "geometry warp").map((c) => c.title)).toEqual(expect.arrayContaining(["Grid Warp", "Shape Warp"]));
     expect(searchAddChoices(all, "geometry warp").every((c) => c.group === "Geometry")).toBe(true);
@@ -217,13 +232,37 @@ describe("Add", () => {
     }
   });
 
+  it("opens from its hotkey, the graph's Find a Node key, and closes on a click outside", () => {
+    const spec = COMMANDS.find((c) => c.id === "develop.add_section")!;
+    expect(spec.scope).toBe("develop");
+    expect(spec.binding).toBe(COMMANDS.find((c) => c.id === "node.palette")!.binding);
+    // The command brings the Adjustments tab up with the popup.
+    let s: State = { ...fresh(), panelTab: "history" as const };
+    expect(runCommand("develop.add_section", s, (c) => (s = reduce(s, c)))).toBe(true);
+    expect(s.panelTab).toBe("adjust");
+    expect(s.sectionAdd).toBe(true);
+    const box = panel(s);
+    expect(screen.getByTestId("section-add-list")).toBeInTheDocument();
+    expect(screen.getByTestId("section-add").getAttribute("data-hint")).toMatch(/Space/);
+    fireEvent.mouseDown(screen.getByTestId("section-add-backdrop"));
+    expect(box.s.sectionAdd).toBe(false);
+    expect(screen.queryByTestId("section-add-list")).toBeNull();
+    // Opening and closing it is not an edit.
+    expect(box.s.undoStack.length).toBe(s.undoStack.length);
+    expect(box.s.nodes).toBe(s.nodes);
+  });
+
   it("the Enter key adds the first match, and Escape closes the list", () => {
     const box = panel(fresh());
     fireEvent.click(screen.getByTestId("section-add"));
     const search = screen.getByTestId("section-add-search");
-    fireEvent.change(search, { target: { value: "vignette" } });
+    fireEvent.change(search, { target: { value: "grain" } });
+    // Searched, the list is one list with each entry's group beside it.
+    expect(screen.getByTestId("section-add-matches")).toBeInTheDocument();
+    expect(screen.queryByTestId("section-add-group-detail")).toBeNull();
     fireEvent.keyDown(search, { key: "Enter" });
-    expect(node(box.s, "vignette")!.enabled).toBe(true);
+    expect(node(box.s, "grain")!.enabled).toBe(true);
+    expect(node(box.s, "detail")).toBeUndefined();
     fireEvent.click(screen.getByTestId("section-add"));
     fireEvent.keyDown(screen.getByTestId("section-add-search"), { key: "Escape" });
     expect(screen.queryByTestId("section-add-list")).toBeNull();

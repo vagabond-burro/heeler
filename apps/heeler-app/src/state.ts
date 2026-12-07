@@ -4609,6 +4609,10 @@ export interface State {
    * pointed at one (the toolbar, its key, the Node menu): the card then
    * goes right of the selected one, stepped free (2026-09-28).*/
   palette: { x?: number; y?: number; cat?: Category } | null;
+  /** Adjustments' Add popup is up: the search over every section that
+   * can go into the photograph, opened by + Add or its hotkey, the
+   * Develop side of the graph's Find a Node. Session state. */
+  sectionAdd: boolean;
   /** keyboard navigation of the develop controls, null when off */
   keynav: NavState | null;
   /** the export panel is showing instead of Adjustments */
@@ -5202,6 +5206,8 @@ export type Command =
   | { type: "cancel_tool" }
   | { type: "open_palette"; x?: number; y?: number; cat?: Category }
   | { type: "close_palette" }
+  | { type: "open_section_add" }
+  | { type: "close_section_add" }
   | { type: "note_recent_node"; nodeType: string }
   /** Drop a node recipe: one new group at (x, y) in graph space, fresh
    * ids, nothing else touched (noderecipes.ts). `id` is the group's,
@@ -21140,6 +21146,10 @@ function reduceInner(s: State, cmd: Command): State {
       return { ...s, palette: { ...(cmd.x !== undefined && cmd.y !== undefined ? { x: cmd.x, y: cmd.y } : {}), ...(cmd.cat ? { cat: cmd.cat } : {}) } };
     case "close_palette":
       return { ...s, palette: null };
+    case "open_section_add":
+      return s.sectionAdd ? s : { ...s, sectionAdd: true };
+    case "close_section_add":
+      return s.sectionAdd ? { ...s, sectionAdd: false } : s;
     // Most recent first, no duplicates, and longer than any sane
     // shortlist so shrinking the preference does not throw history away.
     case "add_recipe": {

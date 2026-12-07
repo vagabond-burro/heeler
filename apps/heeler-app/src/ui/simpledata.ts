@@ -1010,15 +1010,30 @@ function lastOfKind(state: State, own: NodeCard): string {
 }
 
 /** Add's list narrowed by what was typed: every word must be in the
- * section's name, its group or its description. An empty search is the
- * whole list. */
+ * section's name, its group or its description. The matches come best
+ * first, since Enter adds the first: a name that starts with what was
+ * typed, then a name that holds it, then the rest ("grain" is Grain
+ * before Detail, whose description speaks of fine grain). An empty
+ * search is the whole list, as given. */
 export function searchAddChoices(choices: AddChoice[], query: string): AddChoice[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const typed = query.trim().toLowerCase();
+  const words = typed.split(/\s+/).filter(Boolean);
   if (words.length === 0) return choices;
-  return choices.filter((c) => {
-    const hay = `${c.title} ${c.group} ${c.blurb}`.toLowerCase();
-    return words.every((w) => hay.includes(w));
-  });
+  const rank = (c: AddChoice) => {
+    const title = c.title.toLowerCase();
+    if (title.startsWith(typed)) return 0;
+    if (title.split(" ").some((part) => part.startsWith(words[0]))) return 1;
+    if (words.every((w) => title.includes(w))) return 2;
+    return 3;
+  };
+  return choices
+    .filter((c) => {
+      const hay = `${c.title} ${c.group} ${c.blurb}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    })
+    .map((c, at) => ({ c, at, score: rank(c) }))
+    .sort((a, b) => a.score - b.score || a.at - b.at)
+    .map((x) => x.c);
 }
 
 /** The command a section's Delete sends: its nodes out of the graph,

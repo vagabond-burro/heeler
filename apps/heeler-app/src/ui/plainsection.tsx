@@ -1,12 +1,15 @@
 // The parts of the Adjustments panel that go with its listing what the
-// photograph's graph holds and nothing else: Add's list of the sections that can go in, the plain section a
+// photograph's graph holds and nothing else: Add's popup of the sections that can go in, the plain section a
 // node wears when the panel has no face of its own for it (or for the
 // second of a kind), and the Other Nodes group for what is off the main
 // chain. The data behind all three is in simpledata.ts (panelEntries,
 // addChoices).
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Command, NodeCard, State } from "../state";
 import { NodeParams } from "./graph";
+import { useDialogFocus } from "./dialogfocus";
+import { scrollItemIntoList } from "./hooks";
 import { ResetIcon } from "./panelicons";
 import { ADD_GROUPS, nodeResetValues, searchAddChoices, type AddChoice } from "./simpledata";
 
@@ -35,12 +38,15 @@ const CHOICE_NOTE: Record<AddChoice["state"], { tag: string; hint: (title: strin
   },
 };
 
-/** Add's list: every section that can go into the
- * photograph, searched by name, group or description, grouped, each
- * with its one-line description. A click adds the section and closes
- * the list; the reducer opens it and brings it into view. In the
- * panel's own flow rather than floating over it, so it scrolls with the
- * panel and cannot be cut off by the window's edge. */
+/** Add's popup: every section that can go into the photograph, searched
+ * by name, group or description, grouped, each with its one-line
+ * description. The graph's Find a Node, for sections: the same centered
+ * box over a dimmed window, the same type sizes, the same keys (type to
+ * search, the arrows, Enter, Escape) and the same hotkey in its own
+ * workspace. A pick adds the section and closes the popup; the reducer
+ * opens the section and brings it into view. Drawn through a portal,
+ * outside the zoomed panel: a fixed backdrop inside a CSS zoom is sized
+ * by the zoom, and the box carries the zoom itself. */
 export function AddSectionList({
   choices,
   onLayer,
@@ -55,122 +61,160 @@ export function AddSectionList({
 }) {
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+  const focus = useDialogFocus(true);
+  const listId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
   const hits = useMemo(() => searchAddChoices(choices, query), [choices, query]);
+  const searching = query.trim() !== "";
   // The keyboard walks the entries that can be added, in the order shown.
   const live = hits.filter((c) => c.command);
-  const pick = (choice: AddChoice) => {
-    if (!choice.command) return;
+  const at = Math.min(sel, Math.max(0, live.length - 1));
+  useEffect(() => {
+    // By offsets, never scrollIntoView: the box wears .ui-zoom, and
+    // inside a CSS zoom WebKit scrolls to the wrong place.
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (list && row) scrollItemIntoList(list, row);
+  }, [at, hits]);
+  const pick = (choice: AddChoice | undefined) => {
+    if (!choice?.command) return;
     dispatch(choice.command);
     onClose();
   };
-  return (
+  const label = onLayer ? "Add a section to the layer" : "Add a section";
+  const box = (
     <div
-      data-testid="section-add-list"
-      role="dialog"
-      aria-label={onLayer ? "Add a section to the layer" : "Add a section"}
-      style={{ margin: "2px 12px 8px", border: "1px solid var(--line-4)", background: "var(--bg-app)" }}
+      data-testid="section-add-backdrop"
+      style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(12,11,10,.45)", display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "min(120px, 12vh) 12px 12px", boxSizing: "border-box" }}
+      onMouseDown={onClose}
     >
-      <input
-        ref={inputRef}
-        data-testid="section-add-search"
-        value={query}
-        placeholder="Search sections: curves, grain, sky…"
-        aria-label="Search sections"
-        onChange={(e) => {
-          setQuery(e.target.value);
-          setSel(0);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            onClose();
-          }
-          if (e.key === "ArrowDown") {
-            e.preventDefault();
-            setSel((at) => Math.min(live.length - 1, at + 1));
-          }
-          if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setSel((at) => Math.max(0, at - 1));
-          }
-          if (e.key === "Enter" && live[sel]) pick(live[sel]);
-        }}
+      <div
+        data-testid="section-add-list"
+        ref={focus}
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        className="ui-zoom"
+        onMouseDown={(e) => e.stopPropagation()}
         style={{
-          width: "100%",
+          width: "min(480px, calc((100vw - 24px) / var(--chrome-zoom)))",
+          maxHeight: "calc((100vh - min(120px, 12vh) - 12px) / var(--chrome-zoom))",
+          display: "flex",
+          flexDirection: "column",
           boxSizing: "border-box",
-          padding: "7px 9px",
-          fontSize: 12,
-          background: "var(--bg-app)",
-          border: "none",
-          borderBottom: "1px solid var(--line-3)",
-          color: "var(--text-hi)",
-          outline: "none",
+          background: "#191817",
+          border: "1px solid var(--line-4)",
+          boxShadow: "0 18px 44px rgba(0,0,0,.55)",
         }}
-      />
-      <div style={{ maxHeight: 320, overflowY: "auto" }}>
-        {ADD_GROUPS.map((group) => {
-          const rows = hits.filter((c) => c.group === group);
-          if (rows.length === 0) return null;
-          return (
-            <div key={group} role="group" aria-label={group} data-testid={`section-add-group-${slugOf(group)}`}>
-              <div className="kicker" style={{ fontSize: 11, padding: "7px 9px 2px", color: "var(--text-ghost)" }}>
-                {group}
-              </div>
-              {rows.map((choice) => {
-                const note = CHOICE_NOTE[choice.state];
-                const active = !!choice.command && live[sel] === choice;
-                return (
-                  // The hint rides the wrapper: a disabled button takes no
-                  // hover, and an entry that cannot be added still has to
-                  // say why.
-                  <div key={choice.title} data-hint={note.hint(choice.title, onLayer)}>
-                    <button
-                      data-testid={`section-add-${slugOf(choice.title)}`}
-                      data-state={choice.state}
-                      data-active={active || undefined}
-                      disabled={!choice.command}
-                      onMouseEnter={() => {
-                        const at = live.indexOf(choice);
-                        if (at >= 0) setSel(at);
-                      }}
-                      onClick={() => pick(choice)}
-                      style={{
-                        all: "unset",
-                        cursor: choice.command ? "pointer" : "default",
-                        display: "block",
-                        width: "100%",
-                        boxSizing: "border-box",
-                        padding: "5px 9px",
-                        background: active ? "var(--bg-seg-active)" : "transparent",
-                        opacity: choice.command ? 1 : 0.55,
-                      }}
-                    >
-                      <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-                        <span style={{ fontSize: 12, color: "var(--text-hi)" }}>{choice.title}</span>
-                        {note.tag && <span style={{ fontSize: 11, color: "var(--text-ghost)" }}>{note.tag}</span>}
-                      </div>
-                      {choice.blurb && (
-                        <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 1, lineHeight: 1.35 }}>{choice.blurb}</div>
-                      )}
-                    </button>
+      >
+        <input
+          data-testid="section-add-search"
+          data-initial-focus
+          role="combobox"
+          aria-label={label}
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls={listId}
+          placeholder={onLayer ? "Add a section to the layer…" : "Add a section…"}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSel(0);
+          }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") onClose();
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setSel(Math.min(live.length - 1, at + 1));
+            }
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setSel(Math.max(0, at - 1));
+            }
+            if (e.key === "Enter") pick(live[at]);
+          }}
+          style={{
+            width: "100%",
+            boxSizing: "border-box",
+            background: "var(--bg-app)",
+            border: "none",
+            borderBottom: "1px solid var(--line-2)",
+            color: "var(--text-hi)",
+            fontSize: 13.5,
+            padding: "9px 12px",
+            outline: "none",
+            flex: "none",
+          }}
+        />
+        <div id={listId} ref={listRef} role="listbox" aria-label="Sections" style={{ position: "relative", minHeight: 0, maxHeight: 440, overflowY: "auto", padding: "2px 0 6px" }}>
+          {/* Browsing, the list is grouped; searched, it is one list,
+              best match first, each entry naming its group. */}
+          {(searching ? (["Matches"] as const) : ADD_GROUPS).map((group) => {
+            const rows = searching ? hits : hits.filter((c) => c.group === group);
+            if (rows.length === 0) return null;
+            return (
+              <div key={group} role="group" aria-label={group} data-testid={searching ? "section-add-matches" : `section-add-group-${slugOf(group)}`}>
+                {!searching && (
+                  <div className="kicker" style={{ fontSize: 11, letterSpacing: ".14em", padding: "8px 12px 3px" }}>
+                    {group}
                   </div>
-                );
-              })}
+                )}
+                {rows.map((choice) => {
+                  const note = CHOICE_NOTE[choice.state];
+                  const active = !!choice.command && live[at] === choice;
+                  return (
+                    // The hint rides the wrapper: a disabled button takes no
+                    // hover, and an entry that cannot be added still has to
+                    // say why.
+                    <div key={choice.title} data-hint={note.hint(choice.title, onLayer)}>
+                      <button
+                        role="option"
+                        aria-selected={active}
+                        tabIndex={-1}
+                        data-testid={`section-add-${slugOf(choice.title)}`}
+                        data-state={choice.state}
+                        data-active={active || undefined}
+                        disabled={!choice.command}
+                        onMouseEnter={() => {
+                          const i = live.indexOf(choice);
+                          if (i >= 0) setSel(i);
+                        }}
+                        onClick={() => pick(choice)}
+                        style={{
+                          all: "unset",
+                          boxSizing: "border-box",
+                          display: "block",
+                          width: "100%",
+                          cursor: choice.command ? "pointer" : "default",
+                          padding: "6px 12px",
+                          background: active ? "#202326" : "transparent",
+                          opacity: choice.command ? 1 : 0.55,
+                        }}
+                      >
+                        <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
+                          <span style={{ fontSize: 14, color: active ? "var(--text-hi)" : "var(--text-body)" }}>{choice.title}</span>
+                          {searching && <span style={{ fontSize: 12, color: "var(--text-ghost)" }}>{choice.group}</span>}
+                          {note.tag && <span style={{ fontSize: 12, color: "var(--text-ghost)" }}>{note.tag}</span>}
+                        </div>
+                        {choice.blurb && <div style={{ fontSize: 13.5, color: "var(--text-ghost)", marginTop: 1 }}>{choice.blurb}</div>}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {hits.length === 0 && (
+            <div data-testid="section-add-none" style={{ fontSize: 13.5, color: "var(--text-ghost)", padding: "10px 12px" }}>
+              Nothing matches “{query}”
             </div>
-          );
-        })}
-        {hits.length === 0 && (
-          <div data-testid="section-add-none" style={{ padding: "9px", fontSize: 11, color: "var(--text-faint)" }}>
-            No section by that name. Try what it does: "blur", "warm", "sky".
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
+  return typeof document !== "undefined" && document.body ? createPortal(box, document.body) : box;
 }
 
 /** A node the panel has no section of its own for, as a section: a kind that only the graph could show before, or the second of

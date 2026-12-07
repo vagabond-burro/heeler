@@ -986,6 +986,13 @@ export function runCommand(
       dispatch({ type: "open_palette" });
       return true;
 
+    case "develop.add_section":
+      // The popup lives with the Adjustments tab, so the tab comes up
+      // with it.
+      dispatch({ type: "set_panel_tab", tab: "adjust" });
+      dispatch({ type: "open_section_add" });
+      return true;
+
     case "photo.panorama":
       ctx.stitch?.();
       return !!ctx.stitch;

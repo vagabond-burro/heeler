@@ -1067,6 +1067,7 @@ export function initialState(): State {
     userRecipes: [],
     recipeOps: [],
     palette: null,
+    sectionAdd: false,
     filterEdited: "all",
     filterTakesMin: 1,
     filterTakesMax: 10,
