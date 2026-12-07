@@ -13,6 +13,7 @@ import { NODE_CATALOG, makeNode } from "../nodes";
 import {
   DEFAULT_PREFS,
   defaultGraphOf,
+  defaultGraphRefresh,
   freshGraphFor,
   layerExposureListed,
   layersOf,
@@ -518,6 +519,61 @@ describe("the Default Graph", () => {
     expect(s.nodes).toBe(s0.nodes);
     expect(s.wires).toBe(s0.wires);
     expect(node(s, "exposure")).toBeDefined();
+  });
+
+  it("an unedited photograph follows the list as it changes: the one open, and one visited before", () => {
+    const s0 = initialState();
+    const [first, second, third] = s0.images.filter((i) => !i.edited && i.id !== s0.activeImage).map((i) => i.id);
+    // Two unedited photographs are visited, and the second stays open.
+    let s = run(s0, { type: "select_image", id: first }, { type: "graph_settled", id: first }, { type: "select_image", id: second }, { type: "graph_settled", id: second });
+    expect(titles(s)).toEqual(["Source", "Color", "Exposure"]);
+    s = run(s, { type: "toggle_default_section", title: "Grain" });
+    // The open one lists it at once, with no Reset Edits and no edit made.
+    expect(titles(s)).toEqual(["Source", "Color", "Exposure", "Grain"]);
+    expect(node(s, "grain")!.enabled).toBe(true);
+    expect(s.images.find((i) => i.id === second)!.edited).toBeFalsy();
+    expect(s.undoStack.length).toBe(0);
+    // So does the one visited before, and one never visited.
+    expect(s.graphs[first].nodes.some((n) => n.id === "grain")).toBe(true);
+    expect(titles(run(s, { type: "select_image", id: first }))).toEqual(["Source", "Color", "Exposure", "Grain"]);
+    if (third) expect(titles(run(s, { type: "select_image", id: third }))).toEqual(["Source", "Color", "Exposure", "Grain"]);
+    // The edited sample photograph it walked away from is as it was.
+    expect(s.graphs[s0.activeImage].nodes).toBe(s0.nodes);
+    // Off the list, off the photograph; Exposure too; and Reset puts both back.
+    s = run(s, { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Exposure" });
+    expect(titles(s)).toEqual(["Source", "Color"]);
+    s = run(s, { type: "reset_default_sections" });
+    expect(titles(s)).toEqual(["Source", "Color", "Exposure"]);
+  });
+
+  it("an unedited photograph whose graph is not a default's is left alone, and so is one once edited", () => {
+    const s0 = initialState();
+    const id = s0.images.find((i) => !i.edited && i.id !== s0.activeImage)!.id;
+    const open = run(s0, { type: "select_image", id }, { type: "graph_settled", id });
+    // Something no default list builds: a node's setting moved without the edited mark.
+    const odd = { ...open, nodes: open.nodes.map((n) => (n.id === "exposure" ? { ...n, params: { ...n.params, exposure: 0.5 } } : n)) };
+    const kept = run(odd, { type: "toggle_default_section", title: "Grain" });
+    expect(kept.nodes).toBe(odd.nodes);
+    expect(defaultGraphRefresh(kept, id, odd.nodes, odd.wires)).toBeNull();
+    // An edit made, the photograph is the user's.
+    const edited = run(open, { type: "add_section", title: "Curves" });
+    expect(edited.images.find((i) => i.id === id)!.edited).toBe(true);
+    const after = run(edited, { type: "toggle_default_section", title: "Grain" });
+    expect(after.nodes).toBe(edited.nodes);
+  });
+
+  it("an untouched graph saved under an earlier list is told apart on reading it back", () => {
+    const s0 = initialState();
+    const id = s0.images.find((i) => !i.edited && i.id !== s0.activeImage)!.id;
+    const then = run(s0, { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Color" });
+    const saved = freshGraphFor(then, id);
+    // Read under today's list, with no word of what the list was.
+    const now = defaultGraphRefresh(s0, id, saved.nodes, saved.wires);
+    expect(now).not.toBeNull();
+    expect(mainChain(now!.nodes, now!.wires)).toEqual(mainChain(freshGraphFor(s0, id).nodes, freshGraphFor(s0, id).wires));
+    // One saved under today's list needs nothing.
+    const same = freshGraphFor(s0, id);
+    expect(defaultGraphRefresh(s0, id, same.nodes, same.wires)).toBeNull();
   });
 
   it("Reset Edits puts a photograph back to the Default Graph", () => {

@@ -1427,6 +1427,72 @@ export function freshGraphFor(s: State, imageId: string): { nodes: NodeCard[]; w
   return { nodes: freshNodesFor(s, imageId), wires: structuredClone(defaultGraphOf(s).wires) };
 }
 
+/** A graph as the comparison below reads it: what it holds and how it
+ * is wired, not where its cards sit. */
+function graphShape(nodes: NodeCard[], wires: Wire[]): string {
+  const cards = nodes.map(({ x: _x, y: _y, ...rest }) => rest).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return JSON.stringify([cards, wires.map((w) => JSON.stringify(w)).sort()]);
+}
+
+/** The graph an untouched photograph should hold now, when the one it
+ * holds is an earlier Default Graph's: null when it already holds
+ * today's, and null when it holds anything a default list would not
+ * have built, which is left exactly as it is. Changing the Default
+ * Graph reaches an unedited photograph through this, the open one, the
+ * ones visited this session and the ones whose untouched graph was
+ * saved on an earlier visit. `was` is the list the graph is most likely
+ * from, tried first; otherwise the list is read back off the graph. */
+export function defaultGraphRefresh(
+  s: State,
+  imageId: string,
+  nodes: NodeCard[],
+  wires: Wire[],
+  was?: string[],
+): { nodes: NodeCard[]; wires: Wire[] } | null {
+  const held = graphShape(nodes, wires);
+  const fresh = freshGraphFor(s, imageId);
+  if (graphShape(fresh.nodes, fresh.wires) === held) return null;
+  const probe = { nodes, activeLayer: null } as State;
+  const known = new Set([...Object.keys(BASE_PIECES), ...Object.keys(CATEGORY_PIECES), ...Object.keys(SECTION_RECIPES)]);
+  const read = [...known].filter((t) => sectionHeld(probe, t));
+  const order = s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
+  const lists = [...(was ? [was] : []), [...order.filter((t) => read.includes(t)), ...read.filter((t) => !order.includes(t))]];
+  for (const list of lists) {
+    const then = { ...s, prefs: { ...s.prefs, defaultSections: list } };
+    const born = freshGraphFor(then, imageId);
+    if (graphShape(born.nodes, born.wires) === held) return fresh;
+  }
+  return null;
+}
+
+/** After the Default Graph's list changed: every unedited photograph
+ * this session holds a graph for takes the new default, so the change
+ * shows on the photograph that is open, not only on the next one
+ * opened. An edited photograph, or one whose graph is anything but an
+ * untouched default, is not touched. */
+function followDefaultGraph(prev: State, next: State): State {
+  const was = prev.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
+  const unedited = (id: string) => !next.images.find((i) => i.id === id)?.edited;
+  let out = next;
+  if (next.graphLoading !== next.activeImage && unedited(next.activeImage)) {
+    const g = defaultGraphRefresh(next, next.activeImage, next.nodes, next.wires, was);
+    if (g) out = { ...out, nodes: g.nodes, wires: g.wires, selection: [], activeLayer: null };
+  }
+  let graphs = next.graphs;
+  for (const [id, snap] of Object.entries(next.graphs)) {
+    if (id === next.activeImage || snap.preRead || !unedited(id)) continue;
+    const g = defaultGraphRefresh(next, id, snap.nodes, snap.wires, was);
+    if (g) graphs = { ...graphs, [id]: { ...snap, nodes: g.nodes, wires: g.wires } };
+  }
+  let quadGraphs = next.quadGraphs;
+  for (const [id, snap] of Object.entries(next.quadGraphs)) {
+    if (id === next.activeImage || !unedited(id)) continue;
+    const g = defaultGraphRefresh(next, id, snap.nodes, snap.wires, was);
+    if (g) quadGraphs = { ...quadGraphs, [id]: { ...snap, nodes: g.nodes, wires: g.wires } };
+  }
+  return graphs === next.graphs && quadGraphs === next.quadGraphs ? out : { ...out, graphs, quadGraphs };
+}
+
 /** Whether a node of this id is in the graph, inside a group included:
  * the engine renders the flattened graph, where a member keeps its id,
  * so a probe on a node inside the opened Finish group (a Morphology on
@@ -20528,10 +20594,10 @@ function reduceInner(s: State, cmd: Command): State {
       const list = s.prefs.defaultSections.includes(cmd.title)
         ? s.prefs.defaultSections.filter((t) => t !== cmd.title)
         : [...s.prefs.defaultSections, cmd.title];
-      return { ...s, prefs: { ...s.prefs, defaultSections: list } };
+      return followDefaultGraph(s, { ...s, prefs: { ...s.prefs, defaultSections: list } });
     }
     case "reset_default_sections":
-      return { ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS] } };
+      return followDefaultGraph(s, { ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS] } });
     // Add: the section goes into the graph switched on, and
     // the panel opens it and brings it into view (the flash is the
     // scroll: app.tsx). One undo step, the builder's own.

@@ -7,7 +7,7 @@ import { clearThumbnail, importMissingEdits, isTauri, lensProfileFor, loadGraphR
 import { queueQuadMembers } from "../quadedit";
 import { linkedWith } from "../links";
 import { writeGraphKeepingTakes } from "../copyedits";
-import { freshNodesFor, isPano, photoLineWidth } from "../state";
+import { defaultGraphRefresh, freshNodesFor, isPano, photoLineWidth } from "../state";
 import { offerPanoCrop } from "../panocrop";
 import { logDebug, logMsg } from "../log";
 import { importedLine } from "./graphpersistenceparts";
@@ -214,9 +214,19 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
         const width = g?.lineWidth ?? (result.status === "absent" ? result.lineWidth : undefined);
         if (g || width !== undefined) dispatch({ type: "set_photo_line_width", id: image, width: typeof width === "number" ? width : 0 });
       }
+      const editedAtRead = entry?.edited ?? false;
+      // An unedited photograph visited before has its untouched graph on
+      // file, born from the Default Graph of that day. When the default
+      // has changed since, it opens on today's, as one never visited
+      // does. Only a graph a default list would have built is passed
+      // over; one that holds anything else, or other takes, is read.
+      if (g && !editedAtRead && !(linked && !linked.preRead) && !(Array.isArray((g as any).versions) && (g as any).versions.length > 1)
+        && defaultGraphRefresh(stateRef.current, image, g.nodes, g.wires)) {
+        logDebug(() => `graph load: ${image} holds an earlier Default Graph, untouched; opening on the current one`);
+        g = null;
+      }
       // A panorama no one has edited opens on the largest rectangle it
       // fills, once its stitch says where that is.
-      const editedAtRead = entry?.edited ?? false;
       if (isPano(entry ?? { name })) void offerPanoCrop(image, () => stateRef.current, dispatch, !editedAtRead);
       if (!g) {
         if (upgrade) dispatch({ type: "apply_merged_defaults" });
