@@ -6086,6 +6086,21 @@ half-filled circle for black and white.*/}
           );
         })}
         <OtherNodes nodes={others} dispatch={dispatch} />
+        {/* The space under the last section says how more arrive, so an
+            empty stretch of panel never reads as the end of what there is.
+            Its "+ Add" opens the same popup as the button up top. */}
+        <div data-testid="section-add-hint" style={{ padding: "18px 16px 22px", fontSize: 12, color: "var(--text-faint)", lineHeight: 1.6, textAlign: "center" }}>
+          Click{" "}
+          <button
+            type="button"
+            data-testid="section-add-hint-open"
+            onClick={() => dispatch({ type: "open_section_add" })}
+            style={{ font: "inherit", color: "var(--text-dim)", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline" }}
+          >
+            + Add
+          </button>{" "}
+          at the top{addBinding ? <> or press <span style={{ color: "var(--text-dim)" }}>{formatBinding(addBinding)}</span></> : null} to add more{real.activeLayer ? " to this layer" : ""}.
+        </div>
       </div>
   );
 }

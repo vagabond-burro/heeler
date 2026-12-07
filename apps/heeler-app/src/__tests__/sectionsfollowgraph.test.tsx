@@ -256,6 +256,18 @@ describe("Add", () => {
     expect(box.s.nodes).toBe(s.nodes);
   });
 
+  it("under the last section a line says how more are added, naming the button and the key, and its Add opens the popup", () => {
+    const box = panel(fresh());
+    const hint = screen.getByTestId("section-add-hint");
+    expect(hint.textContent).toMatch(/^Click \+ Add at the top or press .*Space to add more\.$/);
+    // It comes after every section, in the space below them.
+    const last = screen.getAllByTestId(/^toggle-/).pop()!;
+    expect(last.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByTestId("section-add-hint-open"));
+    expect(box.s.sectionAdd).toBe(true);
+    expect(screen.getByTestId("section-add-list")).toBeInTheDocument();
+  });
+
   it("the Enter key adds the first match, and Escape closes the list", () => {
     const box = panel(fresh());
     fireEvent.click(screen.getByTestId("section-add"));
