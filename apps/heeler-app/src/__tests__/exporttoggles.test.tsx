@@ -28,7 +28,7 @@ import {
 } from "../state";
 import { serializeGraph } from "../bridge";
 import { SimplePanel, BrushTipPicker } from "../ui/simple";
-import { SECTIONS, sectionExportCommand, sectionExportTap } from "../ui/simpledata";
+import { SECTIONS, sectionExportCommand, sectionExportOffered, sectionExportTap } from "../ui/simpledata";
 import { ArtLayersTab } from "../ui/artlayers";
 import { depthWanted } from "../ui/depthtoolparts";
 
@@ -86,15 +86,15 @@ describe("a Develop section's Export checkbox", () => {
   });
 
   // 2026-09-30: "I wanted it on all adjustments ... every section should
-  // have the option for export layer". A fresh photograph holds none of
-  // the on-demand sections' nodes, which is where the first pass showed
-  // no box at all.
-  it("sits in EVERY section header of a photograph with no edits, Pro", () => {
-    const s = fresh();
+  // have the option for export layer". The panel lists the sections the
+  // photograph holds, so every section is added first, and each one's
+  // header then carries the box.
+  it("sits in EVERY section header the photograph holds, Pro", () => {
+    let s = fresh();
+    for (const x of SECTIONS) if (!x.hideToggle) s = run(s, { type: "add_section", title: x.title });
     render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
     const shown = SECTIONS.filter((x) => screen.queryByTestId(`toggle-${slug(x.title)}`));
-    // The panel lists them all, used or not (a stub is a title and a
-    // switch), so the loop below is over every section there is.
+    expect(shown.length).toBe(SECTIONS.filter((x) => !x.hideToggle).length);
     expect(shown.length).toBeGreaterThan(20);
     for (const x of shown) {
       expect(screen.getByTestId(`section-export-${slug(x.title)}`), x.title).toBeInTheDocument();
@@ -107,20 +107,17 @@ describe("a Develop section's Export checkbox", () => {
     }
   });
 
-  // Clicked in the panel, which hands an unbuilt section a stand-in
-  // node (previewNodes) that is in no chain: the command has to build
-  // the real one, not tap the stand-in.
+  // The tick's command on a section the photograph does not hold: it
+  // has to build the real nodes and tap them. The panel lists only the
+  // sections the graph holds, so the command is asked for directly.
   it("ticked on an unused section builds its nodes, switched off, and taps them: one undo step", () => {
     const s0 = fresh();
-    const seen: Command[] = [];
-    render(<SimplePanel state={s0} dispatch={((c: Command) => seen.push(c)) as never} />);
-    const shown = SECTIONS.filter((x) => screen.queryByTestId(`section-export-${slug(x.title)}`));
+    const shown = SECTIONS.filter((x) => !x.hideToggle && sectionExportOffered(s0, x));
     expect(shown.length).toBeGreaterThan(20);
     for (const x of shown) {
-      seen.length = 0;
-      fireEvent.click(screen.getByTestId(`section-export-${slug(x.title)}`));
-      expect(seen, x.title).toHaveLength(1);
-      const s = run(s0, seen[0]);
+      const tick = sectionExportCommand(s0, x, true);
+      expect(tick, x.title).not.toBeNull();
+      const s = run(s0, tick!);
       const ex = s.nodes.find((n) => n.id === sectionExportId(x.title));
       expect(ex, x.title).toBeDefined();
       const w = s.wires.filter((k) => k.to === ex!.id);
@@ -150,10 +147,7 @@ describe("a Develop section's Export checkbox", () => {
   it("Depth Map on a fresh photograph: built, on, the plane asked for", () => {
     const s0 = fresh();
     expect(s0.nodes.some((n) => n.type === "heeler.depth_map")).toBe(false);
-    const seen: Command[] = [];
-    render(<SimplePanel state={s0} dispatch={((c: Command) => seen.push(c)) as never} />);
-    fireEvent.click(screen.getByTestId("section-export-depth-map"));
-    expect(seen).toHaveLength(1);
+    const seen: Command[] = [sectionExportCommand(s0, SECTIONS.find((x) => x.title === "Depth Map")!, true)!];
     expect(seen[0]).toMatchObject({
       type: "set_category",
       title: "Depth Map",

@@ -19,16 +19,16 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../app";
 import { clearLog, getEntries, setLogLevel } from "../log";
 import { _clearFlashForTests } from "../ui/hints";
+import { addSection } from "./addsection";
 
 /** Edit > Reset all edits: the demo photo back to the factory graph,
  * which has no Color Checker node, only the panel's placeholder. */
 async function resetToFreshPhoto(): Promise<void> {
   fireEvent.click(screen.getByTestId("menu-edit"));
   fireEvent.click(screen.getByTestId("menu-edit-reset"));
-  // The section folds back to factory; the chip stays mounted inside.
-  await waitFor(() =>
-    expect(screen.getByTestId("colorchecker-place").getAttribute("aria-pressed")).toBe("false"),
-  );
+  // The photograph is back to its Default Graph, which holds no Color
+  // Checker: the section and its chip leave the panel.
+  await waitFor(() => expect(screen.queryByTestId("colorchecker-place")).toBeNull());
 }
 
 /** The reduce spine's lines, in the order they were written. */
@@ -49,19 +49,20 @@ describe("Place chart from a fresh photograph", () => {
     _clearFlashForTests();
   });
 
-  it("one click on the panel chip builds the section, then arms the tool", async () => {
+  it("Add builds the section, then the panel chip arms the tool", async () => {
     render(<App />);
     await resetToFreshPhoto();
     setLogLevel("debug");
     clearLog();
+    addSection("Color Checker");
     fireEvent.click(screen.getByTestId("colorchecker-place"));
     await waitFor(() => expect(screen.getByTestId("chart-tool-overlay")).toBeTruthy());
-    // The bargain, in order: the build the click stands for lands first,
-    // then the arm itself, naming the node it was built for.
+    // In order: Add's build lands first, then the arm itself, naming
+    // the node that was built.
     const lines = reduceLines();
-    const build = lines.findIndex((m) => m.startsWith("reduce: set_category"));
+    const build = lines.findIndex((m) => m.startsWith("reduce: add_section"));
     const arm = lines.findIndex((m) => m === "reduce: toggle_chart_place id=colorchecker");
-    expect(build, `no set_category in:\n${lines.join("\n")}`).toBeGreaterThanOrEqual(0);
+    expect(build, `no add_section in:\n${lines.join("\n")}`).toBeGreaterThanOrEqual(0);
     expect(arm, `no arm in:\n${lines.join("\n")}`).toBeGreaterThanOrEqual(0);
     expect(build).toBeLessThan(arm);
     expect(screen.getByTestId("colorchecker-place").getAttribute("aria-pressed")).toBe("true");
@@ -76,6 +77,7 @@ describe("Place chart from a fresh photograph", () => {
     await resetToFreshPhoto();
     // Build the node from the panel first, then put the tool away, so
     // the graph has a Color Checker to select.
+    addSection("Color Checker");
     fireEvent.click(screen.getByTestId("colorchecker-place"));
     await waitFor(() => expect(screen.getByTestId("chart-tool-overlay")).toBeTruthy());
     fireEvent.click(screen.getByTestId("colorchecker-place"));

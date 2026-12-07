@@ -42,21 +42,42 @@ Alphabetical here, which is the order the guide's sidebar takes from this list. 
 - [Tone Equalizer](tone-equalizer.md)
 - [Vignette](vignette.md)
 
+## The panel lists what the photograph has
+
+Adjustments lists the sections in the photograph's graph, and nothing else. A section is a node in the graph: the panel lists the nodes in the order the graph runs them, top to bottom from the Source to the Output, so the panel and the [Graph workspace](../graph/README.md) are two views of one thing and cannot disagree. A photograph you have not touched lists Source, Color and Exposure; a section you have never used is not in the way.
+
+- **Add** a section with the **+ Add** button above the list. See [Adding a section](#adding-a-section).
+- **Switch a section off** with its switch. Off bypasses its node and leaves the section where it is, with its settings, so before and after can be compared.
+- **Delete a section** by right-clicking its header and choosing **Delete**. Its node leaves the graph and its settings go with it; Undo brings both back. Deleting the node in the Graph workspace does the same thing and takes the section out of the panel. Source cannot be deleted.
+- **A node added in the Graph workspace** appears here as a section, whatever kind it is. A kind that has no section of its own gets a plain one under the node's name, with the sliders the node has in the graph's inspector, a switch, a reset, and **Open in Graph** for its wiring and anything a slider cannot hold.
+- **Two nodes of one kind are two sections**, such as **Curves** and **Curves 2**, each with its own controls. If that looks odd, it is what the graph holds.
+- **Other Nodes**, at the foot of the list, appears when the graph branches: the panel lists the main chain from Source to Output, and a node off that chain (a mask wired in by hand, a second picture feeding a Merge) is named under Other Nodes. Click a name, or **Open Graph**, to go to it in the Graph workspace.
+
+Color Sets is listed below Recolor when the photograph has both, and Lens Character rides below Depth of Field.
+
+Photographs edited before this version open looking the same, with every section they use in the list: a section that is on, or was edited and switched off, has a node and so is listed.
+
+## Adding a section
+
+**+ Add** opens the list of every section Heeler has, grouped under Tone, Color, Detail, Depth and optics, and Geometry, each with a line saying what it does. Type in the search field to narrow the list by name, group or description; the arrow keys move through it, Enter adds the highlighted section and Escape closes the list.
+
+The new section goes into the graph at the place in the chain its kind belongs, switched on, opened, and scrolled into view. It is one undo step and marks the photograph edited.
+
+An entry for a section the photograph already has reads **Add another** when a second of the kind can be added (Exposure, Color, Levels, Curves, Tone Equalizer, Color Wheels, Color Tune, Color Bend, Recolor, Vignette and Grain); the second goes after the first and is listed as a section of its own. The other sections are one to a photograph and read **In the photograph**.
+
+Anything that reaches for a section the photograph does not have adds it: a preset or node recipe that carries it, a paste of another photograph's settings, an edit arriving from a linked photograph, and [Find a Control](../menus.md) or the assistant pointing at one of its controls.
+
+## The Default Graph
+
+What a photograph opened for the first time starts with is your **Default Graph**, set in **Preferences > Interface > Default Graph**: the list of every section, each with a switch. Switch on the ones you always use, such as Recolor and Tone Equalizer, and every new photograph starts with them in its graph, switched on at their neutral settings. Heeler's own Default Graph is Source, Exposure and Color with the tone profile; **Reset** at the foot of the list puts it back. Source is always there.
+
+The Default Graph applies to photographs opened for the first time and never to one that already has edits. **Edit > Reset all edits** puts a photograph back to it.
+
 ## Section gestures
 
-Click a section title or its chevron to open or fold it. Option-click (Alt-click on Windows) sends every entry in the section list the same way, including entries hidden by All / Pinned / On filtering. Option-Shift-click (Alt+Shift-click on Windows) narrows that action to sections with the same on/off state as the clicked section. Cmd-click (Ctrl-click on Windows) pins or unpins it without folding it.
+Click a section title or its chevron to open or fold it. Option-click (Alt-click on Windows) sends every section in the list the same way. Option-Shift-click (Alt+Shift-click on Windows) narrows that action to sections with the same on/off state as the clicked section. Right-click a section's header for its menu: **Delete**, and inside a link the override.
 
-**View > Expand All Sections** and **View > Collapse All Sections** provide the same bulk opening and folding. Find a Control finds both commands, and **Preferences > Hotkeys** can assign them keys. Folding, opening and pinning are layout changes, never undo steps between edits. Color Sets and Lens Character keep their separate companion-panel folds.
-
-## Pinning and filtering
-
-The panel lists sections in workflow order, with pinned sections first. Right-click a section's header and choose **Pin to top** to keep it in a **PINNED** group at the top of the panel, in the order you pinned; a small pin mark sits after the title, and **Unpin** from the same menu takes it back. Pins are a preference, so they follow you across photographs and launches.
-
-Above the sections, chips choose what the panel lists: **All** (every section, the pinned ones first), **Pinned** (only the sections you pinned), and **On** (only the sections switched on for this photograph, which needs no setup). The choice is remembered between launches. Color Sets follows Recolor and Lens Character follows Depth of Field, so they appear with their host section.
-
-## Hiding sections
-
-**Preferences > Interface > Adjustment sections**, a sub tab under Interface, lists every section the panel can show, each with two toggles that show their own state: an eye for whether the section is listed, and a pin for the pinned group, the same pin the header's right-click sets. A hidden section leaves the panel in every view, leaves the keyboard walk and Find a Control, and stays gone across photographs and launches. It changes nothing in the graph: a photograph that has the section switched on keeps rendering it, and its node is still there in the Graph workspace. While anything is hidden the panel's filter row shows a count, such as **2 hidden**, and clicking it opens the list; **Reset** at the foot of the list puts every section back. Source has no switch and cannot be hidden.
+**View > Expand All Sections** and **View > Collapse All Sections** provide the same bulk opening and folding. Find a Control finds both commands, and **Preferences > Hotkeys** can assign them keys. Folding and opening are layout changes, never undo steps between edits. Color Sets and Lens Character keep their separate companion-panel folds.
 
 ## Overrides inside a link
 
@@ -123,9 +144,9 @@ The scopes read the picture in the color space the canvas is showing ([Preview c
 
 ## Section switches and targets
 
-An off switch bypasses the section while keeping its values. Only Exposure and Color are on for a fresh photograph; every other section is off and adds its nodes the first time it is switched on or a control is changed, so an untouched photograph's graph holds five nodes and nothing else. Switching a section on counts as an edit, marks the photograph edited, and can be undone. A section's switch reads on only when one of its nodes is in the graph and live.
+An off switch bypasses the section while keeping its values, and the section stays in the list. With Heeler's own [Default Graph](#the-default-graph), Exposure and Color are in a fresh photograph and every other section is added with **+ Add**, so an untouched photograph's graph holds five nodes and nothing else. Adding a section, or switching one on or off, counts as an edit, marks the photograph edited, and can be undone. A section's switch reads on only when one of its nodes is in the graph and live.
 
-A small **Export** checkbox sits beside the switch of every section but Source, the same box a Finish layer's row has, whether the photograph uses the section yet or not. Ticked, the picture as it leaves the section writes into every TIFF or EXR export as a layer of its own, named after the section; Depth Map's writes the depth map. Ticking a section you have not used yet builds its nodes, switched off, so the picture does not change (Depth Map's switches on, since it leaves the picture alone and computes the map). The [export chapter](../export.md#export-layers) has the details.
+A small **Export** checkbox sits beside the switch of every section but Source, the same box a Finish layer's row has. Ticked, the picture as it leaves the section writes into every TIFF or EXR export as a layer of its own, named after the section; Depth Map's writes the depth map. The [export chapter](../export.md#export-layers) has the details.
 
 With an adjustment layer selected, the box on a section that edits the layer belongs to that layer: ticked, the export carries the picture as that section leaves it on that layer, with the layer's edit applied through its mask, named for both, such as `Sky Exposure`. Each layer has its own boxes, apart from the ones on Base; a renamed layer renames its exports, removing the layer removes them, and a duplicated layer starts with its boxes clear. To export the layer's mask itself, use **Export Mask as Layer** under its Depth mask.
 
@@ -144,6 +165,8 @@ Graphical editors use direct manipulation. Drag points or bands to shape the res
 ![Develop layer opacity and mask export controls](../assets/screenshots/develop-mask-export.png)
 
 Use **Layer > New Adjustment Layer…** to create a masked Develop adjustment. Range, radial, linear, brush, selection, smart, and object masks limit the adjustment (an object mask reads the objects a render named in its own OpenEXR, by name or by clicking them). These are different from Finish adjustment layers: Develop layers live in the adjustment chain; Finish adjustment layers are stacked with pixel and fill layers.
+
+A new adjustment layer starts with no sections. With the layer selected, Adjustments lists the sections that layer has, and **+ Add** puts one on the layer: its own copy of the section, behind the layer's mask, switched on. Add what the layer needs (Exposure, Curves, Color and so on); each layer has its own list. Sections that belong to the whole photograph (Source, Geometry, Lens and the others without a layer icon) stay listed and are offered in Add only with Base selected. Deleting a section from a layer takes that layer's copy out of the graph.
 
 Each adjustment layer's row carries a dot that switches the layer off and on. Off bypasses the layer's exposure and every tool behind it while its mask and settings stay, so the row dims and the photograph reads as if the layer were not there; the next click brings it back exactly as it was. A slider moved while the layer is off lands and waits rather than switching one node back on.
 

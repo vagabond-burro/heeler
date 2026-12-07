@@ -7,6 +7,7 @@ import { App } from "../app";
 import { autoNoiseStrengths } from "../bridge";
 import { addColorSet, bandAfterPick, listColorSets, oklabHueChroma, removeColorSet } from "../colorsets";
 import type { NodeCard, Wire } from "../state";
+import { addFirstOrNextColorSet, addSection } from "./addsection";
 
 function chain(): { nodes: NodeCard[]; wires: Wire[] } {
   const node = (id: string, type: string): NodeCard =>
@@ -120,8 +121,8 @@ describe("the eyedropper's arithmetic", () => {
 describe("the Color Sets panel", () => {
   it("adds a set, grades through it, renames it, and deletes it clean", async () => {
     render(<App />);
-    const block = screen.getByTestId("color-sets");
-    fireEvent.click(within(block).getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
+    expect(screen.getByTestId("color-sets")).toBeInTheDocument();
 
     // The set appears with its strip and sliders.
     const set = screen.getByTestId("color-set-1");
@@ -160,7 +161,7 @@ describe("the Color Sets panel", () => {
     // showed one slider. Now the pair migrates to its full identity set
     // and both nodes have hand-built editors.
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     const tablist = screen.getByRole("tablist", { name: /workspace mode/i });
     fireEvent.click(tablist.children[1]);
 
@@ -178,7 +179,7 @@ describe("the Color Sets panel", () => {
 
   it("the dropper arms from the set header and the viewer offers the overlay", () => {
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     expect(screen.queryByTestId("cset-dropper-overlay")).not.toBeInTheDocument();
     const btn = screen.getByTestId("dropper-color-set-1");
     fireEvent.click(btn);
@@ -193,7 +194,7 @@ describe("the Color Sets panel", () => {
     // "The picker should turn off with the ESC key,
     // and that should be clear in the status line."
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     fireEvent.click(screen.getByTestId("dropper-color-set-1"));
     expect(screen.getByTestId("cset-dropper-overlay")).toBeInTheDocument();
     const seat = screen.getByTestId("status-cset-pick");
@@ -208,7 +209,7 @@ describe("the Color Sets panel", () => {
     // same set is active, the picker tool stays active. My cursor does
     // not reset until I add a new color set."
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     fireEvent.click(screen.getByTestId("dropper-color-set-1"));
     expect(screen.getByTestId("cset-dropper-overlay")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("delete-color-set-1"));
@@ -222,7 +223,7 @@ describe("the Color Sets panel", () => {
     // falloff and grips while the picker is merely armed. A hover's ghost
     // (csetghost.test.tsx) is the one thing it may add.
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     fireEvent.click(screen.getByTestId("dropper-color-set-1"));
     expect(screen.getByTestId("cset-dropper-overlay")).toBeInTheDocument();
     expect(screen.getByTestId("hue-band-1")).toBeInTheDocument();
@@ -235,7 +236,7 @@ describe("the Color Sets panel", () => {
 
   it("adding and deleting are one undo step each", () => {
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     expect(screen.getByTestId("color-set-1")).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     expect(screen.queryByTestId("color-set-1")).not.toBeInTheDocument();
@@ -271,9 +272,10 @@ describe("Auto noise (NLF)", () => {
 
   it("the AUTO button rides the Noise Reduction section and fails safe in the mock", () => {
     render(<App />);
-    // The sample session carries the NR block, so the button is there
-    // from boot; outside the app the estimator answers null and the
-    // click must change nothing rather than guess.
+    // Noise Reduction is added first: the panel lists what the graph
+    // holds. Outside the app the estimator answers null and the click
+    // must change nothing rather than guess.
+    addSection("Noise Reduction");
     const auto = screen.getByTestId("noise-auto");
     const lumaRow = screen
       .getAllByTestId("slider-strength")

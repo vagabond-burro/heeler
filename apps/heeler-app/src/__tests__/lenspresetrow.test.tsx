@@ -8,6 +8,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "../app";
 import { choose, menuValue } from "./menuhelp";
+import { addSection } from "./addsection";
 
 describe("the lens preset row", () => {
   it("saves, applies, and snaps back to Preset… when the photo changes", async () => {
@@ -20,6 +21,7 @@ describe("the lens preset row", () => {
     fireEvent.click(thumbs[0]);
 
     // Save the current lens state under a name.
+    addSection("Lens");
     fireEvent.click(screen.getByTestId("lens-preset-save"));
     const name = screen.getByTestId("lens-preset-name");
     fireEvent.change(name, { target: { value: "Test 50" } });
@@ -46,8 +48,11 @@ describe("the lens preset row", () => {
     // Another photo: back to "Preset…", so choosing the same preset
     // fires a real change event and actually applies. That photo never
     // received the preset, so its line does not claim it did.
+    // That photo does not hold a Lens section until it is added.
     fireEvent.click(thumbs[1]);
-    expect(menuValue(select)).toBe("");
+    expect(screen.queryByTestId("lens-preset-select")).toBeNull();
+    addSection("Lens");
+    expect(menuValue(screen.getByTestId("lens-preset-select"))).toBe("");
     expect(await screen.findByTestId("lens-profile-line")).not.toHaveTextContent("Test 50");
 
     // And coming back, the photo still remembers where its lens state

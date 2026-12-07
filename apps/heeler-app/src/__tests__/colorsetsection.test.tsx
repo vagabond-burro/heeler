@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { App } from "../app";
 import { initialState } from "../data";
 import { reduce, type Command, type State } from "../state";
+import { addFirstOrNextColorSet } from "./addsection";
 
 const run = (s: State, ...cmds: Command[]) => cmds.reduce(reduce, s);
 
@@ -39,7 +40,7 @@ describe("the Color Sets section", () => {
   it("collapses as a whole from its header and keeps the add button and switch in view", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     expect(screen.getByTestId("cset-invert-1")).toBeInTheDocument();
     await user.click(screen.getByTestId("collapse-color-sets"));
     expect(screen.queryByTestId("cset-invert-1")).not.toBeInTheDocument();

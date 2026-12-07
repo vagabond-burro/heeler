@@ -31,6 +31,7 @@ import { App } from "../app";
 import { Viewer } from "../ui/viewer";
 import { initialState } from "../data";
 import { frameLook } from "../state";
+import { addSection } from "./addsection";
 
 describe("curve eyedropper commit with a live sample", () => {
   it("a left-click on the image adds a point where the sample lands", async () => {
@@ -63,6 +64,7 @@ describe("curve eyedropper commit with a live sample", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByTestId("add-layer-range"));
+    addSection("Curves");
     const before = screen.getAllByTestId(/^curve-point-/).length;
     await user.click(screen.getByTestId("curve-pick"));
     fireEvent.mouseDown(screen.getByTestId("curve-pick-overlay"), { button: 0 });

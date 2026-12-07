@@ -14,7 +14,7 @@ The right panel contains the controls for the current photograph. Drag its left 
 
 Point to an icon to see its name and a short description in the status bar.
 
-The Adjustments tab can also list only the sections you pinned or the ones switched on: see [Pinning and filtering](adjustments/README.md#pinning-and-filtering).
+The Adjustments tab lists the sections the photograph's graph holds, with **+ Add** to put another in: see [The panel lists what the photograph has](adjustments/README.md#the-panel-lists-what-the-photograph-has).
 
 ## Splitting the panel
 

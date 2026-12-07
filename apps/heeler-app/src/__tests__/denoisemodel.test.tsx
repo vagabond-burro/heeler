@@ -9,6 +9,7 @@ import { CHAIN_ORDER } from "../recipes";
 import { MODEL_DENOISE_ID, denoiseMethodIsModel, denoiseSectionOn, reduce, type Command, type State } from "../state";
 import { SECTIONS, sectionIsOn } from "../ui/simpledata";
 import { denoiseTileCount } from "../bridge";
+import { addSection } from "./addsection";
 
 const run = (s: State, ...cmds: Command[]) => cmds.reduce(reduce, s);
 const node = (s: State, id: string) => s.nodes.find((n) => n.id === id);
@@ -73,7 +74,7 @@ describe("Noise Reduction's Model method", () => {
   it("the section offers Classic and Model, and Model shows the three dials and its status line", async () => {
     const user = userEvent.setup();
     render(<App />);
-    fireEvent.click(screen.getByTestId("toggle-noise-reduction"));
+    addSection("Noise Reduction");
     await user.click(screen.getByTestId("section-header-noise-reduction"));
     const body = () => within(screen.getByTestId("section-header-noise-reduction").parentElement!);
     expect(body().getByTestId("nr-method-classic")).toHaveAttribute("data-active", "true");
@@ -115,7 +116,7 @@ it("reads its help text at the size of the control labels", async () => {
   // in theme.css, 11px; the chips beside it stay at 12.
   const user = userEvent.setup({ advanceTimers: () => {} });
   render(<App />);
-  fireEvent.click(screen.getByTestId("toggle-noise-reduction"));
+  addSection("Noise Reduction");
   await user.click(screen.getByTestId("section-header-noise-reduction"));
   const body = () => within(screen.getByTestId("section-header-noise-reduction").parentElement!);
   await user.click(body().getByTestId("nr-method-model"));

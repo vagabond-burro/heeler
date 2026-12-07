@@ -105,7 +105,8 @@ describe("a depth export names its convention", () => {
   });
 
   it("says it in the Depth Map section's Export box hint, the same words", () => {
-    const s = fresh();
+    // The two sections added: the panel lists what the graph holds.
+    const s = run(fresh(), { type: "add_section", title: "Depth Map" }, { type: "add_section", title: "Curves" });
     render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
     expect(screen.getByTestId("section-export-depth-map").getAttribute("data-hint")).toContain(DEPTH_EXPORT_CONVENTION);
     // A color section's box does not.

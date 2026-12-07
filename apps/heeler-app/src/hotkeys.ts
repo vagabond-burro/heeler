@@ -102,8 +102,8 @@ export const COMMANDS: CommandSpec[] = [
   { id: "view.canvas_nodes", label: "Show / Hide Canvas Nodes", group: "Workspace", scope: "canvas", binding: "`" },
 
   // View
-  { id: "view.sections.expand", label: "Expand All Sections", group: "View", scope: "global", binding: "", blurb: "Opens every adjustment section, the filtered-out ones too; hidden sections stay hidden" },
-  { id: "view.sections.collapse", label: "Collapse All Sections", group: "View", scope: "global", binding: "", blurb: "Folds every adjustment section, the filtered-out ones too; hidden sections stay hidden" },
+  { id: "view.sections.expand", label: "Expand All Sections", group: "View", scope: "global", binding: "", blurb: "Opens every section the Adjustments panel lists" },
+  { id: "view.sections.collapse", label: "Collapse All Sections", group: "View", scope: "global", binding: "", blurb: "Folds every section the Adjustments panel lists" },
   { id: "view.zoom.in", label: "Zoom In", group: "View", scope: "global", binding: "Ctrl+=" },
   { id: "view.zoom.out", label: "Zoom Out", group: "View", scope: "global", binding: "Ctrl+-" },
   { id: "view.zoom.fit", label: "Fit to Window", group: "View", scope: "global", binding: "Ctrl+0" },

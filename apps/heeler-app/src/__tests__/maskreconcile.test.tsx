@@ -23,6 +23,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { App } from "../app";
 import { initialState } from "../data";
 import { maskOverlayWanted, maskViewOverriddenBy, previewTarget, reduce, type Command, type State } from "../state";
+import { addFirstOrNextColorSet } from "./addsection";
 
 const run = (s: State, ...cmds: Command[]) => cmds.reduce(reduce, s);
 const invokeMock = invoke as unknown as ReturnType<typeof vi.fn>;
@@ -142,7 +143,7 @@ describe("the block's depth eye and the mask eye", () => {
   it("in the Develop panel: the owner's Color Set, its eye stays pressed through the Depth mask switch and its depth eye", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     const eye = () => screen.getByTestId("mask-view-color-set-1");
     await user.click(eye());
     expect(eye()).toHaveAttribute("aria-pressed", "true");

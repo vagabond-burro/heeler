@@ -1,8 +1,9 @@
 import { modLabel } from "../platform";
 import { NAVIGATOR_SIZE_RANGE, clampNavigatorSize } from "./viewaidsparts";
 import { useDialogFocus } from "./dialogfocus";
-import { EyeOffIcon, InstallIcon, MaskEyeIcon, PinIcon, RemoveIcon } from "./panelicons";
-import { SECTIONS, hiddenSectionCount, sectionHidden } from "./simpledata";
+import { InstallIcon, RemoveIcon } from "./panelicons";
+import { SECTIONS } from "./simpledata";
+import { SHIPPED_DEFAULT_SECTIONS } from "../recipes";
 import React, { useEffect, useMemo, useState } from "react";
 import type { Command, State } from "../state";
 import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace } from "../state";
@@ -92,69 +93,66 @@ function categoryLabel(category: Category): string {
   return CATEGORIES.find((item) => item.id === category)!.label;
 }
 
-/** Preferences > Interface > Adjustment sections: every section the
- * panel can list, each with two toggles that show their own state,
- * an eye for whether it is listed and a pin for the pinned group,
- * and a Reset that puts every section back (2026-09-20: "a list of
- * all sections in Adjustments that the user can check on or off the
- * visibility ... this same list a user should be able to control
- * pinned sections as well"). Source has no switch and is not
- * offered.*/
-function SectionsControl({ state, dispatch }: { state: State; dispatch: D }) {
+/** Preferences > Interface > Default Graph: the sections a
+ * photograph opened for the first time starts with. The Adjustments
+ * panel lists what a photograph's graph holds, so this list is what a
+ * new photograph's panel shows; Add puts anything else in. Source is
+ * not offered: a photograph is its source. Reset puts Heeler's own
+ * default back (Exposure and Color). */
+function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D }) {
   const listed = SECTIONS.filter((sec) => !sec.hideToggle);
-  const hidden = hiddenSectionCount(state);
+  const chosen = state.prefs.defaultSections;
+  const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t) => chosen.includes(t));
   const slug = (title: string) => title.toLowerCase().replace(/[^a-z]+/g, "-");
   return (
-    <div data-testid="prefs-sections" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+    <div data-testid="prefs-default-graph" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12, color: "var(--text-faint)" }}>
+        <span style={{ flex: 1 }}>Source</span>
+        <span style={{ fontSize: 11 }}>Always</span>
+      </div>
       {listed.map((sec) => {
-        const shown = !sectionHidden(state, sec);
-        const pinned = state.prefs.pinnedSections.includes(sec.title);
+        const on = chosen.includes(sec.title);
         return (
           <div
             key={sec.title}
-            data-testid={`prefs-section-${slug(sec.title)}`}
-            style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12, color: shown ? "var(--text-body)" : "var(--text-faint)" }}
+            data-testid={`prefs-default-${slug(sec.title)}`}
+            style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12, color: on ? "var(--text-body)" : "var(--text-faint)" }}
           >
             <span style={{ flex: 1 }}>{sec.title}</span>
-            <button
-              className="chip"
-              data-testid={`prefs-section-pin-${slug(sec.title)}`}
-              data-active={pinned}
-              aria-pressed={pinned}
-              aria-label={pinned ? `Unpin ${sec.title}` : `Pin ${sec.title}`}
-              data-hint={pinned ? "Pinned to the top of the Adjustments panel. Click to unpin" : "Pins this section to the top of the Adjustments panel"}
-              style={{ padding: "2px 7px", display: "inline-flex", alignItems: "center" }}
-              onClick={() => dispatch({ type: "toggle_pinned_section", title: sec.title })}
+            <div
+              className="toggle"
+              role="switch"
+              tabIndex={0}
+              data-on={on}
+              aria-checked={on}
+              aria-label={`${sec.title} in the Default Graph`}
+              data-testid={`prefs-default-toggle-${slug(sec.title)}`}
+              data-hint={on ? `A new photograph starts with ${sec.title}. Click to leave it out; Add still puts it in` : `A new photograph starts without ${sec.title}. Click to have every new photograph start with it`}
+              onClick={() => dispatch({ type: "toggle_default_section", title: sec.title })}
+              onKeyDown={(e) => {
+                if (e.key === " " || e.key === "Enter") {
+                  e.preventDefault();
+                  dispatch({ type: "toggle_default_section", title: sec.title });
+                }
+              }}
             >
-              <PinIcon filled={pinned} />
-            </button>
-            <button
-              className="chip"
-              data-testid={`prefs-section-visible-${slug(sec.title)}`}
-              data-active={shown}
-              aria-pressed={shown}
-              aria-label={shown ? `Hide ${sec.title}` : `Show ${sec.title}`}
-              data-hint={shown ? "Listed in the Adjustments panel. Click to take it out; a photograph that has it on keeps rendering it" : "Hidden from the Adjustments panel. Click to list it again"}
-              style={{ padding: "2px 7px", display: "inline-flex", alignItems: "center" }}
-              onClick={() => dispatch({ type: "toggle_hidden_section", title: sec.title })}
-            >
-              {shown ? <MaskEyeIcon /> : <EyeOffIcon />}
-            </button>
+              <div className="dot" />
+            </div>
           </div>
         );
       })}
       {/* The hint rides the wrapper: a disabled button takes no hover,
-          and Reset is disabled while nothing is hidden. */}
+          and Reset is disabled while the list is Heeler's own. */}
       <div
         style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}
-        data-hint={hidden === 0 ? "Every section is listed; Reset has nothing to do" : `Reset lists every section again (${hidden} hidden now)`}
+        data-hint={shipped ? "This is Heeler's own Default Graph; Reset has nothing to do" : "Reset puts Heeler's own Default Graph back: Source, Exposure and Color"}
       >
         <button
           className="chip"
-          data-testid="prefs-sections-reset"
-          disabled={hidden === 0}
+          data-testid="prefs-default-graph-reset"
+          disabled={shipped}
           style={{ fontSize: 11, padding: "1px 8px" }}
-          onClick={() => dispatch({ type: "show_all_sections" })}
+          onClick={() => dispatch({ type: "reset_default_sections" })}
         >
           Reset
         </button>
@@ -1954,7 +1952,7 @@ be a dropdown option menu".*/
           <SettingBlock id="model-inventory" landing={landing} wide control={<ModelsControl state={state} dispatch={dispatch} />} />
         </>
       )}
-      {category === "adjust-sections" && <SettingBlock id="adjust-sections" landing={landing} wide control={<SectionsControl state={state} dispatch={dispatch} />} />}
+      {category === "default-graph" && <SettingBlock id="default-graph" landing={landing} wide control={<DefaultGraphControl state={state} dispatch={dispatch} />} />}
       {category === "storage" && <SettingBlock id="storage-caches" landing={landing} wide control={<StorageControl />} />}
       {category === "backup" && (
         <>

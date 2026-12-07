@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { App } from "../app";
+import { initialState } from "../data";
 import { makeNode, NODE_CATALOG, RETIRED_TYPES } from "../nodes";
 import { mainConversion, type Command, type State } from "../state";
 import { SECTIONS } from "../ui/simpledata";
@@ -56,7 +57,7 @@ describe("the tour stops", () => {
   it("has unique ids, words for every stop and only view commands to open places", () => {
     const ids = TOUR_STOPS.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
-    const s0 = {} as State;
+    const s0 = initialState();
     for (const stop of TOUR_STOPS) {
       expect(stop.name.length).toBeGreaterThan(0);
       expect(stop.about.length).toBeGreaterThan(0);
@@ -101,9 +102,10 @@ describe("the tour stops", () => {
     run({ type: "set_mode", mode: "simple" }, { type: "set_panel_tab", tab: "adjust" }, { type: "open_sections", titles: SECTIONS.map((s) => s.title) });
     check(TOUR_STOPS.filter((s) => s.id.startsWith("mode.") || s.id.startsWith("tab.")), checked, missing);
     check(byArea("develop").filter((s) => !s.id.startsWith("bw.")), checked, missing);
-    // Every section switched on (the ones that build their nodes on
-    // first use draw their rows only then), and Noise Reduction's other
-    // Method, whose rows replace the first.
+    // Every section added (the panel lists what the graph holds, and a
+    // stop for one it does not hold points at Add) and switched on, and
+    // Noise Reduction's other Method, whose rows replace the first.
+    for (const sec of SECTIONS) if (!sec.hideToggle) run({ type: "add_section", title: sec.title });
     for (const sec of SECTIONS) {
       const toggle = document.querySelector(`[data-testid="toggle-${sec.title.toLowerCase().replace(/[^a-z]+/g, "-")}"]`);
       if (toggle && toggle.getAttribute("aria-checked") !== "true") act(() => { fireEvent.click(toggle); });

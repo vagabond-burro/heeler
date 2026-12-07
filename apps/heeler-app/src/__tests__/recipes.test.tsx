@@ -263,7 +263,9 @@ describe("sharpening and skin softening as layer tools", () => {
     // it behind the mask. Both the Recipe control and the header switch
     // must go by the id.
     let s = run(initialState(), { type: "add_layer", maskType: "range" } as unknown as Command);
-    s = run(s, { type: "open_section", title: "Sharpening" });
+    // A layer starts with no sections: Sharpening is added to it, which
+    // builds the layer's copy behind the mask.
+    s = run(s, { type: "add_section", title: "Sharpening", layerTool: "sharpening" });
     const prefix = s.activeLayer!.replace(/adj$/, "");
     const view = render(<SimplePanel state={s} dispatch={((c: Command) => (s = reduce(s, c))) as never} />);
     const refresh = () => view.rerender(<SimplePanel state={s} dispatch={((c: Command) => (s = reduce(s, c))) as never} />);

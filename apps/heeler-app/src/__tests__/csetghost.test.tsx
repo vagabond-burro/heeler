@@ -21,6 +21,7 @@ import { oklabHueChroma } from "../colorsets";
 import { initialState } from "../data";
 import { reduce } from "../state";
 import { HueBandStrip } from "../ui/colorsets";
+import { addFirstOrNextColorSet } from "./addsection";
 
 const red = Math.round(oklabHueChroma(0.8, 0.05, 0.05).hue);
 const params = () => {
@@ -32,7 +33,7 @@ describe("the Color Set eyedropper's hover ghost", () => {
   it("rides the strip at the hue under the cursor and leaves the band alone", async () => {
     Object.assign(under, { r: 0.8, g: 0.05, b: 0.05 });
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     expect(screen.queryByTestId("hue-ghost-1")).toBeNull();
     fireEvent.click(screen.getByTestId("dropper-color-set-1"));
     const band = params();
@@ -44,7 +45,7 @@ describe("the Color Set eyedropper's hover ghost", () => {
   it("keeps its last hue over a neutral, and goes when the cursor leaves the picture", async () => {
     Object.assign(under, { r: 0.8, g: 0.05, b: 0.05 });
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     fireEvent.click(screen.getByTestId("dropper-color-set-1"));
     const overlay = screen.getByTestId("cset-dropper-overlay");
     fireEvent.mouseMove(overlay, { clientX: 40, clientY: 40 });
@@ -61,7 +62,7 @@ describe("the Color Set eyedropper's hover ghost", () => {
   it("goes with the picker: disarming, Escape and re-arming all start clean", async () => {
     Object.assign(under, { r: 0.8, g: 0.05, b: 0.05 });
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     const dropper = screen.getByTestId("dropper-color-set-1");
     fireEvent.click(dropper);
     fireEvent.mouseMove(screen.getByTestId("cset-dropper-overlay"), { clientX: 40, clientY: 40 });

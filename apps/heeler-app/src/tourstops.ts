@@ -21,7 +21,7 @@
 import type { Command, Mode, NodeCard, State, Wire } from "./state";
 import { artFindLayer, panelShown, artLayers, CROP_RATIOS, LAYER_TOOLS, mainConversion, toolNode, PANEL_TABS } from "./state";
 import { makeNode, NODE_CATALOG, nodeMenuPath, portData, portName, producesMask, MASK_IN_TYPES, RETIRED_TYPES, sectionOf, type NodeSpec, type PortSeat } from "./nodes";
-import { SECTIONS, sectionIsOn } from "./ui/simpledata";
+import { SECTIONS, sectionIsOn, sectionPresent } from "./ui/simpledata";
 import { EXPORT_SIZES } from "./ui/exportpanelparts";
 import { PREFS_CATEGORIES } from "./ui/preferencesparts";
 import { IR_MATERIALS } from "./film";
@@ -342,7 +342,11 @@ function sectionStops(): TourStop[] {
     const chapter = sectionChapter(sec.title);
     const nodeType = sec.layerTool ? LAYER_TOOLS[sec.layerTool]?.type : sec.title === "Geometry" ? "heeler.crop_rotate" : undefined;
     const place = ["mode.develop", "tab.adjust"];
-    const hidden = (s: State) => s.prefs.hiddenSections.includes(sec.title);
+    // Whether the photograph holds the section: the panel
+    // lists it then. A tour never edits, so for one it does not hold the
+    // stop points at Add and says what to pick; the person adds it, and
+    // the stop is done once it is there and unfolded.
+    const held = (s: State) => sectionPresent(s, sec);
     out.push({
       id: `section.${slug}`,
       name: `${sec.title} section`,
@@ -350,16 +354,15 @@ function sectionStops(): TourStop[] {
       area: "develop",
       kind: "place",
       via: place,
-      target: (s) => (s.prefs.hiddenSections.includes(sec.title) ? [] : [`${tid(`collapse-${slug}`)}`, `[data-section="${sec.title}"]`]),
-      open: () => [{ type: "open_section", title: sec.title }],
-      done: { kind: "state", test: (s) => !s.sectionsClosed.includes(sec.title) },
+      target: (s) => (held(s) ? [`${tid(`collapse-${slug}`)}`, `[data-section="${sec.title}"]`] : sel("section-add")),
+      open: (s) => (held(s) ? [{ type: "open_section", title: sec.title }] : []),
+      done: { kind: "state", test: (s) => held(s) && !s.sectionsClosed.includes(sec.title) },
       chapter,
       nodeType,
-      present: (s) => !hidden(s),
       way: (s) =>
-        sec.node(s) || sec.hideToggle
+        held(s)
           ? `Unfold the ${sec.title} section in Adjustments.`
-          : `Switch the ${sec.title} section on; its controls appear once it is on.`,
+          : `This photograph does not have ${sec.title} yet. Choose Add at the top of Adjustments and pick ${sec.title}: it goes in switched on, with its controls open.`,
     });
     if (!sec.hideToggle) {
       out.push({
@@ -373,7 +376,7 @@ function sectionStops(): TourStop[] {
         done: { kind: "state", test: (s) => sectionIsOn(s, sec) },
         chapter,
         nodeType,
-        present: (s) => !hidden(s),
+        present: held,
       });
     }
     const seenParams = new Set<string>();
@@ -402,7 +405,7 @@ function sectionStops(): TourStop[] {
         },
         chapter,
         nodeType,
-        present: (s) => !hidden(s) && !!sec.node(s) && !s.sectionsClosed.includes(sec.title) && (row.when ? row.when(s) : true),
+        present: (s) => held(s) && !!sec.node(s) && !s.sectionsClosed.includes(sec.title) && (row.when ? row.when(s) : true),
       });
     }
   }

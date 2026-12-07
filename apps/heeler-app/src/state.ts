@@ -30,8 +30,14 @@ import {
 import { newShape, restShape, serializeShapes, shapeFrom, shapesFromNode, shapesIdentity, type WarpShape } from "./shapewarp";
 import {
   applyRecipe,
+  recipeIsOn,
+  recipeNodeIds,
+  BASE_PIECES,
+  BASE_TOOL_PIECES,
   CATEGORY_OF,
   CATEGORY_PIECES,
+  SECTION_RECIPES,
+  SHIPPED_DEFAULT_SECTIONS,
   CHAIN_ORDER,
   isRecipeNode,
   ON_DEMAND_IDS,
@@ -161,18 +167,12 @@ export interface Prefs {
    * default (2026-09-07: "I personally don't like this but some user
    * might").*/
   expandSectionOnEnable: boolean;
-  /** Adjustments sections pinned to the top of the panel, in the order
-   * they were pinned, by title. A tester asked to filter for the
-   * sections they use most; a preference, so it follows the user
-   * across photographs and launches. */
-  pinnedSections: string[];
-  /** Adjustments sections the user has taken out of the panel, by title:
-   * Preferences > Interface > Adjustment sections (2026-09-20: someone
-   * may never want to use, for example, Halation or Lens Flare). A hidden
-   * section's node is untouched and
-   * keeps rendering; only the panel, the Find a Control list and the
-   * keyboard walk stop listing it.*/
-  hiddenSections: string[];
+  /** The Default Graph: the Adjustments sections a photograph opened
+   * for the first time starts with, by title, beyond its Source
+   * (Preferences > Interface > Default Graph). The panel lists what the
+   * graph holds, so this is what a new photograph's panel shows. Never
+   * applied to a photograph that already has edits. */
+  defaultSections: string[];
   /** crop ratios of the person's own, saved from the crop bar's aspect
    * ratio calculator and offered after the shipped ones wherever a
    * ratio is offered (cropRatioList) */
@@ -312,8 +312,7 @@ export const DEFAULT_PREFS: Prefs = {
   serveSimpleLink: false,
   confirmDeleteTake: true,
   expandSectionOnEnable: false,
-  pinnedSections: [],
-  hiddenSections: [],
+  defaultSections: [...SHIPPED_DEFAULT_SECTIONS],
   cropRatios: [],
   cropStayInside: true,
   navigatorOn: false,
@@ -1317,6 +1316,52 @@ export function sharpensAtBirth(name: string, rendered = false): boolean {
   return !!name && !rendered && !isRenderedSource(name) && !isComposite({ name });
 }
 
+/** The Default Graph: the template a photograph opened for
+ * the first time starts from. Heeler's neutral template (`defaultGraph`:
+ * Source, Color, Exposure, the tone profile, Output) with the user's
+ * own list applied (Preferences > Interface > Default Graph): a section
+ * on the list is built at its seat in the chain, switched on at its
+ * neutral settings; Exposure or Color taken off the list leaves the
+ * chain. Each added section goes in by the builder its own Add uses, so
+ * a default photograph and one the section was added to by hand hold
+ * the same graph. Cached per template and list: every fresh photograph,
+ * thumbnail and reset reads it. */
+const DEFAULT_GRAPHS = new WeakMap<object, Map<string, { nodes: NodeCard[]; wires: Wire[] }>>();
+export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { nodes: NodeCard[]; wires: Wire[] } {
+  const titles = s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
+  const key = titles.join("\n");
+  let byList = DEFAULT_GRAPHS.get(s.defaultGraph);
+  if (!byList) DEFAULT_GRAPHS.set(s.defaultGraph, (byList = new Map()));
+  const have = byList.get(key);
+  if (have) return have;
+  let { nodes, wires } = s.defaultGraph;
+  const want = new Set(titles);
+  let changed = false;
+  for (const [title, piece] of Object.entries(BASE_PIECES)) {
+    if (want.has(title) || !nodes.some((n) => n.id === piece.id)) continue;
+    wires = spliceOut(wires, piece.id);
+    nodes = nodes.filter((n) => n.id !== piece.id);
+    changed = true;
+  }
+  for (const title of titles) {
+    const before = nodes;
+    ({ nodes, wires } = buildSectionGraph(nodes, wires, title, s.prefs));
+    if (nodes !== before) changed = true;
+  }
+  if (changed) {
+    // One row, one column per step, the layout the template itself has.
+    const at = arrange(nodes, wires, NODE_W, NODE_H);
+    nodes = nodes.map((n) => {
+      const p = at.get(n.id);
+      return p && (p.x !== n.x || p.y !== n.y) ? { ...n, x: p.x, y: p.y } : n;
+    });
+  }
+  // Heeler's own list is the template itself, not a copy of it.
+  const built = changed ? { nodes, wires } : s.defaultGraph;
+  byList.set(key, built);
+  return built;
+}
+
 /** A fresh graph for an image never edited: the default template, with
  * the tone profile bypassed when the source is already rendered, and
  * born in the user's chosen mode when it is RAW ("Maybe
@@ -1327,7 +1372,7 @@ export function sharpensAtBirth(name: string, rendered = false): boolean {
  * thumbnail, the export, the before pane, a reset) left it off and
  * rendered the recovered sky flat,. */
 function freshNodes(s: State, name: string, rendered = false): NodeCard[] {
-  const nodes = structuredClone(s.defaultGraph.nodes);
+  const nodes = structuredClone(defaultGraphOf(s).nodes);
   for (const n of nodes) {
     // The capture sharpening preference, written on a RAW's source
     // node at birth (see UiSettings.rawSharpening).
@@ -1366,7 +1411,7 @@ export function thumbnailGraphFor(s: State, imageId: string, name?: string, sour
   const image = s.images.find((i) => i.id === imageId) ?? source;
   const imageName = image?.name ?? name ?? "";
   if (!isComposite({ name: imageName }) || image?.edited) return null;
-  return { nodes: freshNodes(s, imageName, bornRendered(image)), wires: structuredClone(s.defaultGraph.wires) };
+  return { nodes: freshNodes(s, imageName, bornRendered(image)), wires: structuredClone(defaultGraphOf(s).wires) };
 }
 
 export function freshNodesFor(s: State, imageId: string): NodeCard[] {
@@ -1379,7 +1424,7 @@ export function freshNodesFor(s: State, imageId: string): NodeCard[] {
  * builds for a first visit. Export falls back to it when nothing was
  * ever saved for the photo. */
 export function freshGraphFor(s: State, imageId: string): { nodes: NodeCard[]; wires: Wire[] } {
-  return { nodes: freshNodesFor(s, imageId), wires: structuredClone(s.defaultGraph.wires) };
+  return { nodes: freshNodesFor(s, imageId), wires: structuredClone(defaultGraphOf(s).wires) };
 }
 
 /** Whether a node of this id is in the graph, inside a group included:
@@ -3014,11 +3059,6 @@ export const DEFAULT_PANEL_SIZES = {
   libraryTree: 180,
 } as const;
 
-/** The Adjustments panel's filter. A layout saved with the retired "free"
- * filter is not one of these, so restore_layout keeps the default. */
-export type SectionFilter = "all" | "pinned" | "on";
-export const SECTION_FILTERS: readonly SectionFilter[] = ["all", "pinned", "on"];
-
 export const TOOL_POPOUT_KEYS = ["wheels", "curves", "toneeq", "recolor", "colorconsole"] as const;
 export type ToolPopoutKey = (typeof TOOL_POPOUT_KEYS)[number];
 
@@ -3038,9 +3078,6 @@ export interface UiLayout {
   panelBottom: PanelTab[];
   panelTabBottom: PanelTab;
   selectionSplitMin: boolean;
-  /** Which Adjustments sections the panel lists: every one, the pinned
-   * ones, or the ones switched on for this photograph. */
-  sectionFilter: SectionFilter;
   /** The side of the canvas the Inspect panel takes. */
   inspectSide: "left" | "right";
   popouts: {
@@ -3065,7 +3102,6 @@ export function layoutSnapshot(s: State): UiLayout {
     panelBottom: [...s.panelBottom],
     panelTabBottom: s.panelTabBottom,
     selectionSplitMin: s.selectionSplitMin,
-    sectionFilter: s.sectionFilter,
     inspectSide: s.inspectSide,
     popouts: {
       graph: s.graphPoppedOut,
@@ -3286,6 +3322,13 @@ export interface NodeCard {
   curveHandles?: Partial<Record<CurveChannel, (CurveHandle | null)[]>>;
   /** text-valued params (e.g. grain pattern), kept apart from numbers */
   textParams?: Record<string, string>;
+  /** On a Develop layer's own adjustment node (layer_<n>_adj): the
+   * layer's Exposure section was added to it. The node is the layer
+   * itself and is in the graph from the layer's first moment, so its
+   * being there cannot say whether Adjustments lists Exposure for the
+   * layer; this does, with the node being on or holding a setting
+   * (layerExposureListed). A layer starts with no sections. */
+  listed?: boolean;
   /** brush strokes, present on brush mask nodes */
   strokes?: StrokeData[];
   /** selection geometry, present on selection mask nodes */
@@ -4292,9 +4335,6 @@ export interface State {
    * the panel folds both away, and closing it puts them back as they
    * were. Session state. */
   inspectRestore: { browserOpen: boolean; ribbonOpen: boolean; pinned: FoldablePanel[] } | null;
-  /** Which Adjustments sections the panel lists: every one, the pinned
-   * ones, or the ones switched on for this photograph. */
-  sectionFilter: SectionFilter;
   /** thumbnails, or one row per photograph with its details.
    *
    * "We also need to be able to switch between thumbnail
@@ -5190,12 +5230,25 @@ export type Command =
   | { type: "set_spectrums_popped_out"; out: boolean }
   | { type: "set_takes_popped_out"; out: boolean }
   | { type: "set_console_window"; open: boolean }
-  /** pin or unpin an Adjustments section by title (a preference) */
-  | { type: "toggle_pinned_section"; title: string }
-  /** Preferences > Interface: a section leaves or rejoins the panel. */
-  | { type: "toggle_hidden_section"; title: string }
-  /** The Reset beside that list: every section back in the panel. */
-  | { type: "show_all_sections" }
+  /** Adjustments' Add: the section named goes into the
+   * graph switched on, opened and brought into view, one undo step.
+   * With a Develop layer selected and `layerTool` given, it is the
+   * layer's own copy of the tool, behind its mask. */
+  | { type: "add_section"; title: string; layerTool?: string }
+  /** A second node of a kind the photograph already holds, seated right
+   * after `of` on the chain: two of a kind are two sections. */
+  | { type: "add_section_copy"; of: string }
+  /** Takes a section out of the photograph: its nodes leave the graph,
+   * the chain closed over them. `ids` are the section's nodes as the
+   * panel knows them; `title` names it for History. On a layer the
+   * layer's own adjustment node stays (it is the layer) and goes back
+   * to off and neutral. */
+  | { type: "delete_section"; title: string; ids: string[] }
+  /** Preferences > Interface > Default Graph: a section joins or leaves
+   * what a new photograph starts with. */
+  | { type: "toggle_default_section"; title: string }
+  /** The Reset beside that list: Heeler's own Default Graph again. */
+  | { type: "reset_default_sections" }
   /** link the photographs into one group, or unlink them (group null) */
   | { type: "set_link_group"; ids: string[]; group: string | null }
   | { type: "toggle_link_pin"; id: string }
@@ -5211,7 +5264,6 @@ export type Command =
   /** linked members' graphs read from disk into the stash, so a mirrored
    * edit has somewhere to land; the active photograph is never touched */
   | { type: "stash_graphs"; graphs: Record<string, { nodes: NodeCard[]; wires: Wire[]; backdrops?: Backdrop[]; linkOverrides?: string[] }> }
-  | { type: "set_section_filter"; filter: SectionFilter }
   /** the saved layout coming back at launch; every field optional and checked */
   | { type: "restore_layout"; layout: Partial<UiLayout> }
   /** every pop-out docked, for a window pushed off a display */
@@ -5473,7 +5525,7 @@ export type Command =
     }
   | { type: "apply_preset"; preset: PresetFile }
   | { type: "toggle_find_control" }
-  | { type: "flash_control"; section: string; param: string | null }
+  | { type: "flash_control"; section: string; param: string | null; ensure?: boolean; layerTool?: string }
   | { type: "clear_control_flash" }
   | { type: "toggle_dof_pick" }
   | { type: "art_add_fill_layer" }
@@ -7303,7 +7355,11 @@ export function toolNode(s: State, key: LayerToolKey): NodeCard | undefined {
   // the section's switch is the state that shows, and a row reading off
   // inside an on section would be a switch that lies. The first write
   // that says something builds the real node (materializeMainTool).
-  const piece = TOOL_PIECES[key];
+  // Exposure and Color too, on a photograph that does not hold them
+  // (deleted, or left out of the Default Graph): a hotkey, a preset or
+  // the assistant reaching for one of their dials writes to the
+  // stand-in, and that write builds the section.
+  const piece = TOOL_PIECES[key] ?? BASE_TOOL_PIECES[key];
   return piece ? layerToolNode(piece.id, key, 0, 0) : undefined;
 }
 
@@ -7330,7 +7386,7 @@ function resetOneImage(s: State, id: string): State {
   // without re-reading a file the drain is archiving. Off a link the
   // stash goes, and the next visit reads the disk as it always did.
   if (linked && !active && graphs[id] && !graphs[id].preRead) {
-    graphs[id] = { nodes: freshNodesFor(s, id), wires: structuredClone(s.defaultGraph.wires), backdrops: [], undoStack: [], redoStack: [], overrides: graphs[id].overrides };
+    graphs[id] = { nodes: freshNodesFor(s, id), wires: structuredClone(defaultGraphOf(s).wires), backdrops: [], undoStack: [], redoStack: [], overrides: graphs[id].overrides };
   } else {
     delete graphs[id];
   }
@@ -7341,7 +7397,7 @@ function resetOneImage(s: State, id: string): State {
   // clicked on each of the other images in the canvas their edits were
   // not reset"). The live copy resets too.
   const quadGraphs = s.quadEdit && s.quadGraphs[id] && !active
-    ? { ...s.quadGraphs, [id]: { nodes: freshNodesFor(s, id), wires: structuredClone(s.defaultGraph.wires), backdrops: [] } }
+    ? { ...s.quadGraphs, [id]: { nodes: freshNodesFor(s, id), wires: structuredClone(defaultGraphOf(s).wires), backdrops: [] } }
     : s.quadGraphs;
   // A mirrored edit still owed to this photograph, written or queued,
   // was for the graph that just went: the write would have put it back
@@ -7362,7 +7418,7 @@ function resetOneImage(s: State, id: string): State {
     ...(active
       ? {
           nodes: freshNodesFor(s, id),
-          wires: structuredClone(s.defaultGraph.wires),
+          wires: structuredClone(defaultGraphOf(s).wires),
           backdrops: [],
           selection: [],
           activeLayer: null,
@@ -7714,6 +7770,8 @@ const DEPTH_WIRE_COMMANDS = new Set([
   "set_text_param",
   "set_enabled",
   "set_category",
+  "add_section",
+  "add_section_copy",
   "add_region",
   "set_regions",
   "set_region_off",
@@ -7816,6 +7874,136 @@ export function sectionLookGraph(
     });
   }
   return { nodes, wires };
+}
+
+/** A section's nodes built into a graph by its title, switched on: the
+ * one builder behind Add, the Default Graph, and anything that reaches
+ * for a section the photograph does not hold. A recipe section splices
+ * its block in, a category section its pieces, Exposure and Color their
+ * own node, each at its seat in the chain. A piece already there is
+ * switched on and otherwise left as it is. An unknown title, or a graph
+ * with nowhere to seat the node, comes back unchanged. */
+export function buildSectionGraph(
+  nodes: NodeCard[],
+  wires: Wire[],
+  title: string,
+  prefs?: Prefs,
+): { nodes: NodeCard[]; wires: Wire[] } {
+  const recipe = SECTION_RECIPES[title];
+  if (recipe) return recipeIsOn(recipe, nodes) ? { nodes, wires } : applyRecipe(nodes, wires, recipe, true);
+  const pieces = CATEGORY_PIECES[title] ?? (BASE_PIECES[title] ? [BASE_PIECES[title]] : []);
+  for (const p of pieces) {
+    const have = nodes.find((n) => n.id === p.id);
+    if (have) {
+      if (!have.enabled) nodes = nodes.map((n) => (n.id === p.id ? { ...n, enabled: true } : n));
+      continue;
+    }
+    ({ nodes, wires } = buildCategoryPiece(nodes, wires, p));
+    nodes = nodes.map((n) => {
+      if (n.id !== p.id) return n;
+      // The Depth Map is born with the preference's defaults, the
+      // birth its own switch gives it.
+      if (p.type === "heeler.depth_map" && prefs) {
+        const model = depthModelAtBirth(undefined, prefs);
+        return { ...n, enabled: true, params: { ...n.params, ...depthMapParams(prefs, model) }, textParams: { ...n.textParams, model } };
+      }
+      if (p.id === "flare") {
+        return { ...n, enabled: true, params: { ...n.params, ...FLARE_START.params }, textParams: { ...n.textParams, ...FLARE_START.text } };
+      }
+      return n.enabled ? n : { ...n, enabled: true };
+    });
+  }
+  return { nodes, wires };
+}
+
+/** The nodes inside a section that ship without one (TOOL_PIECES): the
+ * section is in the graph when any of them is. */
+const HOSTED_PIECES: Record<string, string[]> = {
+  Detail: ["sharpen", "denoise", "detaileq"],
+  Color: ["bw"],
+};
+
+/** Whether the photograph's graph holds a section, by title: what the
+ * reducer can tell without the panel's definitions (the panel's own
+ * answer is sectionPresent, from the section's spec). A title that
+ * builds nothing (Source, a node's own name) is held: there is nothing
+ * to add for it. With a Develop layer selected and the section's layer
+ * tool named, it is the layer's copy that is asked about. */
+export function sectionHeld(s: State, title: string, layerTool?: string): boolean {
+  if (s.activeLayer && layerTool && LAYER_TOOLS[layerTool]) {
+    const id = layerToolId(s.activeLayer, layerTool);
+    const n = s.nodes.find((k) => k.id === id);
+    return isLayerAdj(id) ? layerExposureListed(n) : !!n;
+  }
+  if (title === "Color Sets") return s.nodes.some((n) => /^cset\d+_/.test(n.id));
+  const recipe = SECTION_RECIPES[title];
+  if (recipe) return recipeNodeIds(recipe, s.nodes).length > 0 || (recipe === "denoise" && s.nodes.some((n) => n.id === MODEL_DENOISE_ID));
+  const pieces = [...(CATEGORY_PIECES[title] ?? []), ...(BASE_PIECES[title] ? [BASE_PIECES[title]] : [])];
+  if (pieces.length === 0) return true;
+  const ids = [...pieces.map((p) => p.id), ...(HOSTED_PIECES[title] ?? [])];
+  return s.nodes.some((n) => ids.includes(n.id));
+}
+
+/** Whether Adjustments lists Exposure for a Develop layer. The layer's
+ * adjustment node IS the layer and is always in the graph, born off and
+ * neutral, so the section is listed once it was added (`listed`), or
+ * for a layer made before sections were added by hand: when the node is
+ * on, or holds a setting. */
+export function layerExposureListed(adj: NodeCard | undefined): boolean {
+  if (!adj) return false;
+  if (adj.listed || adj.enabled) return true;
+  const identity = LAYER_TOOLS.adj.params;
+  return Object.entries(adj.params).some(([k, v]) => k in identity && v !== identity[k]);
+}
+
+/** A layer's copy of a tool spliced onto the end of the layer's chain,
+ * behind its mask, or null when the layer has no chain to take it. */
+function spliceLayerTool(s: State, id: string): { nodes: NodeCard[]; wires: Wire[]; node: NodeCard; anchor: NodeCard } | null {
+  const part = layerPart(id);
+  const num = layerNumber(id);
+  if (part === null || num === null || !LAYER_TOOLS[part]) return null;
+  const maskId = layerNodeId(num, "mask");
+  const adjId = layerNodeId(num, "adj");
+  const anchor = s.nodes.find((n) => n.id === adjId);
+  if (!anchor || !s.nodes.some((n) => n.id === maskId)) return null;
+  // The layer's image chain is every node sharing its prefix bar the
+  // mask; the new tool goes on the end of it.
+  const group = layerGroup(s, anchor.id);
+  group.delete(maskId);
+  const taps = tapCards(s);
+  const tail = s.wires.find(
+    (w) => group.has(w.from) && !group.has(w.to) && !taps.has(w.to) && w.kind === "image",
+  );
+  if (!tail) return null;
+  const node = layerToolNode(
+    id,
+    part,
+    anchor.x ?? 199,
+    (anchor.y ?? 484) + 96 * (group.size + 1),
+  );
+  return {
+    node,
+    anchor,
+    nodes: [...s.nodes, node],
+    wires: [
+      ...s.wires.filter((w) => w !== tail),
+      { ...wireSource(tail), to: id, toPort: "in", kind: "image" },
+      { from: id, to: tail.to, toPort: tail.toPort, kind: "image" },
+      { from: maskId, to: id, toPort: "mask", kind: "mask" },
+    ],
+  };
+}
+
+/** Where a new Develop layer joins the main chain: after Exposure, or,
+ * on a photograph whose Exposure section was deleted, after the nearest
+ * node upstream of its seat that still hands a picture on. */
+function layerSeat(s: State): string {
+  const at = CHAIN_ORDER.indexOf("exposure");
+  for (let i = at; i >= 0; i--) {
+    const id = CHAIN_ORDER[i];
+    if (s.nodes.some((n) => n.id === id) && s.wires.some((w) => w.from === id && w.kind !== "mask" && w.toPort !== "mask")) return id;
+  }
+  return "exposure";
 }
 
 function buildCategoryPiece(
@@ -8060,37 +8248,15 @@ function materializeLayerTool(s: State, cmd: Command): State {
     Object.entries(cmd.values).every(([k, v]) => spec.params[k] === v)
   )
     return s;
-  const maskId = layerNodeId(num, "mask");
-  const adjId = layerNodeId(num, "adj");
-  const anchor = s.nodes.find((n) => n.id === adjId);
-  if (!anchor || !s.nodes.some((n) => n.id === maskId)) return s;
-  // The layer's image chain is every node sharing its prefix bar the
-  // mask; the new tool goes on the end of it.
-  const group = layerGroup(s, anchor.id);
-  group.delete(maskId);
-  const taps = tapCards(s);
-  const tail = s.wires.find(
-    (w) => group.has(w.from) && !group.has(w.to) && !taps.has(w.to) && w.kind === "image",
-  );
-  if (!tail) return s;
-  const node = layerToolNode(
-    id,
-    part,
-    anchor.x ?? 199,
-    (anchor.y ?? 484) + 96 * (group.size + 1),
-  );
+  const built = spliceLayerTool(s, id);
+  if (!built) return s;
   return {
     ...s,
-    nodes: [...s.nodes, node],
-    wires: [
-      ...s.wires.filter((w) => w !== tail),
-      { ...wireSource(tail), to: id, toPort: "in", kind: "image" },
-      { from: id, to: tail.to, toPort: tail.toPort, kind: "image" },
-      { from: maskId, to: id, toPort: "mask", kind: "mask" },
-    ],
+    nodes: built.nodes,
+    wires: built.wires,
     undoStack: [
       ...s.undoStack,
-      snapshot(s, `Add ${node.name} to ${anchor.name}`),
+      snapshot(s, `Add ${built.node.name} to ${built.anchor.name}`),
     ].slice(-HISTORY_LIMIT),
     redoStack: [],
   };
@@ -8381,6 +8547,7 @@ export function gridWarpNode(s: State): NodeCard {
  * switch, never by a write to its seat. */
 const MAIN_PIECES: Record<string, CategoryPiece> = {
   ...Object.fromEntries(Object.values(TOOL_PIECES).map((p) => [p.id, p])),
+  ...Object.fromEntries(Object.values(BASE_PIECES).map((p) => [p.id, p])),
   [CROP_PIECE.id]: CROP_PIECE,
   [MODEL_DENOISE_PIECE.id]: MODEL_DENOISE_PIECE,
 };
@@ -8443,7 +8610,9 @@ export function fitCropToAspect(
 function materializeMainTool(s: State, cmd: Command): State {
   if (cmd.type !== "set_param" && cmd.type !== "set_params") return s;
   const piece = MAIN_PIECES[cmd.id];
-  if (!piece || s.nodes.some((n) => n.id === cmd.id)) return s;
+  // In the graph already, inside a group included: a write to Color
+  // grouped away with its neighbors is the group's to take.
+  if (!piece || graphHasNode(s.nodes, cmd.id)) return s;
   const identity = NEUTRAL_PARAMS[piece.type] ?? {};
   if (cmd.type === "set_param" && identity[cmd.param] === cmd.value) return s;
   if (
@@ -13596,6 +13765,10 @@ const UNDOABLE = new Set([
   "art_set_mask_export",
   "set_layer_mask_export",
   "set_section_export",
+  "add_section",
+  "add_section_copy",
+  "delete_section",
+  "flash_control",
   "art_add_stroke",
   "art_update_stroke",
   "move_node",
@@ -15167,7 +15340,7 @@ function reduceInner(s: State, cmd: Command): State {
       };
       const incoming: GraphSnapshot = graphs[cmd.id] ?? {
         nodes: freshNodesFor(s, cmd.id),
-        wires: structuredClone(s.defaultGraph.wires),
+        wires: structuredClone(defaultGraphOf(s).wires),
         backdrops: [],
         undoStack: [],
         redoStack: [],
@@ -15416,7 +15589,7 @@ function reduceInner(s: State, cmd: Command): State {
           cmd.graphs[id] ??
           s.graphs[id] ?? {
             nodes: freshNodesFor(s, id),
-            wires: structuredClone(s.defaultGraph.wires),
+            wires: structuredClone(defaultGraphOf(s).wires),
             backdrops: [],
           };
         quadGraphs[id] = {
@@ -17609,7 +17782,7 @@ function reduceInner(s: State, cmd: Command): State {
         graphs: {},
         activeLayer: null,
         nodes: freshNodes(s, cmd.images[0]?.name ?? "", bornRendered(cmd.images[0])),
-        wires: structuredClone(s.defaultGraph.wires),
+        wires: structuredClone(defaultGraphOf(s).wires),
         backdrops: [],
         undoStack: [],
         redoStack: [],
@@ -17634,7 +17807,7 @@ function reduceInner(s: State, cmd: Command): State {
       // already on disk. Edited photos keep whatever layout they have,
       // since a person may have arranged it.
       const edited = s.images.find((i) => i.id === s.activeImage)?.edited ?? true;
-      const template = new Map(s.defaultGraph.nodes.map((n) => [n.id, n]));
+      const template = new Map(defaultGraphOf(s).nodes.map((n) => [n.id, n]));
       const templateShaped =
         !edited &&
         migrated.nodes.length === template.size &&
@@ -19554,8 +19727,15 @@ function reduceInner(s: State, cmd: Command): State {
     // for a beat; the panel clears it after the glance.
     case "toggle_find_control":
       return { ...s, findControlOpen: !s.findControlOpen };
-    case "flash_control":
-      return { ...s, controlFlash: { section: cmd.section, param: cmd.param } };
+    case "flash_control": {
+      // A control pointed at in a section the photograph does not hold
+      // (Find a Control, the assistant, the tour): the section is added
+      // first, as Add would, so the landing has somewhere to land.
+      // `ensure` asks for it: a landing on a node that is already there
+      // (Inspect's rows) names its section and adds nothing.
+      const base = !cmd.ensure || sectionHeld(s, cmd.section, cmd.layerTool) ? s : reduceInner(s, { type: "add_section", title: cmd.section, layerTool: cmd.layerTool });
+      return { ...base, controlFlash: { section: cmd.section, param: cmd.param } };
+    }
     case "clear_control_flash":
       return { ...s, controlFlash: null };
     // The two viewport pickers, mutually exclusive: the light rig's
@@ -20336,22 +20516,139 @@ function reduceInner(s: State, cmd: Command): State {
       return { ...s, takesPoppedOut: cmd.out };
     case "set_console_window":
       return s.consoleWindowOpen === cmd.open ? s : { ...s, consoleWindowOpen: cmd.open };
-    // A pinned section rides the preferences, in the order pinned; the
-    // membership flip quadEdit's pins use.
-    case "toggle_pinned_section": {
-      const pinned = s.prefs.pinnedSections.includes(cmd.title)
-        ? s.prefs.pinnedSections.filter((t) => t !== cmd.title)
-        : [...s.prefs.pinnedSections, cmd.title];
-      return { ...s, prefs: { ...s.prefs, pinnedSections: pinned } };
+    // The Default Graph's list rides the preferences, in the order the
+    // sections were added to it.
+    case "toggle_default_section": {
+      const list = s.prefs.defaultSections.includes(cmd.title)
+        ? s.prefs.defaultSections.filter((t) => t !== cmd.title)
+        : [...s.prefs.defaultSections, cmd.title];
+      return { ...s, prefs: { ...s.prefs, defaultSections: list } };
     }
-    case "toggle_hidden_section": {
-      const hidden = s.prefs.hiddenSections.includes(cmd.title)
-        ? s.prefs.hiddenSections.filter((t) => t !== cmd.title)
-        : [...s.prefs.hiddenSections, cmd.title];
-      return { ...s, prefs: { ...s.prefs, hiddenSections: hidden } };
+    case "reset_default_sections":
+      return { ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS] } };
+    // Add: the section goes into the graph switched on, and
+    // the panel opens it and brings it into view (the flash is the
+    // scroll: app.tsx). One undo step, the builder's own.
+    case "add_section": {
+      const shown = (next: State): State => ({
+        ...next,
+        sectionsClosed: next.sectionsClosed.filter((t) => t !== cmd.title),
+        controlFlash: { section: cmd.title, param: null },
+      });
+      const step = (nodes: NodeCard[], wires: Wire[], label: string): State => ({
+        ...s,
+        nodes,
+        wires,
+        undoStack: [...s.undoStack, snapshot(s, label)].slice(-HISTORY_LIMIT),
+        redoStack: [],
+      });
+      // On a layer: the layer's own copy, behind its mask.
+      if (s.activeLayer && cmd.layerTool && LAYER_TOOLS[cmd.layerTool]) {
+        const id = layerToolId(s.activeLayer, cmd.layerTool);
+        const layerName = s.nodes.find((n) => n.id === s.activeLayer)?.name ?? "the layer";
+        const on = (n: NodeCard): NodeCard => (n.id === id ? { ...n, enabled: true, ...(isLayerAdj(id) ? { listed: true } : {}) } : n);
+        if (s.nodes.some((n) => n.id === id)) return shown(step(s.nodes.map(on), s.wires, `Add ${cmd.title} to ${layerName}`));
+        const built = spliceLayerTool(s, id);
+        return built ? shown(step(built.nodes.map(on), built.wires, `Add ${cmd.title} to ${layerName}`)) : s;
+      }
+      if (cmd.title === "Color Sets") {
+        const next = reduceInner(s, { type: "add_color_set" });
+        return next === s ? s : shown(next);
+      }
+      if (SECTION_RECIPES[cmd.title]) {
+        const next = reduceInner(s, { type: "set_recipe", recipe: SECTION_RECIPES[cmd.title], on: true });
+        return next === s ? s : shown(next);
+      }
+      if (CATEGORY_PIECES[cmd.title]) {
+        const next = reduceInner(s, { type: "set_category", title: cmd.title, on: true });
+        return next === s ? s : shown(next);
+      }
+      if (BASE_PIECES[cmd.title]) {
+        const built = buildSectionGraph(s.nodes, s.wires, cmd.title, s.prefs);
+        return built.nodes === s.nodes ? s : shown(step(built.nodes, built.wires, `Add ${cmd.title}`));
+      }
+      return s;
     }
-    case "show_all_sections":
-      return s.prefs.hiddenSections.length === 0 ? s : { ...s, prefs: { ...s.prefs, hiddenSections: [] } };
+    case "add_section_copy": {
+      const of = s.nodes.find((n) => n.id === cmd.of);
+      // The picture wire leaving it: the copy takes that seat.
+      const out = of && s.wires.find((w) => w.from === of.id && w.kind !== "mask" && w.toPort !== "mask" && w.fromPort !== "depth" && w.fromPort !== "mask" && !tapCards(s).has(w.to));
+      if (!of || !out || of.isGroup) return s;
+      const id = freshNodeId(of.type);
+      // Named for its number among the kind, so the two sections read
+      // "Curves" and "Curves 2" in the panel and on the cards.
+      const stem = of.name.replace(/ \d+$/, "");
+      let count = 2;
+      while (s.nodes.some((n) => n.name === `${stem} ${count}`)) count++;
+      const title = `${stem} ${count}`;
+      const base: NodeCard = {
+        id,
+        type: of.type,
+        name: title,
+        cat: of.cat,
+        x: of.x,
+        y: of.y + NODE_H + 20,
+        enabled: true,
+        params: { ...(NEUTRAL_PARAMS[of.type] ?? {}) },
+        ...(of.curves ? { curves: {} } : {}),
+        hasIn: true,
+        hasOut: true,
+        ...(of.maskIn ? { maskIn: true } : {}),
+        ...(of.depthIn ? { depthIn: true } : {}),
+      };
+      const node = migrateNodes([base]).map(withRegistryDials)[0];
+      return {
+        ...s,
+        nodes: [...s.nodes, node],
+        wires: [
+          ...s.wires.filter((w) => w !== out),
+          { from: of.id, to: id, toPort: "in", kind: "image" },
+          { ...out, from: id, fromPort: undefined },
+        ],
+        undoStack: [...s.undoStack, snapshot(s, `Add ${title}`)].slice(-HISTORY_LIMIT),
+        redoStack: [],
+        sectionsClosed: s.sectionsClosed.filter((t) => t !== title),
+        controlFlash: { section: title, param: null },
+      };
+    }
+    case "delete_section": {
+      const dead = new Set(cmd.ids.filter((id) => !isLayerAdj(id) && s.nodes.some((n) => n.id === id)));
+      // A layer's own adjustment node is the layer: Exposure deleted
+      // from a layer puts it back as the layer was born, off and
+      // neutral, and unlisted.
+      const adjs = new Set(cmd.ids.filter((id) => isLayerAdj(id)));
+      // The section's export layers go with it: a tap on a node that is
+      // gone writes nothing.
+      for (const n of s.nodes) {
+        if (n.type !== "heeler.export_layer") continue;
+        const feed = s.wires.find((w) => w.to === n.id && (w.toPort === "in" || w.toPort === "mask"));
+        if (feed && dead.has(feed.from) && n.id.startsWith("dev_x_")) dead.add(n.id);
+      }
+      if (dead.size === 0 && adjs.size === 0) return s;
+      let wires = s.wires;
+      // A recipe's block branches inside: it leaves the chain whole, by
+      // the recipe's own off, before its nodes go.
+      const recipe = SECTION_RECIPES[cmd.title];
+      if (recipe && recipeNodeIds(recipe, s.nodes).some((id) => dead.has(id))) wires = applyRecipe(s.nodes, wires, recipe, false).wires;
+      for (const id of dead) wires = spliceOut(wires, id);
+      const nodes = s.nodes
+        .filter((n) => !dead.has(n.id))
+        .map((n) => {
+          if (!adjs.has(n.id)) return n;
+          const { listed: _listed, ...rest } = n;
+          return { ...rest, enabled: false, params: { ...n.params, ...LAYER_TOOLS.adj.params } };
+        });
+      return {
+        ...s,
+        nodes,
+        wires: wires.filter((w) => !dead.has(w.from) && !dead.has(w.to)),
+        selection: s.selection.filter((id) => !dead.has(id)),
+        undoStack: [...s.undoStack, snapshot(s, `Delete ${cmd.title}`)].slice(-HISTORY_LIMIT),
+        redoStack: [],
+        // The warp deleted takes its handles down with it.
+        ...((cmd.title === "Grid Warp" && s.tool === "gridwarp") || (cmd.title === "Shape Warp" && s.tool === "shapewarp") ? droppedGridWarpTool(s) : {}),
+      };
+    }
     case "set_link_group": {
       const ids = new Set(cmd.ids);
       // An edit queued for a member while its graph was still on its
@@ -20476,8 +20773,6 @@ function reduceInner(s: State, cmd: Command): State {
       if (!changed) return s;
       return { ...next, graphs, linkDirty: [...dirty], linkPending: pending };
     }
-    case "set_section_filter":
-      return SECTION_FILTERS.includes(cmd.filter) && cmd.filter !== s.sectionFilter ? { ...s, sectionFilter: cmd.filter } : s;
     // The saved layout, field by field, each one checked: the settings
     // file is hand editable and an older file carries fewer fields, so
     // anything missing or malformed keeps what the fresh state has.
@@ -20509,7 +20804,6 @@ function reduceInner(s: State, cmd: Command): State {
       }
       if (typeof l.panelTabBottom === "string" && tabs.includes(l.panelTabBottom)) next = { ...next, panelTabBottom: l.panelTabBottom };
       if (bool(l.selectionSplitMin)) next = { ...next, selectionSplitMin: l.selectionSplitMin };
-      if (typeof l.sectionFilter === "string" && SECTION_FILTERS.includes(l.sectionFilter)) next = { ...next, sectionFilter: l.sectionFilter };
       if (l.inspectSide === "left" || l.inspectSide === "right") next = { ...next, inspectSide: l.inspectSide };
       const p = l.popouts;
       if (p && typeof p === "object") {
@@ -20564,7 +20858,6 @@ function reduceInner(s: State, cmd: Command): State {
         panelTabBottom: "history",
         selectionSplitMin: false,
         selectionSplitClosed: false,
-        sectionFilter: "all",
         canvasNodesHidden: false,
         layoutPinned: [],
       };
@@ -20741,7 +21034,11 @@ function reduceInner(s: State, cmd: Command): State {
     case "close_prefs":
       return { ...s, prefsOpen: false };
     case "set_prefs": {
-      const merged = { ...s.prefs, ...cmd.prefs };
+      // The pinned and hidden sections went with the fixed panel 
+      // : a settings file from before still names them, and they
+      // are dropped here rather than carried along and written back.
+      const { pinnedSections: _pinned, hiddenSections: _hidden, ...current } = { ...s.prefs, ...cmd.prefs } as Prefs & { pinnedSections?: unknown; hiddenSections?: unknown };
+      const merged: Prefs = current;
       const [lo, hi] = ribbonBounds(merged);
       const previewEdge = clampPreviewEdge(merged.previewEdge);
       const prefs: Prefs = {
@@ -20763,13 +21060,10 @@ function reduceInner(s: State, cmd: Command): State {
         backupFolder: typeof merged.backupFolder === "string" ? merged.backupFolder : DEFAULT_PREFS.backupFolder,
         keepBakedInBackups: typeof merged.keepBakedInBackups === "boolean" ? merged.keepBakedInBackups : DEFAULT_PREFS.keepBakedInBackups,
         // Titles only, once each: the settings file is hand editable.
-        // Under their names now (a renamed section keeps its pin).
-        pinnedSections: Array.isArray(merged.pinnedSections)
-          ? merged.pinnedSections.map((t) => RENAMED_SECTIONS[t as string] ?? t).filter((t, i, a): t is string => typeof t === "string" && a.indexOf(t) === i)
-          : DEFAULT_PREFS.pinnedSections,
-        hiddenSections: Array.isArray(merged.hiddenSections)
-          ? merged.hiddenSections.map((t) => RENAMED_SECTIONS[t as string] ?? t).filter((t, i, a): t is string => typeof t === "string" && a.indexOf(t) === i)
-          : DEFAULT_PREFS.hiddenSections,
+        // Under their names now (a renamed section keeps its seat).
+        defaultSections: Array.isArray(merged.defaultSections)
+          ? merged.defaultSections.map((t) => RENAMED_SECTIONS[t as string] ?? t).filter((t, i, a): t is string => typeof t === "string" && a.indexOf(t) === i)
+          : [...DEFAULT_PREFS.defaultSections],
         cropRatios: savedCropRatios(merged.cropRatios),
         cropStayInside: typeof merged.cropStayInside === "boolean" ? merged.cropStayInside : true,
         navigatorOn: merged.navigatorOn === true,
@@ -21302,7 +21596,7 @@ function reduceInner(s: State, cmd: Command): State {
       const insertAfter = existing.length
         ? (layerChainTail(s, existing[existing.length - 1].id) ??
           existing[existing.length - 1].id)
-        : "exposure";
+        : layerSeat(s);
       const taps = tapCards(s);
       const outWire = s.wires.find(
         (w) => w.from === insertAfter && w.toPort !== "mask" && !taps.has(w.to),

@@ -8,7 +8,7 @@ export const PREFS_CATEGORIES = [
   { id: "interface", label: "Interface" },
   // A sub tab under Interface (2026-09-20): its own pane, listed
   // indented beneath its parent in the rail.
-  { id: "adjust-sections", label: "Adjustment sections", parent: "interface" },
+  { id: "default-graph", label: "Default Graph", parent: "interface" },
   { id: "brush", label: "Editing & Brush" },
   { id: "import", label: "Import & Files" },
   { id: "export", label: "Export" },
@@ -89,11 +89,11 @@ export const SETTINGS = [
       "How Curves opens on a photograph: the RGB channels, or the same curves seen as ink (CMY, C, M, Y), where raising C adds cyan. The toggle in Curves switches for the photograph on screen only; the next photograph opens the way this says.",
   },
   {
-    id: "adjust-sections",
-    category: "adjust-sections",
-    label: "Adjustment sections",
+    id: "default-graph",
+    category: "default-graph",
+    label: "Default Graph",
     description:
-      "Which sections the Adjustments panel lists, and which sit pinned at its top. A hidden section leaves the panel, the section walk and Find a Control; a photograph that has it switched on keeps rendering it, and its node is still in the graph. Reset puts every section back.",
+      "The sections a photograph opened for the first time starts with. The Adjustments panel lists what a photograph's graph holds, so this is what a new photograph's panel shows; Add in the panel puts in any other section. A photograph that already has edits is never changed by this list. Edit > Reset Edits puts a photograph back to it. Reset here puts Heeler's own back: Source, Exposure and Color.",
   },
   {
     id: "shape-line-width",

@@ -962,7 +962,6 @@ export function initialState(): State {
     selectionSplitClosed: false,
     inspectSide: "right",
     inspectRestore: null,
-    sectionFilter: "all",
     consoleOpen: false,
     consoleWindowOpen: false,
     graphPoppedOut: false,

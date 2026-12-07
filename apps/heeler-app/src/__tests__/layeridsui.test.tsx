@@ -117,6 +117,8 @@ describe("the Develop panel with a layer selected", () => {
 
   it("a layer's Color Bend says it edits the layer only", () => {
     let s = run(initialState(), { type: "add_layer", maskType: "brush" });
+    // A layer starts with no sections: Color Bend is added to it.
+    s = run(s, { type: "add_section", title: "Color Bend", layerTool: "bend" });
     s = { ...s, sectionsClosed: [] };
     render(<Harness seeded={s} />);
     const status = screen.getAllByTestId("bend-status");

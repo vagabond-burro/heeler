@@ -6,6 +6,8 @@ import { initialState } from "../data";
 import { DEPTH_MASK_DEFAULTS, LAYER_MASK_DEFAULTS, LAYER_MASK_TYPES, NEUTRAL_PARAMS, reduce, type Command, type State } from "../state";
 import { depthWanted } from "../ui/depthtoolparts";
 import { LayersSection } from "../ui/simple";
+import { addFirstOrNextColorSet } from "./addsection";
+import { addSection } from "./addsection";
 
 const run = (s: State, ...cmds: Command[]) => cmds.reduce(reduce, s);
 const maskOf = (s: State, id: string) => s.nodes.find((n) => n.id === id)!;
@@ -121,9 +123,8 @@ describe("depth Levels on the sections and on the Color Sets", () => {
   });
 
   it("every Color Set ends with a Depth mask block of its own, on the set's range mask, and asks for the map when switched on", async () => {
-    const user = userEvent.setup();
     render(<App />);
-    await user.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     const block = screen.getByTestId("cset-depth-1");
     expect(block).toBeInTheDocument();
     expect(within(block).getByTestId("cset-depth-1-toggle")).toHaveAttribute("data-hint", expect.stringContaining("this set's range"));
@@ -148,6 +149,7 @@ it("every depth Levels carries the two falloff handles, born at zero", async () 
   render(<App />);
   await user.click(screen.getByTestId("add-layer-range"));
   await user.click(within(screen.getByTestId("mask-depth")).getByTestId("mask-depth-toggle"));
+  addSection("Depth Lighting");
   expect(screen.getByTestId("mask-depth-levels-handle-black-soft")).toBeInTheDocument();
   expect(screen.getByTestId("depth-plane-keylight-levels-handle-white-soft")).toBeInTheDocument();
 });

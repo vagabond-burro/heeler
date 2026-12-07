@@ -1,16 +1,16 @@
 // Develop's section list and the settings data its panel reads: which
 // sections there are and what each holds, each parameter's default, the
-// tips beside rows, and the questions asked of a section (is it on, is it
-// hidden, what it exports). No components live here, so the panel's file,
+// tips beside rows, and the questions asked of a section (is it in the
+// photograph's graph, is it on, what it exports). No components live here, so the panel's file,
 // simple.tsx, exports components alone and Vite can refresh it in place
 // as it is edited instead of reloading the window.
-import { gridWarpNode, shapeWarpNode, colorCheckerNode, MODEL_DENOISE_ID, denoiseMethodIsModel } from "../state";
+import { gridWarpNode, shapeWarpNode, colorCheckerNode, MODEL_DENOISE_ID, denoiseMethodIsModel, chainFeed, layerExposureListed, DOC_SEL_ID } from "../state";
 import type { Command, NodeCard, State } from "../state";
 import { NEUTRAL_PARAMS, REGISTRY_DEFAULTS, PARAM_TEXT_DEFAULT, migrateNodes, categoryPieceNode, BEND_FALLOFF_DEFAULT, PROFILE_DEFAULTS, toolNode, reduce } from "../state";
 import type { LayerMaskType, LayerToolKey } from "../state";
-import { CATEGORY_OF, TOOL_GROUP_DEFAULTS, CATEGORY_PIECES, denoisePieces, skyPieces, toCard, type Recipe, RECIPE_PREFIX } from "../recipes";
+import { BASE_PIECES, CATEGORY_OF, TOOL_GROUP_DEFAULTS, CATEGORY_PIECES, denoisePieces, skyPieces, toCard, type Recipe, RECIPE_PREFIX, isRecipeNode } from "../recipes";
 import { NAV_POINTS, buildTargets, type NavTarget, type SectionTargets } from "../keynav";
-import { layerAdjOfNode, layerGroupPrefix, isLayerNode } from "../layerids";
+import { layerAdjOfNode, layerGroupPrefix, isLayerAdj, isLayerNode } from "../layerids";
 
 type D = (c: Command) => void;
 
@@ -399,8 +399,10 @@ export const SOURCE_ROWS: { label: string; param: string }[] = [
  */
 export function navSections(state: State): SectionTargets[] {
   const out: SectionTargets[] = [];
-  for (const sec of SECTIONS) {
-    if (sectionHidden(state, sec)) continue;
+  // The sections the panel lists, in the panel's order: the letters
+  // follow what is on screen, and a section the photograph does not
+  // hold has no letter until Add puts it there.
+  for (const sec of visibleSections(state)) {
     const node = sec.node(state);
     // Off the way the header's switch reads it: no node, or none of
     // its nodes live. (It used to be "no node", which was the same
@@ -740,35 +742,297 @@ export function sectionIsOn(state: State, sec: SectionSpec): boolean {
   return live(sec.node(state)) || (sec.alsoToggles?.(state) ?? []).some(live);
 }
 
-/** Whether a section has been taken out of the panel in Preferences.
- * Source cannot be: it has no switch to lose. */
-export function sectionHidden(state: State, sec: SectionSpec): boolean {
-  return !sec.hideToggle && state.prefs.hiddenSections.includes(sec.title);
+/** Every node id a section writes to, in the graph or not: its own
+ * node, the ones its switch also flips, its rows' nodes, its category
+ * pieces and its recipe's block. With a Develop layer selected, a
+ * section that edits the layer answers with the layer's copies alone:
+ * the main chain's nodes are not what it shows. */
+export function sectionAllIds(state: State, sec: SectionSpec): string[] {
+  const ids = new Set<string>();
+  const add = (n?: NodeCard | null) => {
+    if (n) ids.add(n.id);
+  };
+  add(sec.node(state));
+  for (const n of sec.alsoToggles?.(state) ?? []) add(n);
+  for (const row of sec.rows) add(row.node?.(state));
+  if (state.activeLayer && sec.layerTool) return [...ids];
+  for (const piece of CATEGORY_PIECES[sec.title] ?? []) ids.add(piece.id);
+  if (BASE_PIECES[sec.title]) ids.add(BASE_PIECES[sec.title].id);
+  if (sec.recipe) for (const n of state.nodes) if (n.id.startsWith(RECIPE_PREFIX[sec.recipe])) ids.add(n.id);
+  return [...ids];
 }
 
-/** The sections a user can hide, and the count hidden now. */
-export function hiddenSectionCount(state: State): number {
-  return SECTIONS.filter((sec) => sectionHidden(state, sec)).length;
+/** The nodes of a section that are in the graph (a section
+ * is its nodes). `state` is the photograph's own graph, without the
+ * panel's stand-ins. A layer's Exposure is its adjustment node, which
+ * is the layer itself and always there: it counts once the section was
+ * added to the layer (layerExposureListed). */
+export function sectionGraphIds(state: State, sec: SectionSpec): string[] {
+  const have = new Map(state.nodes.map((n) => [n.id, n]));
+  return sectionAllIds(state, sec).filter((id) => {
+    const n = have.get(id);
+    if (!n) return false;
+    return !isLayerAdj(id) || layerExposureListed(n);
+  });
 }
 
-/** The section titles the panel lists, in the order it lists them: the
- * pinned ones first, in the order they were pinned, then the rest in
- * the panel's own order; narrowed by the filter. Unknown pinned titles
- * (a section renamed since) are skipped. Exported for the tests and
- * for anything else that must agree with the panel. */
-export function visibleSections(state: State): { sections: SectionSpec[]; pinnedCount: number } {
-  // A section hidden in Preferences leaves every view, pinned or not;
-  // its node is untouched (sectionHidden).
-  const pinned = state.prefs.pinnedSections
-    .map((title) => SECTIONS.find((sec) => sec.title === title))
-    .filter((sec): sec is SectionSpec => !!sec && !sectionHidden(state, sec));
-  const rest = SECTIONS.filter((sec) => !state.prefs.pinnedSections.includes(sec.title) && !sectionHidden(state, sec));
-  if (state.sectionFilter === "pinned") return { sections: pinned, pinnedCount: pinned.length };
-  if (state.sectionFilter === "on") {
-    const on = [...pinned, ...rest].filter((sec) => sectionIsOn(state, sec));
-    return { sections: on, pinnedCount: on.filter((sec) => pinned.includes(sec)).length };
+/** Whether the photograph's graph holds a section: the panel lists it
+ * then, and not otherwise. */
+export function sectionPresent(state: State, sec: SectionSpec): boolean {
+  return sectionGraphIds(state, sec).length > 0;
+}
+
+/** The main chain, source to Output: from the Output back along each
+ * node's own picture input (chainFeed), the path the photograph takes.
+ * A node on a branch (a second picture into a Merge, a mask, a plane)
+ * is not on it. */
+export function mainChain(nodes: NodeCard[], wires: { from: string; to: string; toPort?: string; kind?: string }[]): string[] {
+  const output = nodes.find((n) => n.type === "heeler.output");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let at: string | undefined = output?.id;
+  while (at && !seen.has(at)) {
+    seen.add(at);
+    out.push(at);
+    at = chainFeed(wires as never, at)?.from;
   }
-  return { sections: [...pinned, ...rest], pinnedCount: pinned.length };
+  return out.reverse();
+}
+
+/** One row of the Adjustments panel: a section Heeler knows by name, a
+ * node with no section of its own (a kind the panel has no face for, or
+ * the second of a kind), or the Color Sets block. */
+export type PanelEntry =
+  | { kind: "section"; title: string; sec: SectionSpec }
+  | { kind: "node"; title: string; node: NodeCard }
+  | { kind: "colorsets"; title: string };
+
+/** The title the Color Sets block is listed and added under. */
+export const COLOR_SETS_TITLE = "Color Sets";
+
+/** Node types that are the photograph's frame rather than a step a
+ * person adds: the panel gives them no section of their own (the Source
+ * section shows the source and its tone profile). */
+const STRUCTURAL_TYPES = new Set(["heeler.output", "heeler.image_source", "heeler.tone_profile", "heeler.export_layer"]);
+
+/** Whether a top-level node is one the panel leaves to its own place:
+ * a layer's nodes (the Layers block), a recipe's block and a color set's
+ * pair (their sections), the Finish stack (the Layers tab), the stack
+ * merge (the Stack block), the document selection. */
+function panelLeavesAlone(n: NodeCard): boolean {
+  return (
+    STRUCTURAL_TYPES.has(n.type) ||
+    isLayerNode(n.id) ||
+    isRecipeNode(n.id) ||
+    /^cset\d+_/.test(n.id) ||
+    n.id === "art" ||
+    n.id === "merge" ||
+    n.id === DOC_SEL_ID ||
+    n.id.startsWith("dev_x_") ||
+    !!n.artKind
+  );
+}
+
+/** What the Adjustments panel lists: the graph's sections
+ * and nothing else, in the order the graph runs them.
+ *
+ * A section Heeler knows is listed when the graph holds one of its
+ * nodes, at the place of its first node on the main chain. Any other
+ * node on the main chain is listed as a section of its own under its
+ * name, a second of a kind included ("Curves", "Curves 2"). Nodes off
+ * the main chain cannot be a flat list: they come back as `others`,
+ * which the panel groups under Other Nodes. `state` is the
+ * photograph's own graph, without the panel's stand-ins.
+ *
+ * With a Develop layer selected, a section that edits the layer is
+ * listed when the layer holds its copy: a layer starts with none. */
+export function panelEntries(state: State): { entries: PanelEntry[]; others: NodeCard[] } {
+  const chain = mainChain(state.nodes, state.wires);
+  const seat = new Map(chain.map((id, i) => [id, i]));
+  const claimed = new Set<string>();
+  // Every section's nodes are its own, listed or not, on Base and on
+  // the selected layer both.
+  const base = state.activeLayer ? { ...state, activeLayer: null } : state;
+  for (const sec of SECTIONS) for (const id of sectionAllIds(base, sec)) claimed.add(id);
+  const ranked: { entry: PanelEntry; at: number; order: number }[] = [];
+  SECTIONS.forEach((sec, order) => {
+    const ids = sectionGraphIds(state, sec);
+    if (ids.length === 0) return;
+    // Source sits where the photograph starts, whatever its profile's
+    // seat downstream.
+    const seats = (sec.hideToggle ? [sec.node(state)?.id ?? ""] : ids).map((id) => seat.get(id)).filter((i): i is number => i !== undefined);
+    ranked.push({ entry: { kind: "section", title: sec.title, sec }, at: seats.length ? Math.min(...seats) : Number.MAX_SAFE_INTEGER, order });
+  });
+  const titles = new Set(ranked.map((r) => r.entry.title));
+  const others: NodeCard[] = [];
+  const byId = new Map(state.nodes.map((n) => [n.id, n]));
+  // The plain sections, in chain order, each under a title no other
+  // entry has: a card named like one already listed is numbered.
+  for (const id of chain) {
+    const node = byId.get(id);
+    if (!node || claimed.has(id) || panelLeavesAlone(node)) continue;
+    const stem = node.name || node.type.replace("heeler.", "");
+    let title = stem;
+    for (let n = 2; titles.has(title); n++) title = `${stem} ${n}`;
+    titles.add(title);
+    ranked.push({ entry: { kind: "node", title, node }, at: seat.get(id)!, order: SECTIONS.length });
+  }
+  for (const node of state.nodes) {
+    if (seat.has(node.id) || claimed.has(node.id) || panelLeavesAlone(node)) continue;
+    others.push(node);
+  }
+  ranked.sort((a, b) => a.at - b.at || a.order - b.order);
+  const entries = ranked.map((r) => r.entry);
+  // The Color Sets block rides directly below Recolor when both are
+  // there (2026-09-07: "put Recolor on top of Color Sets"), and at its
+  // first pair's place on the chain otherwise.
+  const sets = state.nodes.filter((n) => /^cset\d+_/.test(n.id));
+  if (sets.length > 0) {
+    const recolor = entries.findIndex((e) => e.title === "Recolor");
+    const first = Math.min(...sets.map((n) => seat.get(n.id) ?? Number.MAX_SAFE_INTEGER));
+    const after = recolor >= 0 ? recolor + 1 : ranked.filter((r) => r.at <= first).length;
+    entries.splice(after, 0, { kind: "colorsets", title: COLOR_SETS_TITLE });
+  }
+  return { entries, others };
+}
+
+/** The sections the panel lists that Heeler knows by name, in the
+ * panel's order. For the keyboard walk, the tour and anything else that
+ * must agree with the panel about which sections are on screen. Like
+ * panelEntries, it reads the photograph's own graph, not the panel's
+ * state with its stand-ins. */
+export function visibleSections(state: State): SectionSpec[] {
+  return panelEntries(state).entries.flatMap((e) => (e.kind === "section" ? [e.sec] : []));
+}
+
+/** The groups Add lists its sections under, in the order it shows
+ * them. */
+export const ADD_GROUPS = ["Tone", "Color", "Detail", "Depth and optics", "Geometry"] as const;
+export type AddGroup = (typeof ADD_GROUPS)[number];
+
+/** Which group each section is offered under. A section not named here
+ * is offered under Tone, so a new one is never missing from Add. */
+const ADD_GROUP_OF: Record<string, AddGroup> = {
+  Exposure: "Tone",
+  Levels: "Tone",
+  Curves: "Tone",
+  Print: "Tone",
+  "Tone Equalizer": "Tone",
+  "Sky Rescue": "Tone",
+  Color: "Color",
+  "Color Wheels": "Color",
+  "Color Tune": "Color",
+  "Color Bend": "Color",
+  Recolor: "Color",
+  [COLOR_SETS_TITLE]: "Color",
+  "Color Checker": "Color",
+  Detail: "Detail",
+  "Noise Reduction": "Detail",
+  Sharpening: "Detail",
+  "Skin Softening": "Detail",
+  Grain: "Detail",
+  Vignette: "Detail",
+  "Depth Map": "Depth and optics",
+  Fog: "Depth and optics",
+  "Depth Lighting": "Depth and optics",
+  "Depth of Field": "Depth and optics",
+  "Lens Flare": "Depth and optics",
+  Halation: "Depth and optics",
+  Geometry: "Geometry",
+  "Grid Warp": "Geometry",
+  "Shape Warp": "Geometry",
+  Lens: "Geometry",
+};
+
+/** The sections whose node can sit on the chain twice, each a section
+ * of its own ("Curves", "Curves 2"): one engine node that
+ * reads nothing but the picture before it and draws its whole face from
+ * its own settings. The frame's sections (the crop, the lens, the
+ * warps), the depth plane and its readers, the recipe blocks and the
+ * tool groups are one to a photograph. */
+const SECOND_ALLOWED = new Set(["Exposure", "Color", "Levels", "Curves", "Tone Equalizer", "Color Wheels", "Color Tune", "Color Bend", "Recolor", "Vignette", "Grain"]);
+
+/** One entry of Add's list. */
+export interface AddChoice {
+  title: string;
+  group: AddGroup;
+  /** the section's one-line description (SECTION_BLURBS) */
+  blurb: string;
+  /** "add": the photograph (or the selected layer) does not hold it.
+   * "second": it does, and another of the kind can be added. "held": it
+   * does, and it is one to a photograph. "base": it belongs to the whole
+   * photograph, and a layer is selected. */
+  state: "add" | "second" | "held" | "base";
+  /** the command the entry sends, or null for one that cannot be added */
+  command: Command | null;
+}
+
+/** What Add offers: every section Heeler has, grouped, each with its
+ * description and what choosing it does to this photograph. `state` is
+ * the photograph's own graph. */
+export function addChoices(state: State): AddChoice[] {
+  const out: AddChoice[] = [];
+  const onLayer = !!state.activeLayer;
+  for (const sec of SECTIONS) {
+    if (sec.hideToggle) continue;
+    const group = ADD_GROUP_OF[sec.title] ?? "Tone";
+    const blurb = SECTION_BLURBS[sec.title] ?? "";
+    const present = sectionPresent(state, sec);
+    if (onLayer && !sec.layerTool) {
+      // The whole photograph's: added there, with Base selected.
+      out.push({ title: sec.title, group, blurb, state: present ? "held" : "base", command: null });
+      continue;
+    }
+    if (!present) {
+      out.push({ title: sec.title, group, blurb, state: "add", command: { type: "add_section", title: sec.title, ...(sec.layerTool ? { layerTool: sec.layerTool } : {}) } });
+      continue;
+    }
+    const own = sec.node(state);
+    const second = !onLayer && SECOND_ALLOWED.has(sec.title) && !!own && state.nodes.some((n) => n.id === own.id);
+    out.push({ title: sec.title, group, blurb, state: second ? "second" : "held", command: second ? { type: "add_section_copy", of: lastOfKind(state, own!) } : null });
+  }
+  if (!onLayer) {
+    // Color Sets: each Add is another set, as its own button is.
+    out.push({ title: COLOR_SETS_TITLE, group: "Color", blurb: SECTION_BLURBS[COLOR_SETS_TITLE] ?? "", state: state.nodes.some((n) => /^cset\d+_/.test(n.id)) ? "second" : "add", command: { type: "add_section", title: COLOR_SETS_TITLE } });
+  }
+  return out.sort((a, b) => ADD_GROUPS.indexOf(a.group) - ADD_GROUPS.indexOf(b.group));
+}
+
+/** The last node of a kind on the main chain, where the next of the
+ * kind is seated: after every one already there. */
+function lastOfKind(state: State, own: NodeCard): string {
+  const chain = mainChain(state.nodes, state.wires);
+  const kind = chain.filter((id) => {
+    const n = state.nodes.find((k) => k.id === id);
+    return !!n && n.type === own.type && !isLayerNode(id) && !isRecipeNode(id);
+  });
+  return kind.length ? kind[kind.length - 1] : own.id;
+}
+
+/** Add's list narrowed by what was typed: every word must be in the
+ * section's name, its group or its description. An empty search is the
+ * whole list. */
+export function searchAddChoices(choices: AddChoice[], query: string): AddChoice[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return choices;
+  return choices.filter((c) => {
+    const hay = `${c.title} ${c.group} ${c.blurb}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+/** The command a section's Delete sends: its nodes out of the graph,
+ * or null for a section with nothing to take out (Source cannot be
+ * deleted: a photograph is its source). */
+export function sectionDeleteCommand(state: State, entry: PanelEntry): Command | null {
+  if (entry.kind === "node") return { type: "delete_section", title: entry.title, ids: [entry.node.id] };
+  if (entry.kind === "colorsets") {
+    const ids = state.nodes.filter((n) => /^cset\d+_/.test(n.id)).map((n) => n.id);
+    return ids.length ? { type: "delete_section", title: entry.title, ids } : null;
+  }
+  if (entry.sec.hideToggle) return null;
+  const ids = sectionGraphIds(state, entry.sec);
+  return ids.length ? { type: "delete_section", title: entry.title, ids } : null;
 }
 
 export const SECTIONS: SectionSpec[] = [
@@ -1422,16 +1686,6 @@ export const SECTIONS: SectionSpec[] = [
   },
 ];
 
-/** The develop controls: every section, in order.
- *
- * Its own component so either pane of a split right panel can hold it.
- * Kept mounted and merely hidden when the pane is showing another tab
- * (`display: none` on `showing` below), which is what preserves the
- * scroll position and every open section across a tab switch. */
-export const sectionPinHint = (pinned: boolean) => pinned
-  ? "Takes this section out of the pinned group at the top of the panel"
-  : "Keeps this section at the top of the panel, in every photograph";
-
 /** The node ids a section owns for the purpose of an override: its own
  * node, the ones its switch also flips, and its category pieces. */
 export function sectionNodeIds(state: State, sec: SectionSpec): string[] {
@@ -1601,10 +1855,9 @@ export function sectionExportCommand(state: State, sec: SectionSpec, on: boolean
  * for a layer's node the layer that has to be selected for that section
  * to show it (a section edits the selected layer). A layer's mask, or a
  * node no section edits, gives no section; a layer's still gives its
- * layer. Sections hidden in Preferences are passed over. Inspect's rows
- * open a node's section with it. */
+ * layer. Inspect's rows open a node's section with it. */
 export function sectionOfNode(state: State, id: string): { section: string | null; layer: string | null } | null {
-  const find = (s: State) => SECTIONS.find((sec) => !sectionHidden(s, sec) && sectionNodeIds(s, sec).includes(id));
+  const find = (s: State) => SECTIONS.find((sec) => sectionNodeIds(s, sec).includes(id));
   if (!isLayerNode(id)) {
     const sec = find(state);
     return sec ? { section: sec.title, layer: null } : null;

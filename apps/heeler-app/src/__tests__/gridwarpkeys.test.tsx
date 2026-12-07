@@ -24,6 +24,7 @@ import { meshFromNode, restMesh, vertexIndex } from "../gridwarp";
 import { arrowNudge, lockToAxis } from "../gridwarpkeys";
 import type { ViewTransform } from "../ui/overlaysparts";
 import { App } from "../app";
+import { addSection } from "./addsection";
 
 const run = (s: State, ...cmds: Command[]): State => cmds.reduce(reduce, s);
 
@@ -341,6 +342,7 @@ describe("in the app", () => {
         .getAllByTestId(/^thumb-/)
         .find((t) => t.getAttribute("data-selected") === "true")
         ?.getAttribute("data-testid");
+    addSection("Grid Warp");
     const collapse = screen.getByTestId("collapse-grid-warp");
     if (collapse.getAttribute("data-open") !== "true") fireEvent.click(collapse);
     fireEvent.click(screen.getByTestId("gridwarp-tool"));

@@ -23,7 +23,9 @@ describe("find a control", () => {
     fireEvent.click(screen.getByTestId("find-hit-0"));
     expect(got).toContainEqual({ type: "set_panel_tab", tab: "adjust" });
     expect(got).toContainEqual({ type: "open_section", title: "Depth of Field" });
-    expect(got).toContainEqual({ type: "flash_control", section: "Depth of Field", param: "blades" });
+    // `ensure`: a photograph that does not hold the section gets it
+    // added on the way, as Add would.
+    expect(got).toContainEqual({ type: "flash_control", section: "Depth of Field", param: "blades", ensure: true, layerTool: "dof" });
     expect(got).toContainEqual({ type: "toggle_find_control" });
   });
 

@@ -10,7 +10,7 @@ The menu bar changes slightly with the workspace. Develop shows **Layer**; Graph
 - **Recent Catalogs** folds out the last ten catalogs this computer has had open, most recent first, with the one in use ticked; choose one to switch to it. Right-click an entry for **Remove from this list**, or choose **Clear list** at the bottom to empty it; both forget a path and leave every database where it is. A catalog whose file is not there right now, on an unplugged drive for instance, is shown grayed and stays in the list. While a slow drive is still answering, its entry stays usable and says so when you point at it. The full history, past the ten the menu shows, is in Catalogs and recovery.
 - **Catalogs and recovery…** creates, opens, copies, moves, or merges the catalog database that stores library records and organization. Its [recovery controls](recovery.md) follow catalog creation, opening, and import: Catalog backup preserves the database; Recovery bundle also preserves edit graphs, takes, and user presets. Verify recovery bundle checks the bundle and referenced originals offline.
 - **Preferences…** (`Cmd+,`, `Ctrl+,` on Windows) opens the settings, in tabs: General, Interface, Editing & Brush, Import & Files, Export, Scripting, Assistant, Models, Storage, Backup and Hotkeys. It is on this File menu on a Mac too. A few of the tabs:
-  - **Interface**: **Navigator size**, how large the canvas's [Navigator](image-viewport.md#navigator-and-loupe) draws, as a percent of the canvas. The **Adjustment sections** sub tab chooses which sections the Adjustments panel shows and which sit pinned at its top; see [Hiding sections](adjustments/README.md#hiding-sections).
+  - **Interface**: **Navigator size**, how large the canvas's [Navigator](image-viewport.md#navigator-and-loupe) draws, as a percent of the canvas. The **Default Graph** sub tab chooses the sections a photograph opened for the first time starts with; see [The Default Graph](adjustments/README.md#the-default-graph).
   - **Editing & Brush**: the brush's grain steps, **Mask overlay color** (red, magenta, cyan or green, each with its dot) and **Mask overlay opacity**, how strongly every mask overlay and depth view tints where the mask is white (50 percent to start, grays in proportion). The brush panel's Overlay slider starts from it each session.
   - **Import & Files**: how a newly imported RAW starts, **RAW default profile** (Linear, Standard or Film) and, below it, **RAW default sharpening** (Off, Low, Standard or High, the [Source section's Sharpening](adjustments/source.md); Standard to start). Both apply only to photographs opened for the first time after the change and to a Reset all edits; a photograph that already has edits keeps its own choice. Rendered files (JPEG, TIFF and the like) and Bake to Image results are never capture sharpened.
   - **Export**: **Never overwrite an existing file** saves an export whose name is taken to the next free name (`-2`, `-3`); off, a save dialog's Replace? is honored. No export ever writes over a photograph in your library (see [Export](export.md)).
@@ -25,7 +25,7 @@ The menu bar changes slightly with the workspace. Develop shows **Layer**; Graph
 - **Undo** steps backward one edit.
 - **Redo** restores an edit that was undone.
 - **Duplicate Nodes** (`Cmd+D` on a Mac, `Ctrl+D` on Windows and Linux) copies the selected nodes in the Graph or Canvas workspace, offset beside them with the wires among them, and the copies become the selection. It works in the popped-out graph window too. Groups and recipes copy whole. The photograph, Output, a layer's own cards and the Finish stack are not copied, and a notice names what was left behind. In Develop the same key is **Select > Deselect**.
-- **Reset all edits** returns the active photograph to its imported state and folds the sections that start folded, so the panel reads as it does for a fresh photograph. With several thumbnails selected, every one of them is reset. One Undo takes the whole reset back: every photograph it reset gets its edits, its edited badge and its thumbnail again, including one reset from its thumbnail while another photograph was open. A photograph you edit again after the reset keeps the new edits. On a linked photograph the reset lands on the whole link: a member with no override goes back to its imported state too, one with an override keeps the overridden section or dial and takes the reset around it, and a pinned member sits it out.
+- **Reset all edits** returns the active photograph to your [Default Graph](adjustments/README.md#the-default-graph), the state a photograph opened for the first time has, and folds the sections that start folded, so the panel reads as it does for a fresh photograph. With several thumbnails selected, every one of them is reset. One Undo takes the whole reset back: every photograph it reset gets its edits, its edited badge and its thumbnail again, including one reset from its thumbnail while another photograph was open. A photograph you edit again after the reset keeps the new edits. On a linked photograph the reset lands on the whole link: a member with no override goes back to its imported state too, one with an override keeps the overridden section or dial and takes the reset around it, and a pinned member sits it out.
 - **Move to Trash…** moves selected files into a `.trash` folder beside them. Heeler never empties it.
 - **Forget Missing Trashed Photos…** removes trashed photographs whose file is no longer in `.trash` from the catalog, with their edits. No file is touched; grayed when there are none.
 
@@ -153,14 +153,13 @@ Heeler remembers the window as you left it: whether the Library is collapsed, th
 - **Bring all windows back** docks every pop-out into the main window. Use it when a window has been pushed off a display.
 - **Reset layout** puts the Library, thumbnails, panels and their sizes back to a fresh launch's. The pop-outs are left as they are.
 - **Library** and **Thumbnails** show or hide those panels, and **Thumbnail strip as** chooses thumbnails or a list.
-- **Adjustments filter** chooses which of the listed sections the Adjustments panel shows: All, Pinned or On, the same chips above the panel's sections. See [Pinning and filtering](adjustments/README.md#pinning-and-filtering). Which sections are listed at all is a preference, [Hiding sections](adjustments/README.md#hiding-sections).
 - **Develop**, **Graph** and **Canvas** switch the workspace. They have no key by default; `N` toggles between Develop and Graph.
 - **App zoom** scales every control, the same setting Preferences has; the photograph is never scaled.
 - **Full screen** fills the display with Heeler, and **Center main window** brings the main window back to the middle of its display when it has been dragged out of reach. Center main window is available in the desktop app and disabled in the browser.
 
 ## Help
 
-- **Find a Control…** searches Adjustments sections, sliders, depth controls, and Finish toolbar tools, then navigates to the result. The panel scrolls the result into view and outlines it for a few seconds, holding the outline, then fading it out. The magnifying glass at the right of the Adjustments panel's All, Pinned and On row opens the same search.
+- **Find a Control…** searches Adjustments sections, sliders, depth controls, and Finish toolbar tools, then navigates to the result. The panel scrolls the result into view and outlines it for a few seconds, holding the outline, then fading it out. The magnifying glass at the right of the Adjustments panel's **+ Add** row opens the same search. A result in a section the photograph does not have adds that section first.
 - **User Documentation** opens the guide shipped with the app.
 - **Legal Documents** opens Heeler's license (the Mozilla Public License 2.0), the page on the Heeler name and logo, the privacy policy and the open-source notices.
 - **About Heeler** reports build and open-source information in the console.
@@ -429,10 +428,6 @@ These are the shipped menu choices. **None** means no default key; assign one in
 | View > Loupe | `L` |
 | View > Navigator | None |
 | View > Soft Proof in sRGB | None |
-| Window > Adjustments filter > All | None |
-| Window > Adjustments filter > Free | None |
-| Window > Adjustments filter > On | None |
-| Window > Adjustments filter > Pinned | None |
 | Window > App zoom > 100 percent | None |
 | Window > App zoom > 115 percent | None |
 | Window > App zoom > 130 percent | None |

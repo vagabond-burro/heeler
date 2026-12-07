@@ -20,10 +20,9 @@ describe("Relight is Tone Equalizer", () => {
     expect(graph("Tone Equalizer").name).toBe("Tone Equalizer");
   });
 
-  it("a pinned or hidden Relight section stays pinned or hidden under its new name", () => {
-    const s = reduce(initialState(), { type: "set_prefs", prefs: { pinnedSections: ["Relight", "Curves"], hiddenSections: ["Relight", "Tone Equalizer"] } });
-    expect(s.prefs.pinnedSections).toEqual(["Tone Equalizer", "Curves"]);
-    expect(s.prefs.hiddenSections).toEqual(["Tone Equalizer"]);
+  it("a Default Graph that names Relight holds it under its new name, once", () => {
+    const s = reduce(initialState(), { type: "set_prefs", prefs: { defaultSections: ["Relight", "Curves", "Tone Equalizer"] } });
+    expect(s.prefs.defaultSections).toEqual(["Tone Equalizer", "Curves"]);
   });
 
   it("keeps the section's export id, so a photograph exporting it stays linked", () => {

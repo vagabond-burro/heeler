@@ -19,6 +19,7 @@ vi.mock("../bridge", async (importOriginal) => {
 
 import { App } from "../app";
 import { oklabHueChroma } from "../colorsets";
+import { addFirstOrNextColorSet } from "./addsection";
 
 const hueOf = (c: typeof under) => String(Math.round(oklabHueChroma(c.r, c.g, c.b).hue));
 const RED = { r: 0.8, g: 0.05, b: 0.05 };
@@ -34,7 +35,7 @@ describe("a hover sampler at rest", () => {
   it("the Color Set ghost lands on the hue under a cursor that stopped inside the throttle window", async () => {
     Object.assign(under, RED);
     render(<App />);
-    fireEvent.click(screen.getByTestId("add-color-set"));
+    addFirstOrNextColorSet();
     fireEvent.click(screen.getByTestId("dropper-color-set-1"));
     const overlay = screen.getByTestId("cset-dropper-overlay");
     clock += 1000;

@@ -1768,8 +1768,8 @@ export function MenuBar({ state, dispatch }: { state: State; dispatch: D }) {
       id: "view",
       label: "View",
       items: [
-        item("Expand All Sections", () => runCommand("view.sections.expand", state, dispatch), "menu-view-sections-expand", false, "view.sections.expand", "Opens every adjustment section, the ones the filter chips leave out too; sections hidden in Preferences stay hidden. Option-click a closed section to do the same."),
-        item("Collapse All Sections", () => runCommand("view.sections.collapse", state, dispatch), "menu-view-sections-collapse", false, "view.sections.collapse", "Folds every adjustment section, the ones the filter chips leave out too; sections hidden in Preferences stay hidden. Option-click an open section to do the same."),
+        item("Expand All Sections", () => runCommand("view.sections.expand", state, dispatch), "menu-view-sections-expand", false, "view.sections.expand", "Opens every section the Adjustments panel lists. Option-click a closed section to do the same."),
+        item("Collapse All Sections", () => runCommand("view.sections.collapse", state, dispatch), "menu-view-sections-collapse", false, "view.sections.collapse", "Folds every section the Adjustments panel lists. Option-click an open section to do the same."),
         // The two viewing aids. The Navigator lives here alone (the canvas
         // header keeps only the Loupe's button), its corner in the fold-out
         // under it.
@@ -1825,14 +1825,6 @@ export function MenuBar({ state, dispatch }: { state: State; dispatch: D }) {
         <SubMenu key="menu-window-ribbon-view" label="Thumbnail strip as" testid="menu-window-ribbon-view" hint="Thumbnails or a list of names and ratings, in the strip.">
           {check("Thumbnails", state.ribbonView === "thumbs", () => dispatch({ type: "set_ribbon_view", view: "thumbs" }), "menu-window-ribbon-thumbs", "Pictures in the strip, with stars and flags under each.")}
           {check("List", state.ribbonView === "list", () => dispatch({ type: "set_ribbon_view", view: "list" }), "menu-window-ribbon-list", "A table in the strip: name, rating and flag per row, more rows in the same height.")}
-        </SubMenu>,
-        // The filter, not the visibility list: Preferences > Interface >
-        // Adjustment sections is where a section is hidden, so this
-        // submenu is named for what it does and says so.
-        <SubMenu key="menu-window-sections" label="Adjustments filter" testid="menu-window-sections" hint="Which of the listed sections the panel shows: every one, the pinned ones, or the ones switched on; sections hidden in Preferences stay out.">
-          {check("All", state.sectionFilter === "all", () => dispatch({ type: "set_section_filter", filter: "all" }), "menu-window-sections-all", "Every listed section, the pinned ones first.")}
-          {check("Pinned", state.sectionFilter === "pinned", () => dispatch({ type: "set_section_filter", filter: "pinned" }), "menu-window-sections-pinned", "Only the sections you pinned; right-click a section's header to pin it.")}
-          {check("On", state.sectionFilter === "on", () => dispatch({ type: "set_section_filter", filter: "on" }), "menu-window-sections-on", "Only the sections switched on for this photograph.")}
         </SubMenu>,
         <div key="sep-window-3" className="sep" />,
         ...MODES.map((m) =>

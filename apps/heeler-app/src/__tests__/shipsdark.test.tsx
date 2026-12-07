@@ -56,12 +56,14 @@ describe("a fresh adjustment layer keeps the dark sections dark", () => {
     const s = run(initialState(), { type: "add_layer", maskType: "brush" });
     expect(s.activeLayer).toBeTruthy();
     render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
+    // A layer starts with no sections at all: none of the layer's tools
+    // is listed, on or off, until it is added to the layer.
     for (const slug of [
-      "curves", "color-wheels", "color-bend", "grain", "vignette",
+      "exposure", "color", "curves", "color-wheels", "color-bend", "grain",
       "fog", "depth-lighting", "depth-of-field", "levels", "tone-equalizer",
     ]) {
-      const toggle = screen.getByTestId(`toggle-${slug}`);
-      expect(toggle.getAttribute("data-on"), `${slug} must read off`).toBe("false");
+      expect(screen.queryByTestId(`toggle-${slug}`), `${slug} must not be listed`).toBeNull();
     }
+    expect(screen.getByTestId("layer-sections-empty")).toBeInTheDocument();
   });
 });

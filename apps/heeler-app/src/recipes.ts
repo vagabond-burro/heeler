@@ -606,6 +606,35 @@ export const TOOL_PIECES: Record<string, CategoryPiece> = {
   bw: { id: "bw", type: "heeler.black_white", name: "Black & White", cat: "color" },
 };
 
+/** Exposure and Color, the two sections Heeler's own Default Graph
+ * carries. They are sections like the rest now: deleted
+ * from a photograph, or left out of the user's Default Graph, they are
+ * not in the graph, and Add (or the first write to one of their dials)
+ * builds them back at their seat in CHAIN_ORDER. Kept apart from
+ * CATEGORY_PIECES because that table means "a fresh graph carries none
+ * of these" (ON_DEMAND_IDS), and the shipped default carries both. */
+export const BASE_PIECES: Record<string, CategoryPiece> = {
+  Exposure: { id: "exposure", type: "heeler.exposure", name: "Exposure", cat: "color" },
+  Color: { id: "stdcolor", type: "heeler.standard_color", name: "Color", cat: "color" },
+};
+
+/** The same two by the LAYER_TOOLS key the panel asks toolNode for. */
+export const BASE_TOOL_PIECES: Record<string, CategoryPiece> = {
+  adj: BASE_PIECES.Exposure,
+  color: BASE_PIECES.Color,
+};
+
+/** The sections built as a recipe's block of nodes, by title. */
+export const SECTION_RECIPES: Record<string, Recipe> = {
+  "Noise Reduction": "denoise",
+  "Sky Rescue": "sky",
+};
+
+/** Heeler's own Default Graph, beyond the Source and its tone profile:
+ * what Preferences > Interface > Default Graph starts as, so a new
+ * user does not meet an almost empty panel. */
+export const SHIPPED_DEFAULT_SECTIONS: readonly string[] = ["Exposure", "Color"];
+
 /** Every id that comes and goes: the category pieces and the tool
  * pieces. A fresh graph carries none of them. */
 export const ON_DEMAND_IDS = new Set([

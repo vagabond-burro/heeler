@@ -53,7 +53,8 @@ function tick(s: State, title: string, on = true): State {
 
 describe("a Develop layer's section Export box", () => {
   it("sits in the header of every section that edits the layer, and of the global ones", () => {
-    const s = layered();
+    // A layer starts with no sections: two are added to it.
+    const s = run(layered(), { type: "add_section", title: "Exposure", layerTool: "adj" }, { type: "add_section", title: "Curves", layerTool: "curves" });
     render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
     // The layer's own sections, and one that stays global.
     expect(screen.getByTestId("section-export-exposure")).toBeInTheDocument();

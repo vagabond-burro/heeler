@@ -19,12 +19,14 @@ const noop = (() => {}) as (c: Command) => void;
  * ship folded, and a folded section shows only its header). */
 function fresh(): State {
   const s = initialState();
-  return {
+  // The two sections that offer looks, added: the panel lists what the
+  // graph holds.
+  const base = {
     ...s,
     nodes: structuredClone(s.defaultGraph.nodes),
     wires: structuredClone(s.defaultGraph.wires),
-    sectionsClosed: s.sectionsClosed.filter((t) => t !== "Tone Equalizer" && t !== "Recolor"),
   };
+  return [{ type: "add_section", title: "Tone Equalizer" } as const, { type: "add_section", title: "Recolor" } as const].reduce(reduce, base);
 }
 
 const outsideLock = (el: HTMLElement) => el.closest("[data-locked]") === null;

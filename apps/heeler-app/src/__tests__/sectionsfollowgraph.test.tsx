@@ -1,0 +1,760 @@
+// The Adjustments panel lists what the photograph's graph holds, in the
+// order the graph runs it, and nothing else. Add puts a section in,
+// switched on; a section's menu deletes it; a node of any kind on the
+// main chain has a section; two of a kind are two sections; a branch
+// goes under Other Nodes. What a new photograph starts with is the
+// Default Graph, set in Preferences. A Develop layer starts with no
+// sections at all.
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useReducer } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import { initialState, NEUTRAL_NODES, NEUTRAL_WIRES } from "../data";
+import { NODE_CATALOG, makeNode } from "../nodes";
+import {
+  DEFAULT_PREFS,
+  defaultGraphOf,
+  freshGraphFor,
+  layerExposureListed,
+  layersOf,
+  reduce,
+  sectionHeld,
+  toolNode,
+  type Command,
+  type NodeCard,
+  type State,
+  type Wire,
+} from "../state";
+import { SHIPPED_DEFAULT_SECTIONS } from "../recipes";
+import { TOUR_STOPS } from "../tourstops";
+import { FindControl } from "../ui/findcontrol";
+import { Preferences } from "../ui/preferences";
+import { SimplePanel } from "../ui/simple";
+import {
+  SECTIONS,
+  addChoices,
+  mainChain,
+  navSections,
+  panelEntries,
+  searchAddChoices,
+  sectionDeleteCommand,
+  sectionPresent,
+  visibleSections,
+} from "../ui/simpledata";
+
+const run = (s: State, ...cmds: Command[]): State => cmds.reduce(reduce, s);
+
+/** A photograph nobody has touched: Heeler's own Default Graph. */
+const fresh = (): State => ({
+  ...initialState(),
+  nodes: structuredClone(NEUTRAL_NODES),
+  wires: structuredClone(NEUTRAL_WIRES),
+  sectionsClosed: [],
+});
+
+const titles = (s: State) => panelEntries(s).entries.map((e) => e.title);
+const node = (s: State, id: string) => s.nodes.find((n) => n.id === id);
+const sec = (title: string) => SECTIONS.find((x) => x.title === title)!;
+const listed = () => Array.from(document.querySelectorAll("[data-section]")).map((el) => el.getAttribute("data-section"));
+
+/** The picture's path, source to Output, by id. */
+const chain = (s: State) => mainChain(s.nodes, s.wires);
+
+/** The panel on a state that follows its own dispatches. */
+function panel(start: State) {
+  const box = { s: start };
+  const dispatch = (c: Command) => {
+    box.s = reduce(box.s, c);
+    view.rerender(<SimplePanel state={box.s} dispatch={dispatch as never} />);
+  };
+  const view = render(<SimplePanel state={box.s} dispatch={dispatch as never} />);
+  return box;
+}
+
+/** A node of a kind the panel has no section of its own for, seated on
+ * the main chain right after `after`. */
+function seated(s: State, type: string, id: string, after: string): State {
+  const spec = NODE_CATALOG.find((n) => n.type === type)!;
+  const out = s.wires.find((w) => w.from === after && w.kind !== "mask")!;
+  const added = run(s, { type: "add_node", node: makeNode(spec, id, 0, 0) });
+  const wires: Wire[] = [
+    ...added.wires.filter((w) => !(w.from === out.from && w.to === out.to && w.toPort === out.toPort)),
+    { from: after, to: id, toPort: "in", kind: "image" },
+    { ...out, from: id },
+  ];
+  return { ...added, wires };
+}
+
+afterEach(cleanup);
+
+describe("the panel follows the graph", () => {
+  it("lists the graph's sections in the order the graph runs them, and nothing else", () => {
+    const s = fresh();
+    expect(chain(s)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
+    expect(titles(s)).toEqual(["Source", "Color", "Exposure"]);
+    render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
+    expect(listed()).toEqual(["Source", "Color", "Exposure"]);
+    // No switch for anything the photograph does not hold.
+    for (const absent of ["curves", "grain", "fog", "noise-reduction", "geometry"]) {
+      expect(screen.queryByTestId(`toggle-${absent}`), absent).toBeNull();
+    }
+    // And no filter: there is nothing left for one to narrow.
+    expect(screen.queryByTestId("section-filter")).toBeNull();
+    expect(screen.queryByTestId("section-filter-pinned")).toBeNull();
+  });
+
+  it("orders by the chain, not by a fixed list: a section added upstream is listed upstream", () => {
+    let s = run(fresh(), { type: "add_section", title: "Curves" }, { type: "add_section", title: "Grain" }, { type: "add_section", title: "Geometry" });
+    const at = (id: string) => chain(s).indexOf(id);
+    expect(at("crop")).toBeLessThan(at("stdcolor"));
+    expect(at("grain")).toBeLessThan(at("curves"));
+    expect(titles(s)).toEqual(["Source", "Geometry", "Color", "Exposure", "Grain", "Curves"]);
+    // Rewired by hand, the panel follows: Grain moved after Curves.
+    const before = s.wires.find((w) => w.to === "grain" && w.kind !== "mask")!.from;
+    const afterCurves = s.wires.find((w) => w.from === "curves" && w.kind !== "mask")!.to;
+    const moved: Wire[] = [
+      ...s.wires.filter((w) => w.to !== "grain" && w.from !== "grain" && !(w.from === "curves" && w.to === afterCurves)),
+      { from: before, to: s.wires.find((w) => w.from === "grain" && w.kind !== "mask")!.to, toPort: "in", kind: "image" },
+      { from: "curves", to: "grain", toPort: "in", kind: "image" },
+      { from: "grain", to: afterCurves, toPort: "in", kind: "image" },
+    ];
+    s = { ...s, wires: moved };
+    expect(chain(s).indexOf("grain")).toBeGreaterThan(chain(s).indexOf("curves"));
+    expect(titles(s)).toEqual(["Source", "Geometry", "Color", "Exposure", "Curves", "Grain"]);
+  });
+
+  it("switching a section off bypasses its node and leaves the section where it is", () => {
+    const s = run(fresh(), { type: "add_section", title: "Grain" });
+    const box = panel(s);
+    expect(screen.getByTestId("toggle-grain").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByTestId("toggle-grain"));
+    expect(node(box.s, "grain")!.enabled).toBe(false);
+    expect(listed()).toContain("Grain");
+    expect(screen.getByTestId("toggle-grain").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("a recipe section switched off keeps its place too: its block is still the photograph's", () => {
+    const s = run(fresh(), { type: "add_section", title: "Noise Reduction" }, { type: "set_recipe", recipe: "denoise", on: false });
+    expect(s.nodes.some((n) => n.id.startsWith("dn_"))).toBe(true);
+    expect(titles(s)).toContain("Noise Reduction");
+    // And none of its block leaks into Other Nodes while it sits unwired.
+    expect(panelEntries(s).others).toEqual([]);
+  });
+});
+
+describe("Add", () => {
+  it("opens a searchable, grouped list with each section's description", () => {
+    render(<SimplePanel state={fresh()} dispatch={(() => {}) as never} />);
+    expect(screen.queryByTestId("section-add-list")).toBeNull();
+    fireEvent.click(screen.getByTestId("section-add"));
+    const list = screen.getByTestId("section-add-list");
+    // Every section but Source is on offer, under a group.
+    for (const x of SECTIONS.filter((x) => !x.hideToggle)) {
+      const row = within(list).getByTestId(`section-add-${x.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`);
+      expect(row.closest("[role=group]"), x.title).not.toBeNull();
+    }
+    expect(within(list).queryByTestId("section-add-source")).toBeNull();
+    expect(within(list).getByTestId("section-add-group-tone")).toBeInTheDocument();
+    expect(within(list).getByTestId("section-add-group-depth-and-optics")).toBeInTheDocument();
+    // The one-line description rides each entry.
+    expect(within(list).getByTestId("section-add-curves").textContent).toMatch(/curve/i);
+    // Search narrows by name...
+    fireEvent.change(screen.getByTestId("section-add-search"), { target: { value: "grain" } });
+    expect(within(list).getByTestId("section-add-grain")).toBeInTheDocument();
+    expect(within(list).queryByTestId("section-add-curves")).toBeNull();
+    // ...and says so when nothing matches.
+    fireEvent.change(screen.getByTestId("section-add-search"), { target: { value: "zzzz" } });
+    expect(within(list).getByTestId("section-add-none")).toBeInTheDocument();
+  });
+
+  it("searches names, groups and descriptions, every word", () => {
+    const all = addChoices(fresh());
+    expect(all.length).toBeGreaterThan(25);
+    expect(all.every((c) => c.blurb.length > 0 || c.title === "Color Sets")).toBe(true);
+    expect(searchAddChoices(all, "")).toBe(all);
+    expect(searchAddChoices(all, "equal").map((c) => c.title)).toEqual(["Tone Equalizer"]);
+    expect(searchAddChoices(all, "depth").map((c) => c.title)).toEqual(expect.arrayContaining(["Depth Map", "Fog", "Depth of Field"]));
+    expect(searchAddChoices(all, "geometry warp").map((c) => c.title)).toEqual(expect.arrayContaining(["Grid Warp", "Shape Warp"]));
+    expect(searchAddChoices(all, "geometry warp").every((c) => c.group === "Geometry")).toBe(true);
+  });
+
+  it("puts the section in switched on, opened, brought into view, at its kind's place: one undo step", () => {
+    const start = { ...fresh(), sectionsClosed: ["Tone Equalizer"] };
+    const box = panel(start);
+    fireEvent.click(screen.getByTestId("section-add"));
+    fireEvent.click(screen.getByTestId("section-add-tone-equalizer"));
+    const s = box.s;
+    // A node in the graph, on, on the picture's path, right after Exposure.
+    expect(node(s, "toneeq")!.enabled).toBe(true);
+    expect(chain(s)).toEqual(["src", "stdcolor", "exposure", "toneeq", "profile", "output"]);
+    // Opened and brought into view: the flash is the scroll.
+    expect(s.sectionsClosed).not.toContain("Tone Equalizer");
+    expect(s.controlFlash).toEqual({ section: "Tone Equalizer", param: null });
+    expect(screen.getByTestId("collapse-tone-equalizer").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("toggle-tone-equalizer").getAttribute("aria-checked")).toBe("true");
+    expect(listed()).toEqual(["Source", "Color", "Exposure", "Tone Equalizer"]);
+    // The list closes on the pick.
+    expect(screen.queryByTestId("section-add-list")).toBeNull();
+    // An edit: the photograph is marked, and one Undo takes it back.
+    expect(s.images.find((i) => i.id === s.activeImage)!.edited).toBe(true);
+    expect(s.undoStack.length).toBe(start.undoStack.length + 1);
+    const back = reduce(s, { type: "undo" });
+    expect(back.nodes.map((n) => n.id)).toEqual(start.nodes.map((n) => n.id));
+    expect(back.wires).toEqual(start.wires);
+  });
+
+  it("every section can be added, each lands on the chain or with its block, and is then listed", () => {
+    for (const x of SECTIONS.filter((x) => !x.hideToggle)) {
+      const without = BASE_TITLES.includes(x.title) ? run(fresh(), { type: "delete_section", title: x.title, ids: [x.node(fresh())!.id] }) : fresh();
+      expect(sectionPresent(without, x), `${x.title} before`).toBe(false);
+      const choice = addChoices(without).find((c) => c.title === x.title)!;
+      expect(choice.state, x.title).toBe("add");
+      const s = reduce(without, choice.command!);
+      expect(sectionPresent(s, x), `${x.title} after`).toBe(true);
+      expect(titles(s), x.title).toContain(x.title);
+      // The picture still reaches the Output from the source.
+      expect(chain(s)[0], x.title).toBe("src");
+      expect(s.undoStack.length, x.title).toBe(without.undoStack.length + 1);
+    }
+  });
+
+  it("the Enter key adds the first match, and Escape closes the list", () => {
+    const box = panel(fresh());
+    fireEvent.click(screen.getByTestId("section-add"));
+    const search = screen.getByTestId("section-add-search");
+    fireEvent.change(search, { target: { value: "vignette" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(node(box.s, "vignette")!.enabled).toBe(true);
+    fireEvent.click(screen.getByTestId("section-add"));
+    fireEvent.keyDown(screen.getByTestId("section-add-search"), { key: "Escape" });
+    expect(screen.queryByTestId("section-add-list")).toBeNull();
+  });
+});
+
+const BASE_TITLES = ["Exposure", "Color"];
+
+describe("Delete", () => {
+  it("a section's right-click menu deletes it: the node leaves the graph and the chain closes", () => {
+    const start = run(fresh(), { type: "add_section", title: "Curves" });
+    const box = panel(start);
+    fireEvent.contextMenu(screen.getByTestId("section-header-curves"));
+    fireEvent.click(screen.getByTestId("section-menu-delete"));
+    expect(node(box.s, "curves")).toBeUndefined();
+    expect(chain(box.s)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
+    expect(listed()).toEqual(["Source", "Color", "Exposure"]);
+    expect(screen.queryByTestId("section-menu")).toBeNull();
+    // Undo brings it back with its place.
+    const back = reduce(box.s, { type: "undo" });
+    expect(chain(back)).toEqual(chain(start));
+  });
+
+  it("deleting the node in the graph takes the section out of Adjustments", () => {
+    const s = run(fresh(), { type: "add_section", title: "Grain" }, { type: "delete_nodes", ids: ["grain"], heal: true });
+    expect(titles(s)).toEqual(["Source", "Color", "Exposure"]);
+    render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
+    expect(listed()).not.toContain("Grain");
+  });
+
+  it("Source cannot be deleted; Exposure and Color can, and Add brings them back", () => {
+    const s0 = fresh();
+    const entries = panelEntries(s0).entries;
+    expect(sectionDeleteCommand(s0, entries.find((e) => e.title === "Source")!)).toBeNull();
+    render(<SimplePanel state={s0} dispatch={(() => {}) as never} />);
+    fireEvent.contextMenu(screen.getByTestId("section-header-source"));
+    expect(screen.getByTestId("section-menu-delete")).toBeDisabled();
+    cleanup();
+    const gone = reduce(s0, sectionDeleteCommand(s0, entries.find((e) => e.title === "Exposure")!)!);
+    expect(node(gone, "exposure")).toBeUndefined();
+    expect(titles(gone)).toEqual(["Source", "Color"]);
+    expect(chain(gone)).toEqual(["src", "stdcolor", "profile", "output"]);
+    const again = run(gone, { type: "add_section", title: "Exposure" });
+    expect(chain(again)).toEqual(chain(s0));
+    expect(node(again, "exposure")!.enabled).toBe(true);
+  });
+
+  it("a section with several nodes goes whole: a recipe's block, Detail's unsharp, an export tap", () => {
+    let s = run(fresh(), { type: "add_section", title: "Noise Reduction" });
+    expect(s.nodes.filter((n) => n.id.startsWith("dn_")).length).toBeGreaterThan(1);
+    s = reduce(s, sectionDeleteCommand(s, panelEntries(s).entries.find((e) => e.title === "Noise Reduction")!)!);
+    expect(s.nodes.some((n) => n.id.startsWith("dn_"))).toBe(false);
+    expect(chain(s)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
+    expect(s.wires.every((w) => node(s, w.from) && node(s, w.to))).toBe(true);
+
+    let d = run(fresh(), { type: "add_section", title: "Detail" }, { type: "set_param", id: "sharpen", param: "amount", value: 40 });
+    expect(node(d, "sharpen")).toBeDefined();
+    d = reduce(d, sectionDeleteCommand(d, panelEntries(d).entries.find((e) => e.title === "Detail")!)!);
+    expect(node(d, "detail")).toBeUndefined();
+    expect(node(d, "sharpen")).toBeUndefined();
+    expect(titles(d)).toEqual(["Source", "Color", "Exposure"]);
+  });
+});
+
+describe("a node of any kind has a section", () => {
+  it("a node with no section of its own, added in the graph, is listed with its sliders", () => {
+    const s = seated(fresh(), "heeler.blur", "blur_1", "exposure");
+    expect(chain(s)).toEqual(["src", "stdcolor", "exposure", "blur_1", "profile", "output"]);
+    const entries = panelEntries(s).entries;
+    expect(entries.map((e) => e.title)).toEqual(["Source", "Color", "Exposure", "Blur"]);
+    expect(entries[3].kind).toBe("node");
+    const box = panel(s);
+    const section = document.querySelector('[data-section="Blur"]') as HTMLElement;
+    expect(section).not.toBeNull();
+    // The sliders the node already has in the graph's inspector.
+    const sliders = within(section).getAllByRole("slider");
+    expect(sliders.length).toBeGreaterThan(0);
+    const was = { ...node(box.s, "blur_1")!.params };
+    fireEvent.keyDown(sliders[0], { key: "ArrowRight" });
+    expect(node(box.s, "blur_1")!.params).not.toEqual(was);
+    // A section's header: fold, switch, and Delete in its menu.
+    fireEvent.click(within(section).getByTestId("toggle-blur"));
+    expect(node(box.s, "blur_1")!.enabled).toBe(false);
+    expect(listed()).toContain("Blur");
+    fireEvent.contextMenu(within(document.querySelector('[data-section="Blur"]') as HTMLElement).getByTestId("section-header-blur"));
+    fireEvent.click(screen.getByTestId("section-menu-delete"));
+    expect(node(box.s, "blur_1")).toBeUndefined();
+    expect(chain(box.s)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
+  });
+
+  it("a row opens the graph on the node, for what a slider cannot hold", () => {
+    const s = seated(fresh(), "heeler.invert", "invert_1", "exposure");
+    const seen: Command[] = [];
+    render(<SimplePanel state={s} dispatch={((c: Command) => seen.push(c)) as never} />);
+    fireEvent.click(screen.getByTestId("open-in-graph-invert"));
+    expect(seen).toEqual([
+      { type: "set_mode", mode: "advanced" },
+      { type: "select_nodes", ids: ["invert_1"] },
+    ]);
+  });
+
+  it("two nodes of one kind are two sections, and Add allows the second", () => {
+    const one = run(fresh(), { type: "add_section", title: "Curves" });
+    const choice = addChoices(one).find((c) => c.title === "Curves")!;
+    expect(choice.state).toBe("second");
+    const two = reduce(one, choice.command!);
+    const curves = two.nodes.filter((n) => n.type === "heeler.curves");
+    expect(curves.map((n) => n.name)).toEqual(["Curves", "Curves 2"]);
+    // Seated right after the first, on the picture's path.
+    const second = curves[1];
+    expect(chain(two)).toEqual(["src", "stdcolor", "exposure", "profile", "curves", second.id, "output"]);
+    expect(titles(two)).toEqual(["Source", "Color", "Exposure", "Curves", "Curves 2"]);
+    expect(two.controlFlash).toEqual({ section: "Curves 2", param: null });
+    expect(two.undoStack.length).toBe(one.undoStack.length + 1);
+    // The first is still the Curves section's own node.
+    expect(toolNode(two, "curves")!.id).toBe("curves");
+    // A third goes after the second, under its own number.
+    const three = reduce(two, addChoices(two).find((c) => c.title === "Curves")!.command!);
+    expect(titles(three)).toEqual(["Source", "Color", "Exposure", "Curves", "Curves 2", "Curves 3"]);
+    // Both draw their own curve editor, each on its own node.
+    render(<SimplePanel state={two} dispatch={(() => {}) as never} />);
+    expect(listed()).toEqual(["Source", "Color", "Exposure", "Curves", "Curves 2"]);
+    expect((document.querySelector('[data-section="Curves 2"]') as HTMLElement).getAttribute("data-plain-section")).toBe(second.id);
+  });
+
+  it("a second node of a kind wired in by hand under the same name is numbered in the panel", () => {
+    const one = run(fresh(), { type: "add_section", title: "Grain" });
+    const two = seated(one, "heeler.grain", "grain_x", "grain");
+    expect(two.nodes.filter((n) => n.name === "Grain").length).toBe(2);
+    expect(titles(two)).toEqual(["Source", "Color", "Exposure", "Grain", "Grain 2"]);
+  });
+
+  it("one-to-a-photograph sections say so in Add and send nothing", () => {
+    const s = run(fresh(), { type: "add_section", title: "Geometry" }, { type: "add_section", title: "Noise Reduction" });
+    for (const title of ["Geometry", "Noise Reduction"]) {
+      const choice = addChoices(s).find((c) => c.title === title)!;
+      expect(choice.state, title).toBe("held");
+      expect(choice.command, title).toBeNull();
+    }
+  });
+});
+
+describe("a graph that branches", () => {
+  it("lists the main chain, and groups the rest under Other Nodes, which opens the graph", () => {
+    const spec = NODE_CATALOG.find((n) => n.type === "heeler.blur")!;
+    // A branch: a Blur fed from the chain that feeds nothing on it.
+    let s = run(fresh(), { type: "add_node", node: makeNode(spec, "side", 0, 0) });
+    s = { ...s, wires: [...s.wires, { from: "exposure", to: "side", toPort: "in", kind: "image" }] };
+    const { entries, others } = panelEntries(s);
+    expect(entries.map((e) => e.title)).toEqual(["Source", "Color", "Exposure"]);
+    expect(others.map((n) => n.id)).toEqual(["side"]);
+    const seen: Command[] = [];
+    render(<SimplePanel state={s} dispatch={((c: Command) => seen.push(c)) as never} />);
+    const group = screen.getByTestId("other-nodes");
+    expect(group.textContent).toContain("Other Nodes");
+    expect(group.textContent).toContain("1");
+    fireEvent.click(screen.getByTestId("collapse-other-nodes"));
+    fireEvent.click(screen.getByTestId("other-node-side"));
+    expect(seen).toEqual([
+      { type: "set_mode", mode: "advanced" },
+      { type: "select_nodes", ids: ["side"] },
+    ]);
+  });
+
+  it("shows no Other Nodes group on a graph that is one chain", () => {
+    render(<SimplePanel state={run(fresh(), { type: "add_section", title: "Grain" })} dispatch={(() => {}) as never} />);
+    expect(screen.queryByTestId("other-nodes")).toBeNull();
+  });
+
+  it("the sample session's graph: every node is in a section, in Other Nodes, or the photograph's frame", () => {
+    const s = initialState();
+    const { entries, others } = panelEntries(s);
+    // A second picture and two masks ride branches of the sample.
+    expect(others.map((n) => n.id).sort()).toEqual(["brushmask", "lummask", "portra"]);
+    expect(new Set(entries.map((e) => e.title)).size).toBe(entries.length);
+  });
+});
+
+describe("the Default Graph", () => {
+  it("ships as Source, Exposure and Color with the tone profile, and that is the neutral template untouched", () => {
+    const s = initialState();
+    expect(DEFAULT_PREFS.defaultSections).toEqual([...SHIPPED_DEFAULT_SECTIONS]);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    // Bit for bit the template: a photograph opened before this renders as it did.
+    expect(defaultGraphOf(s)).toBe(s.defaultGraph);
+    const g = freshGraphFor(s, s.images[1].id);
+    expect(g.nodes.map((n) => n.id)).toEqual(s.defaultGraph.nodes.map((n) => n.id));
+    expect(g.wires).toEqual(s.defaultGraph.wires);
+  });
+
+  it("Preferences sets it: a section on the list is in every new photograph's graph, switched on, at its place", () => {
+    let s = run(initialState(), { type: "toggle_default_section", title: "Recolor" }, { type: "toggle_default_section", title: "Tone Equalizer" });
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Recolor", "Tone Equalizer"]);
+    const g = freshGraphFor(s, s.images[1].id);
+    const at = (id: string) => mainChain(g.nodes, g.wires).indexOf(id);
+    for (const id of ["recolor", "toneeq"]) {
+      expect(g.nodes.find((n) => n.id === id)!.enabled, id).toBe(true);
+      expect(at(id), id).toBeGreaterThan(0);
+    }
+    // The same graph adding the two by hand makes.
+    const byHand = run(fresh(), { type: "add_section", title: "Recolor" }, { type: "add_section", title: "Tone Equalizer" });
+    expect(mainChain(g.nodes, g.wires)).toEqual(chain(byHand));
+    expect(g.nodes.find((n) => n.id === "recolor")!.params).toEqual(node(byHand, "recolor")!.params);
+    // And the panel of a photograph opened with it lists them.
+    const opened = { ...s, nodes: g.nodes, wires: g.wires };
+    expect(titles(opened)).toEqual(["Source", "Color", "Exposure", "Tone Equalizer", "Recolor"]);
+    // No two cards on one spot.
+    const spots = new Set(g.nodes.map((n) => `${n.x},${n.y}`));
+    expect(spots.size).toBe(g.nodes.length);
+    // Off the list again, a new photograph starts without it.
+    s = run(s, { type: "toggle_default_section", title: "Recolor" });
+    expect(freshGraphFor(s, s.images[1].id).nodes.some((n) => n.id === "recolor")).toBe(false);
+  });
+
+  it("Exposure or Color off the list leaves the chain, and a new photograph's panel does not list it", () => {
+    const s = run(initialState(), { type: "toggle_default_section", title: "Exposure" });
+    const g = freshGraphFor(s, s.images[1].id);
+    expect(g.nodes.some((n) => n.id === "exposure")).toBe(false);
+    expect(mainChain(g.nodes, g.wires)).toEqual(["src", "stdcolor", "profile", "output"]);
+    expect(titles({ ...s, nodes: g.nodes, wires: g.wires })).toEqual(["Source", "Color"]);
+    // The template itself is never written to.
+    expect(s.defaultGraph.nodes.some((n) => n.id === "exposure")).toBe(true);
+  });
+
+  it("a recipe section and a tool group can be on the list", () => {
+    const s = run(initialState(), { type: "toggle_default_section", title: "Noise Reduction" }, { type: "toggle_default_section", title: "Sharpening" });
+    const g = freshGraphFor(s, s.images[1].id);
+    expect(g.nodes.some((n) => n.id.startsWith("dn_"))).toBe(true);
+    expect(g.nodes.find((n) => n.id === "sharpening")!.isGroup).toBe(true);
+    expect(titles({ ...s, nodes: g.nodes, wires: g.wires })).toEqual(expect.arrayContaining(["Noise Reduction", "Sharpening"]));
+  });
+
+  it("applies to a photograph opened for the first time and never to one that already has edits", () => {
+    // The active photograph carries the sample's edits.
+    const s0 = initialState();
+    const s = run(s0, { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Exposure" });
+    expect(s.nodes).toBe(s0.nodes);
+    expect(s.wires).toBe(s0.wires);
+    expect(node(s, "exposure")).toBeDefined();
+  });
+
+  it("Reset Edits puts a photograph back to the Default Graph", () => {
+    let s = run(initialState(), { type: "toggle_default_section", title: "Grain" });
+    s = run(s, { type: "reset_image_edits", id: s.activeImage });
+    expect(titles(s)).toEqual(["Source", "Color", "Exposure", "Grain"]);
+    expect(node(s, "grain")!.enabled).toBe(true);
+    expect(s.images.find((i) => i.id === s.activeImage)!.edited).toBe(false);
+  });
+
+  it("Preferences > Interface > Default Graph lists every section with a switch, and Reset", () => {
+    function Harness() {
+      const [state, dispatch] = useReducer(reduce, reduce(initialState(), { type: "open_prefs", landing: "default-graph" }));
+      return (
+        <>
+          <Preferences state={state} dispatch={dispatch} />
+          <output data-testid="chosen">{state.prefs.defaultSections.join(",")}</output>
+        </>
+      );
+    }
+    render(<Harness />);
+    const list = screen.getByTestId("prefs-default-graph");
+    // Every section but Source has a switch; Source is always there.
+    expect(list.textContent).toContain("Source");
+    expect(screen.queryByTestId("prefs-default-toggle-source")).toBeNull();
+    for (const x of SECTIONS.filter((x) => !x.hideToggle)) {
+      const toggle = screen.getByTestId(`prefs-default-toggle-${x.title.toLowerCase().replace(/[^a-z]+/g, "-")}`);
+      expect(toggle.getAttribute("aria-checked"), x.title).toBe(String(["Exposure", "Color"].includes(x.title)));
+    }
+    // The pinned and hidden toggles are gone with the old list.
+    expect(screen.queryByTestId("prefs-sections")).toBeNull();
+    expect(screen.queryByTestId("prefs-section-pin-curves")).toBeNull();
+    expect(screen.getByTestId("prefs-default-graph-reset")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("prefs-default-toggle-recolor"));
+    expect(screen.getByTestId("prefs-default-toggle-recolor").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("chosen").textContent).toBe("Exposure,Color,Recolor");
+    fireEvent.click(screen.getByTestId("prefs-default-graph-reset"));
+    expect(screen.getByTestId("chosen").textContent).toBe("Exposure,Color");
+  });
+
+  it("Reset in Preferences puts Heeler's own back", () => {
+    const s = run(initialState(), { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Color" }, { type: "reset_default_sections" });
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(defaultGraphOf(s)).toBe(s.defaultGraph);
+  });
+});
+
+describe("pinned and hidden sections are gone", () => {
+  it("an old settings file that names them loads cleanly, and they are not written back", () => {
+    const old = { pinnedSections: ["Curves", "Relight"], hiddenSections: ["Halation"], expandSectionOnEnable: true } as never;
+    const s = run(initialState(), { type: "set_prefs", prefs: old });
+    expect(s.prefs.expandSectionOnEnable).toBe(true);
+    expect("pinnedSections" in s.prefs).toBe(false);
+    expect("hiddenSections" in s.prefs).toBe(false);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    // A section that was hidden is listed when the photograph holds it.
+    const withHalation = run({ ...s, nodes: structuredClone(NEUTRAL_NODES), wires: structuredClone(NEUTRAL_WIRES) }, { type: "add_section", title: "Halation" });
+    expect(titles(withHalation)).toContain("Halation");
+  });
+
+  it("a hand-edited Default Graph is kept to titles, once each", () => {
+    const s = run(initialState(), { type: "set_prefs", prefs: { defaultSections: ["Grain", 7, "Grain", "Color"] as never } });
+    expect(s.prefs.defaultSections).toEqual(["Grain", "Color"]);
+    const broken = run(initialState(), { type: "set_prefs", prefs: { defaultSections: "all" as never } });
+    expect(broken.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+  });
+
+  it("a saved layout that carries the old filter restores without it", () => {
+    const s = run(initialState(), { type: "restore_layout", layout: { sectionFilter: "pinned", ribbonOpen: false } as never });
+    expect(s.ribbonOpen).toBe(false);
+    expect("sectionFilter" in s).toBe(false);
+  });
+});
+
+describe("photographs edited before", () => {
+  it("open with every section they use present: on, or edited and switched off", () => {
+    // The sample session's photograph, as a graph saved by an older build.
+    const s = initialState();
+    const shown = new Set(titles(s));
+    for (const x of SECTIONS) {
+      const own = x.node(s);
+      if (own && s.nodes.some((n) => n.id === own.id)) expect(shown.has(x.title), x.title).toBe(true);
+    }
+    // Switched off with its settings kept: still there.
+    const off = run(s, { type: "set_param", id: "grain", param: "intensity", value: 30 }, { type: "set_category", title: "Grain", on: false });
+    expect(node(off, "grain")!.enabled).toBe(false);
+    expect(titles(off)).toContain("Grain");
+    // Listing reads the graph and changes nothing in it: the picture is
+    // the one saved.
+    const before = JSON.stringify([s.nodes, s.wires]);
+    expect(panelEntries(s).entries.length).toBeGreaterThan(10);
+    expect(JSON.stringify([s.nodes, s.wires])).toBe(before);
+  });
+});
+
+describe("what reaches for a section that is not there adds it", () => {
+  it("a preset that carries a section's node", () => {
+    const made = run(fresh(), { type: "add_section", title: "Grain" }, { type: "set_param", id: "grain", param: "intensity", value: 35 });
+    const target = fresh();
+    expect(titles(target)).not.toContain("Grain");
+    const applied = run(target, { type: "apply_preset", preset: { schema: 1, name: "Grainy", nodes: made.nodes, wires: made.wires } });
+    expect(node(applied, "grain")!.params.intensity).toBe(35);
+    expect(titles(applied)).toContain("Grain");
+  });
+
+  it("a paste of settings", () => {
+    const made = run(fresh(), { type: "add_section", title: "Vignette" }, { type: "copy_edits" });
+    const pasted = run({ ...made, nodes: structuredClone(NEUTRAL_NODES), wires: structuredClone(NEUTRAL_WIRES) }, { type: "paste_edits" });
+    expect(titles(pasted)).toContain("Vignette");
+  });
+
+  it("a linked photograph: a section added to one is in the other's graph", () => {
+    const s0 = fresh();
+    const other = s0.images.find((i) => i.id !== s0.activeImage)!.id;
+    const linked = run(
+      s0,
+      { type: "set_link_group", ids: [s0.activeImage, other], group: "link_t" },
+      { type: "stash_graphs", graphs: { [other]: { nodes: structuredClone(NEUTRAL_NODES), wires: structuredClone(NEUTRAL_WIRES) } } },
+    );
+    const added = run(linked, { type: "add_section", title: "Grain" });
+    const theirs = added.graphs[other];
+    expect(theirs.nodes.some((n) => n.id === "grain")).toBe(true);
+    expect(titles({ ...added, nodes: theirs.nodes, wires: theirs.wires })).toContain("Grain");
+  });
+
+  it("a write to a dial of a deleted Exposure or Color builds it back", () => {
+    const gone = run(fresh(), { type: "delete_section", title: "Exposure", ids: ["exposure"] });
+    // The stand-in a hotkey or a preset's write lands on.
+    const seat = toolNode(gone, "adj")!;
+    expect(seat.id).toBe("exposure");
+    expect(gone.nodes.some((n) => n.id === seat.id)).toBe(false);
+    const written = run(gone, { type: "set_param", id: seat.id, param: "exposure", value: 0.5 });
+    expect(node(written, "exposure")!.params.exposure).toBe(0.5);
+    expect(titles(written)).toEqual(["Source", "Color", "Exposure"]);
+    // A write that says nothing conjures nothing.
+    expect(run(gone, { type: "set_param", id: seat.id, param: "exposure", value: 0 }).nodes.some((n) => n.id === "exposure")).toBe(false);
+  });
+
+  it("Find a Control and the assistant's landing: the section is added on the way", () => {
+    const s0 = fresh();
+    expect(sectionHeld(s0, "Fog")).toBe(false);
+    const landed = run(s0, { type: "flash_control", section: "Fog", param: "density", ensure: true, layerTool: "fog" });
+    expect(node(landed, "fog")!.enabled).toBe(true);
+    expect(landed.controlFlash).toEqual({ section: "Fog", param: "density" });
+    expect(titles(landed)).toContain("Fog");
+    // One that is there is only pointed at.
+    const again = run(landed, { type: "flash_control", section: "Fog", param: "density", ensure: true, layerTool: "fog" });
+    expect(again.nodes).toBe(landed.nodes);
+    expect(again.undoStack.length).toBe(landed.undoStack.length);
+    // A landing that does not ask (a node already in the graph) adds nothing.
+    expect(run(s0, { type: "flash_control", section: "Fog", param: null }).nodes).toBe(s0.nodes);
+    // Find a Control asks.
+    const got: Command[] = [];
+    render(<FindControl state={run(s0, { type: "toggle_find_control" })} dispatch={(c) => got.push(c)} />);
+    fireEvent.change(screen.getByTestId("find-control-input"), { target: { value: "blade" } });
+    fireEvent.click(screen.getByTestId("find-hit-0"));
+    expect(got.find((c) => c.type === "flash_control")).toMatchObject({ section: "Depth of Field", ensure: true });
+    expect(got.reduce(reduce, s0).nodes.some((n) => n.id === "dof")).toBe(true);
+  });
+});
+
+describe("Adjust by Key and the tour", () => {
+  it("the keyboard's letters go to the sections the panel lists, in its order", () => {
+    const s = fresh();
+    expect(navSections(s).map((g) => g.section)).toEqual(["Source", "Color", "Exposure"]);
+    expect(navSections(s).some((g) => g.section === "Grain")).toBe(false);
+    const added = run(s, { type: "add_section", title: "Grain" });
+    const groups = navSections(added).map((g) => g.section);
+    expect(groups).toContain("Grain");
+    expect(groups).toEqual(visibleSections(added).map((x) => x.title).filter((t) => groups.includes(t)));
+    // Deleted, its letter goes with it.
+    const gone = run(added, { type: "delete_section", title: "Grain", ids: ["grain"] });
+    expect(navSections(gone).some((g) => g.section === "Grain")).toBe(false);
+    // An off section that is listed keeps its one target, the switch.
+    const off = run(added, { type: "set_category", title: "Grain", on: false });
+    expect(navSections(off).find((g) => g.section === "Grain")!.targets.map((t) => t.kind)).toEqual(["switch"]);
+  });
+
+  it("a tour stop for a section the photograph does not hold points at Add, and never edits", () => {
+    const stop = TOUR_STOPS.find((x) => x.id === "section.grain")!;
+    const s = fresh();
+    expect(stop.target(s, {} as never)).toEqual(['[data-testid="section-add"]']);
+    expect(stop.open!(s)).toEqual([]);
+    expect(stop.way!(s)).toMatch(/Add/);
+    expect(stop.done.kind === "state" && stop.done.test(s, s, {} as never)).toBe(false);
+    // Once it is there, the stop is the section's own header.
+    const added = run(s, { type: "add_section", title: "Grain" });
+    expect(stop.target(added, {} as never)).toEqual(['[data-testid="collapse-grain"]', '[data-section="Grain"]']);
+    expect(stop.open!(added)).toEqual([{ type: "open_section", title: "Grain" }]);
+    expect(stop.done.kind === "state" && stop.done.test(added, s, {} as never)).toBe(true);
+    // Its controls are stops only while it is there.
+    const dial = TOUR_STOPS.find((x) => x.id === "control.grain.intensity")!;
+    expect(dial.present!(s)).toBe(false);
+    expect(dial.present!(added)).toBe(true);
+  });
+});
+
+describe("a Develop layer starts with no sections", () => {
+  const layered = () => run(fresh(), { type: "add_layer", maskType: "brush" });
+
+  it("a new layer lists none of the layer's sections, and builds no tool node", () => {
+    const s = layered();
+    const layer = layersOf(s)[0];
+    expect(s.activeLayer).toBe(layer.id);
+    // The layer is its mask and its own adjustment node, off and neutral.
+    expect(s.nodes.filter((n) => n.id.startsWith("layer_1_")).map((n) => n.id).sort()).toEqual(["layer_1_adj", "layer_1_mask"]);
+    expect(node(s, layer.id)!.enabled).toBe(false);
+    expect(layerExposureListed(node(s, layer.id))).toBe(false);
+    // Only what belongs to the whole photograph is listed.
+    expect(panelEntries(s).entries.every((e) => e.kind === "section" && !e.sec.layerTool)).toBe(true);
+    expect(titles(s)).toEqual(["Source"]);
+    render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
+    expect(listed()).toEqual(["Source"]);
+    expect(screen.getByTestId("layer-sections-empty")).toBeInTheDocument();
+    for (const absent of ["exposure", "color", "curves", "detail"]) expect(screen.queryByTestId(`toggle-${absent}`), absent).toBeNull();
+  });
+
+  it("Add puts a section on the layer: its own copy, behind the mask, switched on, and Base is untouched", () => {
+    const box = panel(layered());
+    fireEvent.click(screen.getByTestId("section-add"));
+    // A section that belongs to the whole photograph is not offered to a layer.
+    expect(screen.getByTestId("section-add-geometry")).toBeDisabled();
+    expect(screen.getByTestId("section-add-geometry").getAttribute("data-state")).toBe("base");
+    fireEvent.click(screen.getByTestId("section-add-curves"));
+    const copy = node(box.s, "layer_1_curves")!;
+    expect(copy.enabled).toBe(true);
+    expect(box.s.wires.some((w) => w.from === "layer_1_mask" && w.to === copy.id && w.toPort === "mask")).toBe(true);
+    expect(chain(box.s)).toContain("layer_1_curves");
+    expect(node(box.s, "curves")).toBeUndefined();
+    expect(listed()).toEqual(["Source", "Curves"]);
+    expect(screen.getByTestId("scope-curves").getAttribute("data-scope")).toBe("layer");
+    expect(screen.queryByTestId("layer-sections-empty")).toBeNull();
+    // Base still lists what Base holds.
+    const base = run(box.s, { type: "set_active_layer", id: null });
+    expect(titles(base)).toEqual(["Source", "Color", "Exposure"]);
+  });
+
+  it("Exposure on a layer is the layer's own node: added it is listed, off it stays, deleted it is as the layer was born", () => {
+    const s0 = layered();
+    const id = s0.activeLayer!;
+    const added = run(s0, { type: "add_section", title: "Exposure", layerTool: "adj" });
+    expect(node(added, id)).toMatchObject({ enabled: true, listed: true });
+    expect(titles(added)).toEqual(["Source", "Exposure"]);
+    expect(added.undoStack.length).toBe(s0.undoStack.length + 1);
+    // Switched off at neutral it is still the layer's section.
+    const off = run(added, { type: "set_enabled", id, enabled: false });
+    expect(titles(off)).toContain("Exposure");
+    // Deleted: the node stays (it is the layer), off, neutral, unlisted.
+    const moved = run(added, { type: "set_param", id, param: "exposure", value: 0.7 });
+    const cmd = sectionDeleteCommand(moved, panelEntries(moved).entries.find((e) => e.title === "Exposure")!)!;
+    const gone = run(moved, cmd);
+    expect(node(gone, id)).toBeDefined();
+    expect(node(gone, id)!.enabled).toBe(false);
+    expect(node(gone, id)!.params.exposure).toBe(0);
+    expect(node(gone, id)!.listed).toBeUndefined();
+    expect(layersOf(gone)).toHaveLength(1);
+    expect(titles(gone)).toEqual(["Source"]);
+    expect(run(gone, { type: "undo" }).nodes.find((n) => n.id === id)!.params.exposure).toBe(0.7);
+  });
+
+  it("a layer made before this, with its exposure on or moved, lists Exposure", () => {
+    const s0 = layered();
+    const id = s0.activeLayer!;
+    const edit = (patch: Partial<NodeCard>): State => ({ ...s0, nodes: s0.nodes.map((n) => (n.id === id ? { ...n, ...patch } : n)) });
+    expect(titles(edit({ enabled: true }))).toContain("Exposure");
+    expect(titles(edit({ params: { ...node(s0, id)!.params, shadows: 20 } }))).toContain("Exposure");
+    expect(titles(edit({}))).not.toContain("Exposure");
+  });
+
+  it("deleting a layer's section takes its copy out and closes the layer's chain", () => {
+    const s = run(layered(), { type: "add_section", title: "Curves", layerTool: "curves" }, { type: "add_section", title: "Grain", layerTool: "grain" });
+    expect(titles(s)).toEqual(["Source", "Curves", "Grain"]);
+    const gone = run(s, sectionDeleteCommand(s, panelEntries(s).entries.find((e) => e.title === "Curves")!)!);
+    expect(node(gone, "layer_1_curves")).toBeUndefined();
+    expect(node(gone, "layer_1_grain")).toBeDefined();
+    expect(chain(gone)).toContain("layer_1_grain");
+    expect(chain(gone)[0]).toBe("src");
+    expect(gone.wires.every((w) => node(gone, w.from) && node(gone, w.to))).toBe(true);
+  });
+
+  it("a layer can be added to a photograph whose Exposure was deleted", () => {
+    const s = run(fresh(), { type: "delete_section", title: "Exposure", ids: ["exposure"] }, { type: "add_layer", maskType: "brush" });
+    expect(layersOf(s)).toHaveLength(1);
+    expect(chain(s)).toEqual(["src", "stdcolor", "layer_1_adj", "profile", "output"]);
+  });
+
+  it("a section the layer does not hold can still be reached: a write to its seat builds the copy", () => {
+    const s0 = layered();
+    const seat = toolNode(s0, "curves")!;
+    expect(seat.id).toBe("layer_1_curves");
+    expect(sectionPresent(s0, sec("Curves"))).toBe(false);
+    const s = run(s0, { type: "set_enabled", id: seat.id, enabled: true });
+    expect(sectionPresent(s, sec("Curves"))).toBe(true);
+  });
+});

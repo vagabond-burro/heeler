@@ -34,7 +34,7 @@ const GROUPS = [
   { title: "Skin Softening", id: "skin", param: "strength", start: 50 },
 ] as const;
 
-describe("a tool group section before its group exists", () => {
+describe("a tool group section and its group", () => {
   it("every on-demand section has a node to draw its controls from", () => {
     const real = freshPhoto();
     const s: State = { ...real, nodes: [...real.nodes, ...previewNodes(real.nodes)] };
@@ -46,9 +46,15 @@ describe("a tool group section before its group exists", () => {
   });
 
   for (const g of GROUPS) {
-    it(`${g.title} shows its sliders at a fresh group's values with nothing built`, () => {
-      const s = reduce(freshPhoto(), { type: "open_section", title: g.title });
-      expect(node(s, g.id)).toBeUndefined();
+    it(`${g.title} is not listed until it is added, and then shows its sliders at a fresh group's values`, () => {
+      const before = freshPhoto();
+      expect(node(before, g.id)).toBeUndefined();
+      const first = render(<SimplePanel state={before} dispatch={(() => {}) as never} />);
+      expect(document.querySelector(`[data-section="${g.title}"]`)).toBeNull();
+      first.unmount();
+      const s = reduce(before, { type: "add_section", title: g.title });
+      expect(node(s, g.id)!.isGroup).toBe(true);
+      expect(s.sectionsClosed).not.toContain(g.title);
       render(<SimplePanel state={s} dispatch={(() => {}) as never} />);
       const section = document.querySelector(`[data-section="${g.title}"]`) as HTMLElement;
       const sec = SECTIONS.find((x) => x.title === g.title)!;
@@ -57,34 +63,33 @@ describe("a tool group section before its group exists", () => {
       }
       const track = within(within(section).getByTestId(`slider-${g.param}`)).getByRole("slider");
       expect(Number(track.getAttribute("aria-valuenow"))).toBe(g.start);
-      // Off until something is said, like every other on-demand section.
-      expect(within(section).getByRole("switch").getAttribute("aria-checked")).toBe("false");
+      // Added means switched on.
+      expect(within(section).getByRole("switch").getAttribute("aria-checked")).toBe("true");
     });
 
-    it(`${g.title}: the first move builds the group with that value, switched on, as one undo step`, () => {
-      let s = reduce(freshPhoto(), { type: "open_section", title: g.title });
-      const before = s;
-      const dispatch = (c: Command) => (s = reduce(s, c));
-      render(<SimplePanel state={s} dispatch={dispatch as never} />);
-      const section = document.querySelector(`[data-section="${g.title}"]`) as HTMLElement;
-      fireEvent.keyDown(within(within(section).getByTestId(`slider-${g.param}`)).getByRole("slider"), { key: "ArrowRight" });
+    it(`${g.title}: Add builds the group the switch builds, switched on, as one undo step`, () => {
+      const before = freshPhoto();
+      let s = reduce(before, { type: "add_section", title: g.title });
       const built = node(s, g.id)!;
       expect(built).toBeDefined();
       expect(built.isGroup).toBe(true);
       expect(built.tool).toBe(g.id);
       expect(built.enabled).toBe(true);
-      expect(built.params[g.param]).toBe(g.start + 1);
+      expect(built.params[g.param]).toBe(g.start);
       expect(s.undoStack.length).toBe(before.undoStack.length + 1);
-      // The group built by the move is the group the switch builds, with
-      // the same move made on it: dials, members and wiring.
-      const bySwitch = [
-        { type: "set_category", title: g.title, on: true },
-        { type: "set_param", id: g.id, param: g.param, value: g.start + 1 },
-      ].reduce((acc, c) => reduce(acc, c as Command), before);
+      // The same group the switch's own build makes: dials, members and
+      // wiring.
+      const bySwitch = reduce(before, { type: "set_category", title: g.title, on: true });
       expect(built).toEqual(node(bySwitch, g.id));
       expect(s.wires).toEqual(bySwitch.wires);
-      // One undo takes both the build and the move back.
-      s = reduce(s, { type: "undo" });
+      // A move on it is the group's own.
+      const dispatch = (c: Command) => (s = reduce(s, c));
+      render(<SimplePanel state={s} dispatch={dispatch as never} />);
+      const section = document.querySelector(`[data-section="${g.title}"]`) as HTMLElement;
+      fireEvent.keyDown(within(within(section).getByTestId(`slider-${g.param}`)).getByRole("slider"), { key: "ArrowRight" });
+      expect(node(s, g.id)!.params[g.param]).toBe(g.start + 1);
+      // Two undos take the move and then the section back.
+      s = reduce(reduce(s, { type: "undo" }), { type: "undo" });
       expect(node(s, g.id)).toBeUndefined();
       expect(s.nodes).toEqual(before.nodes);
       expect(s.wires).toEqual(before.wires);
@@ -113,8 +118,8 @@ describe("a tool group section before its group exists", () => {
     expect(node(s, "sharpening")).toBeUndefined();
   });
 
-  it("choosing the recipe before the group exists builds it in that mode, switched on, as one undo step", () => {
-    let s = reduce(freshPhoto(), { type: "open_section", title: "Sharpening" });
+  it("choosing the recipe on an added Sharpening sets its mode, as one undo step", () => {
+    let s = reduce(freshPhoto(), { type: "add_section", title: "Sharpening" });
     const before = s;
     render(<SimplePanel state={s} dispatch={((c: Command) => (s = reduce(s, c))) as never} />);
     fireEvent.click(screen.getByTestId("sharpen-mode-hipass"));

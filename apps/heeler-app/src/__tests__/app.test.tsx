@@ -9,6 +9,7 @@ import { initialState } from "../data";
 import { CanvasMode } from "../ui/canvas";
 import { NodeEditor } from "../ui/graph";
 import { choose, chooseWith, menuRows, menuValue } from "./menuhelp";
+import { addSection } from "./addsection";
 
 async function toGraphMode(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("tablist", { name: /workspace mode/i }).children[1]);
@@ -1083,9 +1084,9 @@ describe("Heeler UI", () => {
           .getAttribute("data-testid");
       const before = activeId();
 
-      // Color Wheels is off by default and so is not in the photograph at
-      // all until it is switched on, which is what this click does.
-      await user.click(screen.getByTestId("toggle-color-wheels"));
+      // Color Wheels is not in the photograph at all until it is added,
+      // which puts it in switched on.
+      addSection("Color Wheels");
       const wheel = screen.getByTestId("wheel-midtones");
       fireEvent.keyDown(wheel, { key: "ArrowUp" });
       fireEvent.keyDown(wheel, { key: "ArrowRight" });
@@ -2863,6 +2864,8 @@ describe("Heeler UI", () => {
     // A glyph, not a word, since the Export box took its place beside
     // the switch (2026-10-03); the words are its name and its hint.
     await user.click(screen.getByTestId("add-layer-range"));
+    // A layer starts with no sections: these three are added to it.
+    for (const title of ["Curves", "Color", "Detail"]) addSection(title);
     for (const id of ["scope-curves", "scope-color", "scope-detail"]) {
       expect(screen.getByTestId(id)).toHaveAttribute("data-scope", "layer");
       expect(screen.getByTestId(id)).toHaveAccessibleName("Edits the selected layer");
@@ -2879,6 +2882,7 @@ describe("Heeler UI", () => {
     render(<App />);
     openAllSections();
     await user.click(screen.getByTestId("add-layer-range"));
+    addSection("Levels");
     const gamma = within(screen.getByTestId("slider-gamma")).getByRole("slider");
     gamma.focus();
     for (let i = 0; i < 3; i++) fireEvent.keyDown(gamma, { key: "ArrowRight" });
@@ -3087,6 +3091,7 @@ describe("Heeler UI", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByTestId("thumb-4869"));
+    addSection("Grid Warp");
     const collapse = screen.getByTestId("collapse-grid-warp");
     if (collapse.getAttribute("data-open") !== "true") fireEvent.click(collapse);
     // The section's own chip arms the tool; the header has no warp buttons.
@@ -3112,6 +3117,7 @@ describe("Heeler UI", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByTestId("thumb-4869"));
+    addSection("Shape Warp");
     const collapse = screen.getByTestId("collapse-shape-warp");
     if (collapse.getAttribute("data-open") !== "true") fireEvent.click(collapse);
     fireEvent.click(screen.getByTestId("shapewarp-add"));
@@ -3120,17 +3126,24 @@ describe("Heeler UI", () => {
     expect(screen.getByTestId("shapewarp-tool")).toHaveTextContent("Done");
     const overlay = screen.getByTestId("shapewarp-overlay");
     expect(overlay).toHaveAttribute("data-live", "false");
-    const wheel = screen.getAllByTestId("gridwarp-turn")[1];
+    // Shape Warp's own wheel: the last, whether or not Grid Warp is in
+    // the photograph with one of its own above it.
+    const wheels = screen.getAllByTestId("gridwarp-turn");
+    const wheel = wheels[wheels.length - 1];
     wheel.getBoundingClientRect = () => ({ left: 0, top: 0, right: 44, bottom: 44, width: 44, height: 44, x: 0, y: 0, toJSON() {} }) as DOMRect;
     fireEvent.mouseDown(wheel, { button: 0, clientX: 44, clientY: 22 });
     fireEvent.mouseMove(document, { buttons: 1, clientX: 22, clientY: 44 });
-    expect(screen.getAllByTestId("gridwarp-turn-readout")[1].textContent).toBe("90°");
+    const readout = () => {
+      const all = screen.getAllByTestId("gridwarp-turn-readout");
+      return all[all.length - 1].textContent;
+    };
+    expect(readout()).toBe("90°");
     // A twist moves the picture, not the ring, so the proof is the
     // live list reaching the viewer's overlay mid-drag.
     expect(screen.getByTestId("shapewarp-overlay")).toHaveAttribute("data-live", "true");
     fireEvent.mouseUp(document, { clientX: 22, clientY: 44 });
     expect(screen.getByTestId("shapewarp-overlay")).toHaveAttribute("data-live", "false");
-    expect(screen.getAllByTestId("gridwarp-turn-readout")[1].textContent).toBe("0°");
+    expect(readout()).toBe("0°");
   });
 
   it("linear masks place interactively in the viewport", async () => {
@@ -3531,7 +3544,10 @@ describe("Heeler UI", () => {
     expect(screen.getByTestId("layer-row-layer_1_adj")).toBeInTheDocument();
     expect(screen.getByTestId("layer-mask-controls")).toBeInTheDocument();
     expect(screen.getByTestId("slider-luma_low")).toBeInTheDocument();
-    // Exposure sliders now edit the layer's own node (fresh zeros).
+    // The layer starts with no sections; Exposure added to it edits the
+    // layer's own node (fresh zeros).
+    expect(screen.queryByTestId("slider-exposure")).not.toBeInTheDocument();
+    addSection("Exposure");
     expect(exposure().getAttribute("aria-valuenow")).toBe("0");
     fireEvent.keyDown(exposure(), { key: "ArrowRight" });
     expect(Number(exposure().getAttribute("aria-valuenow"))).toBeGreaterThan(0);

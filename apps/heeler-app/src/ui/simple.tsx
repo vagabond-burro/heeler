@@ -54,6 +54,7 @@ import { hexToRgb255 } from "./colorfieldparts";
 import React, { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColorSetsBlock } from "./colorsets";
+import { AddSectionList, OtherNodes, PlainSection } from "./plainsection";
 import { panePropsEqual } from "./viewmemo";
 import type { Command, NodeCard, State } from "../state";
 import { NEUTRAL_PARAMS, BRUSH_TIPS, availableMaskTypes, PANEL_TABS, RADIAL_SHAPES, RANGE_PRESETS, SELECT_METHODS, SELECT_OPS, SHAPE_AMOUNT_LABEL, TEXTURED_TIPS, activeSelectionMask, layersOf, hardRange, paramRange, clampBlurStrength, toolNode, detailEqViewOn, visiblePanelTabs, sectionExportId, artLayers, artMaskOf } from "../state";
@@ -123,7 +124,7 @@ import { polishDevelopMask } from "../polishdoor";
 import { maskOfLayer } from "../layerids";
 import { MenuField } from "./menufield";
 import { SuggestField } from "./suggestfield";
-import { DETAIL_EFFECTS, DETAIL_EQ_BANDS, DETAIL_EQ_PARAMS, DETAIL_WEIGHTS, MASK_ROWS, ROW_TIPS, SECTIONS, SECTION_BLURBS, SOURCE_ROWS, type SectionSpec, buildFor, sectionHasWidget, hiddenSectionCount, navSections, paramDefault, powerOnSection, previewNodes, sectionExportCommand, sectionExportLayer, sectionExportOffered, sectionHidden, sectionIsOn, sectionNodeIds, sectionPinHint, sliderHint, visibleSections } from "./simpledata";
+import { DETAIL_EFFECTS, DETAIL_EQ_BANDS, DETAIL_EQ_PARAMS, DETAIL_WEIGHTS, MASK_ROWS, ROW_TIPS, SECTION_BLURBS, SOURCE_ROWS, type SectionSpec, buildFor, sectionHasWidget, navSections, addChoices, panelEntries, sectionDeleteCommand, paramDefault, powerOnSection, previewNodes, sectionExportCommand, sectionExportLayer, sectionExportOffered, sectionIsOn, sectionNodeIds, sliderHint } from "./simpledata";
 
 /** Width of the tab context menu, shared by its style and its placement so
  * the two cannot disagree about how much room it needs. */
@@ -4373,12 +4374,13 @@ headers keep between reset and switch.*/}
   );
 }
 
-/** The section header's right-click menu: Pin to top or Unpin. Fixed
- * and clamped in the zoomed panel the way the layer menu is. */
+/** The section header's right-click menu: Delete, and inside a link the
+ * override. Fixed and clamped in the zoomed panel the way the layer menu
+ * is. */
 function SectionMenu({
   at,
   title,
-  pinned,
+  remove,
   menuRef,
   dispatch,
   onClose,
@@ -4386,7 +4388,9 @@ function SectionMenu({
 }: {
   at: { x: number; y: number };
   title: string;
-  pinned: boolean;
+  /** the command that takes the section out of the photograph, or null
+   * for the one that cannot be (Source) */
+  remove: Command | null;
   menuRef: React.RefObject<HTMLDivElement>;
   dispatch: D;
   onClose: () => void;
@@ -4409,15 +4413,17 @@ function SectionMenu({
     >
       <div className="hd">{title.toUpperCase()}</div>
       <div className="sep" />
-      <div data-hint={sectionPinHint(pinned)}>
+      {/* The hint rides the wrapper: a disabled button takes no hover. */}
+      <div data-hint={remove ? `Takes ${title} out of this photograph: its node leaves the graph, and its settings with it. Undo brings it back; the switch turns it off and keeps it` : "A photograph is its source: this section cannot be deleted"}>
         <button
-          data-testid="section-menu-pin"
+          data-testid="section-menu-delete"
+          disabled={!remove}
           onClick={() => {
-            dispatch({ type: "toggle_pinned_section", title });
+            if (remove) dispatch(remove);
             onClose();
           }}
         >
-          {pinned ? "Unpin" : "Pin to top"}
+          Delete
         </button>
       </div>
       {override && (
@@ -4531,6 +4537,7 @@ export function SectionExportTick({
 
 function AdjustBody({
   state,
+  real,
   dispatch,
   frame,
   engine,
@@ -4538,6 +4545,9 @@ function AdjustBody({
   width,
 }: {
   state: State;
+  /** the photograph's own graph, without the panel's stand-ins: what
+   * the panel lists is read from this */
+  real: State;
   dispatch: D;
   frame?: string | null;
   engine?: boolean;
@@ -4548,8 +4558,9 @@ function AdjustBody({
   // The section header's right-click menu, and the list as filtered.
   const [sectionMenu, setSectionMenu] = useState<{ x: number; y: number; title: string } | null>(null);
   const sectionMenuRef = useDismiss<HTMLDivElement>(sectionMenu !== null, () => setSectionMenu(null));
-  const pinnedTitles = state.prefs.pinnedSections;
-  const { sections: listed, pinnedCount } = visibleSections(state);
+  // What the graph holds, in the order it runs.
+  const { entries, others } = panelEntries(real);
+  const [addOpen, setAddOpen] = useState(false);
   // Inside a link, sections and dials can be overridden for this photo.
   const linked = linkedWith(state, state.activeImage).length > 0;
   const [paramMenu, setParamMenu] = useState<{ x: number; y: number; nodeId: string; param: string; label: string } | null>(null);
@@ -4597,50 +4608,30 @@ function AdjustBody({
             }
           />
         )}
-        {/* All, Pinned, On (the owner, with a tester: "pinning sections. That way
-a user could filter for the sections they use the most"). Pins come
-from the header's right-click menu, so the headers stay as they are;
-On needs no setup at all.*/}
+        {/* Add, where the filter was: the panel lists what the
+graph holds, and this is how a section gets into it.*/}
         <div
-          data-testid="section-filter"
+          data-testid="section-bar"
           role="group"
-          aria-label="Which sections to list"
+          aria-label="Sections"
           style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px 4px" }}
         >
-          {(
-            [
-              ["all", "All", "Every section, the pinned ones first"],
-              ["pinned", pinnedTitles.length ? `Pinned ${pinnedTitles.length}` : "Pinned", "Only the sections you pinned; right-click a section's header to pin it"],
-              ["on", "On", "Only the sections switched on for this photograph"],
-            ] as const
-          ).map(([id, label, hint]) => (
-            <button
-              key={id}
-              className="chip"
-              data-testid={`section-filter-${id}`}
-              data-active={state.sectionFilter === id}
-              aria-pressed={state.sectionFilter === id}
-              data-hint={hint}
-              style={{ fontSize: 9, padding: "1px 8px" }}
-              onClick={() => dispatch({ type: "set_section_filter", filter: id })}
-            >
-              {label}
-            </button>
-          ))}
-          {/* Sections taken out in Preferences: the count, and the way to the
-list, so a look this photograph carries is never a mystery
-(2026-09-20).*/}
-          {hiddenSectionCount(state) > 0 && (
-            <button
-              className="chip"
-              data-testid="section-filter-hidden"
-              data-hint="Sections hidden in Preferences > Interface > Adjustment sections; their edits still render. Click to open the list"
-              style={{ fontSize: 11, padding: "1px 8px", color: "var(--text-faint)" }}
-              onClick={() => dispatch({ type: "open_prefs", landing: "adjust-sections" })}
-            >
-              {hiddenSectionCount(state)} hidden
-            </button>
-          )}
+          <button
+            className="chip"
+            data-testid="section-add"
+            data-active={addOpen || undefined}
+            aria-haspopup="dialog"
+            aria-expanded={addOpen}
+            data-hint={
+              real.activeLayer
+                ? "Add a section to the selected layer: it goes into the graph behind the layer's mask, switched on"
+                : "Add a section to this photograph: it goes into the graph at its place in the chain, switched on"
+            }
+            style={{ fontSize: 11, padding: "1px 10px" }}
+            onClick={() => setAddOpen((open) => !open)}
+          >
+            + Add
+          </button>
           {/* Find a Control, where the sections are (2026-09-09): the Help
 menu's search, one glass away from the list it searches.*/}
           <button
@@ -4659,22 +4650,25 @@ menu's search, one glass away from the list it searches.*/}
             </svg>
           </button>
         </div>
-        {listed.length === 0 && (
-          <div data-testid="section-filter-empty" style={{ padding: "10px 12px 14px", fontSize: 10, color: "var(--text-ghost)", lineHeight: 1.6 }}>
-            {state.sectionFilter === "pinned"
-              ? "No pinned sections yet. Right-click a section's header and choose Pin to top."
-              : "Nothing is switched on for this photograph."}
+        {addOpen && <AddSectionList choices={addChoices(real)} onLayer={!!real.activeLayer} dispatch={dispatch} onClose={() => setAddOpen(false)} />}
+        {/* A layer starts with no sections of its own: say so, and where
+            they come from, rather than show a list that looks like the
+            photograph's. */}
+        {real.activeLayer && !entries.some((e) => e.kind === "section" && e.sec.layerTool) && (
+          <div data-testid="layer-sections-empty" style={{ padding: "8px 12px 10px", fontSize: 11, color: "var(--text-faint)", lineHeight: 1.5 }}>
+            This layer has no adjustments yet. Add puts one behind its mask.
           </div>
         )}
         {sectionMenu && (() => {
-          const sec = SECTIONS.find((x) => x.title === sectionMenu.title);
-          const ids = sec ? sectionNodeIds(state, sec) : [];
+          const entry = entries.find((x) => x.title === sectionMenu.title);
+          const sec = entry?.kind === "section" ? entry.sec : undefined;
+          const ids = sec ? sectionNodeIds(state, sec) : entry?.kind === "node" ? [entry.node.id] : [];
           const keys = ids.map((id) => `node:${id}`);
           return (
             <SectionMenu
               at={sectionMenu}
               title={sectionMenu.title}
-              pinned={pinnedTitles.includes(sectionMenu.title)}
+              remove={entry ? sectionDeleteCommand(real, entry) : null}
               menuRef={sectionMenuRef}
               dispatch={dispatch}
               onClose={() => setSectionMenu(null)}
@@ -4692,7 +4686,23 @@ menu's search, one glass away from the list it searches.*/}
             onClose={() => setParamMenu(null)}
           />
         )}
-        {listed.map((sec, index) => {
+        {entries.map((entry) => {
+          if (entry.kind === "colorsets") return <ColorSetsBlock key={entry.title} state={state} dispatch={dispatch} width={width} />;
+          if (entry.kind === "node") {
+            return (
+              <PlainSection
+                key={entry.node.id}
+                title={entry.title}
+                node={entry.node}
+                state={state}
+                dispatch={dispatch}
+                width={width}
+                frame={frame}
+                onMenu={(at) => setSectionMenu({ ...at, title: entry.title })}
+              />
+            );
+          }
+          const sec = entry.sec;
           const node = sec.node(state);
           // A recipe's nodes do not exist until it is switched on, so it
           // draws as a title and a switch until they do. Making `node`
@@ -4708,25 +4718,18 @@ menu's search, one glass away from the list it searches.*/}
           const sectionHint =
             state.keynav?.mode === "sections"
               ? (() => {
-                  const groups = navSections(state);
+                  const groups = navSections(real);
                   const at = groups.findIndex((g) => g.section === sec.title);
                   return at < 0
                     ? undefined
                     : assignHints(groups.map((g) => g.section))[at];
                 })()
               : undefined;
-          // The Color Sets block rides directly below Recolor (2026-09-07: "put Recolor on
-          // top of Color Sets"). The csetN pairs still splice into the chain after the
-          // bend; the panel order is the reading order, not the chain's. And the Lens
-          // Character block below Depth of Field: a menu over the optical sections, no node
-          // of its own.
+          // The Color Sets block is an entry of its own (panelEntries seats it below
+          // Recolor). The Lens Character block rides below Depth of Field: a menu over
+          // the optical sections, no node of its own.
           const withSets = (el: React.ReactNode) =>
-            sec.title === "Recolor" ? (
-              <React.Fragment key={`${sec.title}-run`}>
-                {el}
-                <ColorSetsBlock state={state} dispatch={dispatch} width={width} />
-              </React.Fragment>
-            ) : sec.title === "Depth of Field" ? (
+            sec.title === "Depth of Field" ? (
               <React.Fragment key={`${sec.title}-run`}>
                 {el}
                 <LensCharacterBlock state={state} dispatch={dispatch} />
@@ -4780,14 +4783,6 @@ menu's search, one glass away from the list it searches.*/}
                   : {}),
               }}
             >
-              {/* The seam between the pinned group and the rest: a kicker
-                  over the first pinned section, a heavier line under the
-                  last, so the two lists read as two lists. */}
-              {index === 0 && pinnedCount > 0 && state.sectionFilter !== "pinned" && (
-                <div className="kicker" data-testid="pinned-kicker" style={{ fontSize: 8, color: "var(--accent)", padding: "6px 12px 0" }}>
-                  PINNED
-                </div>
-              )}
               <div
                 data-testid={`section-header-${slug}`}
                 onContextMenu={(e) => {
@@ -4797,9 +4792,6 @@ menu's search, one glass away from the list it searches.*/}
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  ...(index === pinnedCount - 1 && pinnedCount > 0 && state.sectionFilter !== "pinned" && index < listed.length - 1
-                    ? { boxShadow: "0 1px 0 var(--line-hard)" }
-                    : {}),
                   // 10 rather than 8, +25% : the header's controls are all glyphs now,
                   // and glyphs need the air that words used to carry with them. The gap
                   // is the ONLY spacing in this row, so pop-out to reset and reset to
@@ -4824,12 +4816,10 @@ small thing to hit.*/}
                   // after it. The plain click is the chevron's own promise, so it is
                   // not spelled out: the status row is one line, and the gestures only
                   // fit beside the summary without it.
-                  data-hint={`${SECTION_BLURBS[sec.title] ?? sec.title} · ${modLabel("alt")} all · ${modLabel("alt")}${isMac() ? "" : "+"}${modLabel("shift")} same state · ${modLabel("ctrl")} ${state.prefs.pinnedSections.includes(sec.title) ? "unpin" : "pin"}`}
+                  data-hint={`${SECTION_BLURBS[sec.title] ?? sec.title} · ${modLabel("alt")} all · ${modLabel("alt")}${isMac() ? "" : "+"}${modLabel("shift")} same state`}
                   onClick={(e) => {
-                    if (isMac() ? e.metaKey : e.ctrlKey) {
-                      dispatch({ type: "toggle_pinned_section", title: sec.title });
-                    } else if (e.altKey) {
-                      const titles = SECTIONS.filter((other) => !sectionHidden(state, other) && (!e.shiftKey || sectionIsOn(state, other) === sectionIsOn(state, sec))).map((other) => other.title);
+                    if (e.altKey) {
+                      const titles = entries.filter((other) => other.kind !== "section" || !e.shiftKey || sectionIsOn(state, other.sec) === sectionIsOn(state, sec)).map((other) => other.title);
                       dispatch({ type: closed ? "open_sections" : "close_sections", titles });
                     } else {
                       dispatch({ type: "toggle_section", title: sec.title });
@@ -4878,17 +4868,6 @@ small thing to hit.*/}
                     />
                   )}
                   {sec.title}
-                  {pinnedTitles.includes(sec.title) && (
-                    <svg
-                      data-testid={`pinned-${slug}`}
-                      aria-label="Pinned"
-                      width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
-                      style={{ marginLeft: 7, verticalAlign: "-1px", color: "var(--text-ghost)" }}
-                    >
-                      <path d="M9 4h6l-1 6 3 3v2H7v-2l3-3z" />
-                      <path d="M12 15v6" />
-                    </svg>
-                  )}
                 </div>
                 </button>
                 {/* Curves, Color Wheels and Color Bend open in windows of their own:
@@ -6100,6 +6079,7 @@ half-filled circle for black and white.*/}
             </div>,
           );
         })}
+        <OtherNodes nodes={others} dispatch={dispatch} />
       </div>
   );
 }
@@ -6235,6 +6215,7 @@ function SimplePanelImpl({
       {tabs.some((t) => t.id === "adjust") && (
         <AdjustBody
           state={state}
+          real={realState}
           dispatch={dispatch}
           frame={frame}
           engine={engine}

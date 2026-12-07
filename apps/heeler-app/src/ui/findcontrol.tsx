@@ -11,7 +11,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { COMMANDS } from "../hotkeys";
 import { runCommand } from "../commands";
 import type { Command, State } from "../state";
-import { ROW_TIPS, SECTIONS, SECTION_BLURBS, sectionHidden } from "./simpledata";
+import { ROW_TIPS, SECTIONS, SECTION_BLURBS } from "./simpledata";
 
 type D = React.Dispatch<Command>;
 
@@ -23,7 +23,7 @@ type Hit = {
   /** what it does, when we know */
   tip?: string;
   go: (dispatch: D, state: State) => void;
-  /** Off the list for this state (a section hidden in Preferences). */
+  /** Off the list for this state. */
   hidden?: (state: State) => boolean;
 };
 
@@ -43,26 +43,25 @@ function buildIndex(): Hit[] {
     hits.push({
       name: sec.title,
       place: "Adjustments",
-      // A section hidden in Preferences is not on offer: a hit that
-      // opens nothing is worse than no hit.
-      hidden: (state) => sectionHidden(state, sec),
+      // Every section is on offer, in the photograph or not: the
+      // landing adds the one it does not hold (flash_control), as Add
+      // would.
       tip: SECTION_BLURBS[sec.title],
       go: (d) => {
         d({ type: "set_panel_tab", tab: "adjust" });
+        d({ type: "flash_control", section: sec.title, param: null, ensure: true, layerTool: sec.layerTool });
         d({ type: "open_section", title: sec.title });
-        d({ type: "flash_control", section: sec.title, param: null });
       },
     });
     for (const row of sec.rows) {
       hits.push({
         name: row.label,
         place: `Adjustments · ${sec.title}`,
-        hidden: (state) => sectionHidden(state, sec),
         tip: ROW_TIPS[`${sec.title}|${row.label}`],
         go: (d) => {
           d({ type: "set_panel_tab", tab: "adjust" });
+          d({ type: "flash_control", section: sec.title, param: row.param, ensure: true, layerTool: sec.layerTool });
           d({ type: "open_section", title: sec.title });
-          d({ type: "flash_control", section: sec.title, param: row.param });
         },
       });
     }
@@ -77,11 +76,10 @@ function buildIndex(): Hit[] {
     hits.push({
       name,
       place: `Adjustments · ${section}`,
-      hidden: (state) => SECTIONS.some((sec) => sec.title === section && sectionHidden(state, sec)),
       go: (d) => {
         d({ type: "set_panel_tab", tab: "adjust" });
+        d({ type: "flash_control", section, param: null, ensure: true, layerTool: SECTIONS.find((sec) => sec.title === section)?.layerTool });
         d({ type: "open_section", title: section });
-        d({ type: "flash_control", section, param: null });
       },
     });
   }

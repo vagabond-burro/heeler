@@ -14,7 +14,7 @@ import { openPolish } from "./polishdoor";
 import { COMMANDS, type Scope } from "./hotkeys";
 import { selectPhotosBy } from "./photoselect";
 import { PHOTO_SELECT_COMMANDS } from "./photoselectlist";
-import { SECTIONS } from "./ui/simpledata";
+import { SECTIONS, panelEntries } from "./ui/simpledata";
 import { NAV_START } from "./keynav";
 import { BAKE_DIALOG_BACKUP_LINE, bakeBackupNotice } from "./bakedbackups";
 import { redo, undo } from "./libraryundo";
@@ -300,7 +300,13 @@ export function runCommand(
       return true;
     case "view.sections.expand":
     case "view.sections.collapse":
-      dispatch({ type: id === "view.sections.expand" ? "open_sections" : "close_sections", titles: SECTIONS.map((sec) => sec.title) });
+      // Every section there is, and the plain ones this photograph's
+      // graph adds (a node with no section of its own, the second of a
+      // kind), so the panel folds or opens whole.
+      dispatch({
+        type: id === "view.sections.expand" ? "open_sections" : "close_sections",
+        titles: [...new Set([...SECTIONS.map((sec) => sec.title), ...panelEntries(state).entries.map((entry) => entry.title)])],
+      });
       return true;
     case "view.browser":
       dispatch({ type: "toggle_browser" });
