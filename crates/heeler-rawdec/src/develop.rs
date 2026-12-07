@@ -54,8 +54,9 @@ pub struct Plan {
     /// None for the plan as made, whose `rgb_cam` is that matrix.
     pub srgb_cam: Option<[[f32; 3]; 3]>,
     pub flip: u8,
-    /// OpcodeList2's GainMaps, applied to the mosaic before the black is
-    /// taken off, and OpcodeList3's GainMaps and FixVignetteRadials,
+    /// OpcodeList2's GainMaps, applied to the mosaic (or a monochrome
+    /// frame) before the black is taken off and to a linear DNG's planes
+    /// after, and OpcodeList3's GainMaps and FixVignetteRadials,
     /// applied to each pixel between the highlights and the color matrix:
     /// the lens shading phones, drones and some cameras write.
     pub gains2: Vec<gain_map::GainMap>,
@@ -280,11 +281,16 @@ impl Plan {
         // its WhiteLevel (LibRaw's maximum is 65535).
         let white = if dng.compression == 34892 { 65535 } else { white_level(&dng)? };
         // A DNG's OpcodeList3 (lens shading), applied between the
-        // highlights and the matrix as on a mosaic's develop; its
-        // OpcodeList2 is left alone, as heeler-raw left it around LibRaw's.
+        // highlights and the matrix as on a mosaic's develop.
         let stage3 = if dng.is_dng() { gain_map::parse_list3(&dng.opcodes[2]) } else { Vec::new() };
+        // A linear DNG's OpcodeList2 GainMaps, applied to each plane once
+        // the black is off, before the brightest sample is found, where a
+        // mosaic's are applied. Left out, a gain the file requires is
+        // lost. A lossy DNG's list holds its curves (lossy_dng.rs), which
+        // decline any GainMap.
+        let gains2 = if linear && dng.is_dng() { gain_map::parse_list(&dng.opcodes[1]) } else { Vec::new() };
         // The black, one a channel, in `black` (black_cols 3).
-        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 1], [1, 2]], xtrans: None, black, black_rows: 1, black_cols: 3, white, cam_mul, rgb_cam, srgb_cam: None, flip: dng.flip(), gains2: Vec::new(), stage3, table_period: 1, four: None, dng })
+        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 1], [1, 2]], xtrans: None, black, black_rows: 1, black_cols: 3, white, cam_mul, rgb_cam, srgb_cam: None, flip: dng.flip(), gains2, stage3, table_period: 1, four: None, dng })
     }
 
     /// A mosaic of four colors (Dng::four_colors): LibRaw's pattern, its
@@ -356,9 +362,12 @@ impl Plan {
         let black: Vec<u32> = (0..br * bc).map(|k| dng.black[((k / bc + t) % br) * bc + (k % bc + l) % bc].round() as u32).collect();
         let white = white_level(&dng)?;
         let identity = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        // OpcodeList3 on the one plane, as on a mosaic's three.
+        // OpcodeList3 on the one plane, as on a mosaic's three, and
+        // OpcodeList2's GainMaps before the black comes off, as on a
+        // mosaic's sites.
         let stage3 = gain_map::parse_list3(&dng.opcodes[2]);
-        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 0], [0, 0]], xtrans: None, black, black_rows: br, black_cols: bc, white, cam_mul: [1.0; 4], rgb_cam: identity, srgb_cam: None, flip: dng.flip(), gains2: Vec::new(), stage3, table_period: 1, four: None, dng })
+        let gains2 = gain_map::parse_list(&dng.opcodes[1]);
+        Ok(Plan { top: t, left: l, width: r - l, height: b - t, pattern: [[0, 0], [0, 0]], xtrans: None, black, black_rows: br, black_cols: bc, white, cam_mul: [1.0; 4], rgb_cam: identity, srgb_cam: None, flip: dng.flip(), gains2, stage3, table_period: 1, four: None, dng })
     }
 
     /// The plan writing Rec. 2020 primaries rather than sRGB's, so a
@@ -470,10 +479,12 @@ impl Plan {
         PixelGains::scaled(&self.stage3, w as u32, h as u32, if self.mono() { 1 } else { 3 }, scale, full)
     }
 
-    /// What pixel_gains holds, without building it.
+    /// What pixel_gains holds, without building it, and beside it a
+    /// linear DNG's OpcodeList2 tables (gain_map::apply_planes).
     fn pixel_gains_bytes(&self, half: bool) -> usize {
         let (w, h) = self.stage3_size(half);
-        PixelGains::bytes(&self.stage3, w as u32, h as u32, if self.mono() { 1 } else { 3 })
+        let stage2 = if self.three() { gain_map::planes_bytes(&self.gains2, self.width as u32, self.height as u32, 3) } else { 0 };
+        PixelGains::bytes(&self.stage3, w as u32, h as u32, if self.mono() { 1 } else { 3 }).saturating_add(stage2)
     }
 
     /// Whether the unpack reads each piece's code stream across the cores
@@ -1739,6 +1750,11 @@ fn develop_three(bytes: &[u8], p: &Plan, opts: &Opts, stop: Option<&AtomicBool>,
             }
         });
     }
+    // Its OpcodeList2 GainMaps (Plan::three_colors), on the black-free
+    // samples.
+    if !p.gains2.is_empty() {
+        gain_map::apply_planes(&p.gains2, &mut rgb, p.width as u32, p.height as u32, 3);
+    }
     let unpacked = t0.elapsed().as_secs_f64();
     stopped(stop)?;
     let data_max = arq_max.unwrap_or_else(|| rgb.par_iter().copied().max().unwrap_or(0));
@@ -1822,6 +1838,10 @@ fn develop_mono(bytes: &[u8], p: &Plan, opts: &Opts, stop: Option<&AtomicBool>, 
     let mut v = unpack(bytes, p, stop)?;
     let unpacked = t0.elapsed().as_secs_f64();
     stopped(stop)?;
+    if !p.gains2.is_empty() {
+        let mut img = gain_map::Cfa { data: &mut v, pitch: p.width, top: 0, left: 0, height: p.height as u32, width: p.width as u32 };
+        gain_map::apply_cfa(&p.gains2, &mut img, |r, c| p.black[(r as usize % p.black_rows) * p.black_cols + c as usize % p.black_cols]);
+    }
     let data_max = subtract_black(&mut v, p);
     let n = numbers(p, opts, data_max);
     let (w, h) = (p.width, p.height);
@@ -2125,6 +2145,37 @@ mod tests {
         let before = mono.rgb_cam;
         assert!(!mono.widen_gamut(), "a gray frame is the same in both");
         assert_eq!((mono.rgb_cam, mono.srgb_cam), (before, None));
+    }
+
+    /// A linear DNG's OpcodeList2 GainMap is applied, on three samples a
+    /// pixel and on one: a gain of two over the left half doubles what the
+    /// left half develops to and leaves the right half as it was. Without
+    /// it the gain the file requires was dropped.
+    #[test]
+    fn a_linear_dngs_opcodelist2_gain_map_is_applied() {
+        use crate::synthetic::{cfa_dng, gain_map, opcode_list, Spec};
+        let (w, h) = (40usize, 24usize);
+        let o = crate::Opts { fixed_white: true, ..opts() };
+        for samples in [3u16, 1] {
+            let px = move |y: usize, x: usize| 600 + ((x / samples as usize) * 7 + y * 13) as u16 % 500 + (x % samples as usize) as u16 * 100;
+            let gains = vec![2.0f32; 2 * 2 * samples as usize];
+            let list2 = opcode_list(&[gain_map([0, 0, h as u32, w as u32 / 2], [0, samples as u32], [1, 1], [2, 2], samples as u32, &gains)]);
+            let plain = cfa_dng(&Spec { width: w, height: h, tile: None, linear: samples, pixel: &px, ..Spec::default() });
+            let mapped = cfa_dng(&Spec { width: w, height: h, tile: None, linear: samples, opcodes2: Some(list2), pixel: &px, ..Spec::default() });
+            assert_eq!(Plan::new(&mapped, &o).unwrap().gains2.len(), 1, "{samples} samples: the map is read");
+            let (plain, _) = super::develop(&plain, &o, None).unwrap();
+            let (mapped, _) = super::develop(&mapped, &o, None).unwrap();
+            assert_eq!((plain.width, plain.height), (mapped.width, mapped.height));
+            for y in 0..h {
+                for x in 0..w {
+                    for k in 0..3 {
+                        let (a, b) = (plain.rgb[(y * w + x) * 3 + k] as f32, mapped.rgb[(y * w + x) * 3 + k] as f32);
+                        let want = if x < w / 2 { 2.0 * a } else { a };
+                        assert!((b - want).abs() <= 4.0, "{samples} samples at ({x}, {y}) channel {k}: {b} against {want}");
+                    }
+                }
+            }
+        }
     }
 
     /// The DC120's narrow pixels are widened across the picture as it

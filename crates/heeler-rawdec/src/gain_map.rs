@@ -11,7 +11,9 @@
 //! 3.4 at the corners.
 //!
 //! Only GainMap is read; every other opcode in the list is skipped, as
-//! are maps on a plane a single-plane CFA image does not have. The map
+//! are maps on a plane a single-plane CFA image does not have. A linear
+//! DNG's stage 2 image has a plane a color, and its maps reach the planes
+//! they name (apply_planes), as OpcodeList3's do after demosaic. The map
 //! is a grid over the whole stage 2 image (the active area): a pixel's
 //! position as a fraction of the image's height and width, less the
 //! map's origin, over its spacing, is its place in the grid, clamped to
@@ -400,6 +402,21 @@ pub fn apply_rgb(ops: &[Stage3], img: &mut Rgb) -> usize {
         }
     });
     gains.ops.len()
+}
+
+/// Multiplies OpcodeList2's GainMaps into a linear DNG's stage 2 image,
+/// `planes` samples a pixel with the black already off: each map reaches
+/// the planes and the pixels its area and pitch name, as an OpcodeList3
+/// map does after demosaic. Returns how many maps were applied.
+pub fn apply_planes(maps: &[GainMap], data: &mut [u16], width: u32, height: u32, planes: usize) -> usize {
+    let ops: Vec<Stage3> = maps.iter().cloned().map(Stage3::Gain).collect();
+    apply_rgb(&ops, &mut Rgb { data, stride: planes, planes, width, height })
+}
+
+/// What apply_planes holds beside the image, without building it.
+pub fn planes_bytes(maps: &[GainMap], width: u32, height: u32, planes: usize) -> usize {
+    let ops: Vec<Stage3> = maps.iter().cloned().map(Stage3::Gain).collect();
+    PixelGains::bytes(&ops, width, height, planes)
 }
 
 #[cfg(test)]
