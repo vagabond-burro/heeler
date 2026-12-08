@@ -215,15 +215,16 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
         if (g || width !== undefined) dispatch({ type: "set_photo_line_width", id: image, width: typeof width === "number" ? width : 0 });
       }
       const editedAtRead = entry?.edited ?? false;
-      // An unedited photograph visited before has its untouched graph on
-      // file, born from the Default Graph of that day. When the default
-      // has changed since, it opens on today's, as one never visited
-      // does. Only a graph a default list would have built is passed
-      // over; one that holds anything else, or other takes, is read.
-      if (g && !editedAtRead && !(linked && !linked.preRead) && !(Array.isArray((g as any).versions) && (g as any).versions.length > 1)
-        && defaultGraphRefresh(stateRef.current, image, g.nodes, g.wires)) {
-        logDebug(() => `graph load: ${image} holds an earlier Default Graph, untouched; opening on the current one`);
-        g = null;
+      // An unedited photograph visited before has a graph on file, born
+      // from the Default Graph of that day. A quick check that its
+      // sections are still the default's; when they are not it opens on
+      // today's, as one never visited does. One with other takes is read.
+      if (g && !editedAtRead && !(linked && !linked.preRead) && !(Array.isArray((g as any).versions) && (g as any).versions.length > 1)) {
+        const now = defaultGraphRefresh(stateRef.current, image, g.nodes, g.wires);
+        if (now) {
+          logDebug(() => `graph load: ${image} is unedited and its sections are not the Default Graph's; opening on the current one`);
+          g = { ...g, nodes: now.nodes, wires: now.wires, backdrops: [] };
+        }
       }
       // A panorama no one has edited opens on the largest rectangle it
       // fills, once its stitch says where that is.

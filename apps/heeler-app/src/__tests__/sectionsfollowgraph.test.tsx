@@ -521,7 +521,7 @@ describe("the Default Graph", () => {
     expect(node(s, "exposure")).toBeDefined();
   });
 
-  it("an unedited photograph follows the list as it changes: the one open, and one visited before", () => {
+  it("an unedited photograph follows the list: the open one at once, another when it is opened", () => {
     const s0 = initialState();
     const [first, second, third] = s0.images.filter((i) => !i.edited && i.id !== s0.activeImage).map((i) => i.id);
     // Two unedited photographs are visited, and the second stays open.
@@ -533,12 +533,13 @@ describe("the Default Graph", () => {
     expect(node(s, "grain")!.enabled).toBe(true);
     expect(s.images.find((i) => i.id === second)!.edited).toBeFalsy();
     expect(s.undoStack.length).toBe(0);
-    // So does the one visited before, and one never visited.
-    expect(s.graphs[first].nodes.some((n) => n.id === "grain")).toBe(true);
+    // The one visited before is not gone through now; it is checked when opened.
+    expect(s.graphs[first].nodes.some((n) => n.id === "grain")).toBe(false);
     expect(titles(run(s, { type: "select_image", id: first }))).toEqual(["Source", "Color", "Exposure", "Grain"]);
     if (third) expect(titles(run(s, { type: "select_image", id: third }))).toEqual(["Source", "Color", "Exposure", "Grain"]);
-    // The edited sample photograph it walked away from is as it was.
+    // The edited sample photograph it walked away from is as it was, and comes back so.
     expect(s.graphs[s0.activeImage].nodes).toBe(s0.nodes);
+    expect(run(s, { type: "select_image", id: s0.activeImage }).nodes).toBe(s0.nodes);
     // Off the list, off the photograph; Exposure too; and Reset puts both back.
     s = run(s, { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Exposure" });
     expect(titles(s)).toEqual(["Source", "Color"]);
@@ -546,34 +547,34 @@ describe("the Default Graph", () => {
     expect(titles(s)).toEqual(["Source", "Color", "Exposure"]);
   });
 
-  it("an unedited photograph whose graph is not a default's is left alone, and so is one once edited", () => {
+  it("the check on opening reads the sections, and never replaces a graph that holds work", () => {
     const s0 = initialState();
     const id = s0.images.find((i) => !i.edited && i.id !== s0.activeImage)!.id;
     const open = run(s0, { type: "select_image", id }, { type: "graph_settled", id });
-    // Something no default list builds: a node's setting moved without the edited mark.
-    const odd = { ...open, nodes: open.nodes.map((n) => (n.id === "exposure" ? { ...n, params: { ...n.params, exposure: 0.5 } } : n)) };
-    const kept = run(odd, { type: "toggle_default_section", title: "Grain" });
-    expect(kept.nodes).toBe(odd.nodes);
-    expect(defaultGraphRefresh(kept, id, odd.nodes, odd.wires)).toBeNull();
+    // A graph whose sections are not the list's, but which holds a setting
+    // no default is born with, is someone's work whatever the catalog says.
+    const worked = { ...open, prefs: { ...open.prefs, defaultSections: ["Exposure", "Color", "Grain"] } };
+    const moved = open.nodes.map((n) => (n.id === "exposure" ? { ...n, params: { ...n.params, exposure: 2 } } : n));
+    expect(defaultGraphRefresh(worked, id, moved, open.wires)).toBeNull();
+    // Read back from disk with its keys in another order, an untouched one is still known.
+    const reordered = JSON.parse(JSON.stringify(open.nodes)).map((n: Record<string, unknown>) => Object.fromEntries(Object.entries(n).reverse()));
+    expect(defaultGraphRefresh(worked, id, reordered, open.wires)).not.toBeNull();
+    // A graph of every list reads as aligned with its own list.
+    for (const list of [["Exposure", "Color"], [], ["Color", "Grain", "Noise Reduction", "Sharpening", "Curves", "Sky Rescue"]]) {
+      const then = { ...s0, prefs: { ...s0.prefs, defaultSections: list } };
+      expect(defaultGraphRefresh(then, id, freshGraphFor(then, id).nodes, freshGraphFor(then, id).wires), list.join()).toBeNull();
+      // And read under another list, it is replaced by that list's graph.
+      const other = { ...s0, prefs: { ...s0.prefs, defaultSections: ["Exposure", "Color", "Halation"] } };
+      const now = defaultGraphRefresh(other, id, freshGraphFor(then, id).nodes, freshGraphFor(then, id).wires)!;
+      expect(mainChain(now.nodes, now.wires), list.join()).toEqual(mainChain(freshGraphFor(other, id).nodes, freshGraphFor(other, id).wires));
+    }
     // An edit made, the photograph is the user's.
     const edited = run(open, { type: "add_section", title: "Curves" });
     expect(edited.images.find((i) => i.id === id)!.edited).toBe(true);
     const after = run(edited, { type: "toggle_default_section", title: "Grain" });
     expect(after.nodes).toBe(edited.nodes);
-  });
-
-  it("an untouched graph saved under an earlier list is told apart on reading it back", () => {
-    const s0 = initialState();
-    const id = s0.images.find((i) => !i.edited && i.id !== s0.activeImage)!.id;
-    const then = run(s0, { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Color" });
-    const saved = freshGraphFor(then, id);
-    // Read under today's list, with no word of what the list was.
-    const now = defaultGraphRefresh(s0, id, saved.nodes, saved.wires);
-    expect(now).not.toBeNull();
-    expect(mainChain(now!.nodes, now!.wires)).toEqual(mainChain(freshGraphFor(s0, id).nodes, freshGraphFor(s0, id).wires));
-    // One saved under today's list needs nothing.
-    const same = freshGraphFor(s0, id);
-    expect(defaultGraphRefresh(s0, id, same.nodes, same.wires)).toBeNull();
+    const away = run(after, { type: "select_image", id: s0.activeImage }, { type: "select_image", id });
+    expect(away.nodes).toBe(edited.nodes);
   });
 
   it("Reset Edits puts a photograph back to the Default Graph", () => {
