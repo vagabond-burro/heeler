@@ -153,6 +153,19 @@ pub fn save(dir: &Path, id: &str, data: &str, rev: u64, resolve: bool) -> Result
         write_json(p, d).map_err(|e| e.to_string())
     })
 }
+/// Whether `rev` is still the latest admitted revision for `(dir, id)`:
+/// lets `save_ui_graph` skip stale catalog edited/unedited transitions when
+/// an older save worker wakes up after a newer save already landed.
+pub fn is_latest(dir: &Path, id: &str, rev: u64) -> bool {
+    if named(id).is_err() {
+        return false;
+    }
+    let p = path(dir, id);
+    gate()
+        .lock()
+        .map(|revisions| revisions.get(&p).copied().unwrap_or(0) <= rev)
+        .unwrap_or(false)
+}
 fn save_with(
     dir: &Path,
     id: &str,
@@ -519,6 +532,18 @@ mod tests {
             assert_eq!(result["lineWidth"].as_f64(), Some(6.0));
             assert_eq!(result["revision"], rev);
         }
+    }
+    #[test]
+    fn is_latest_tracks_the_highest_admitted_revision() {
+        let d = tempfile::tempdir().unwrap();
+        save(d.path(), "race", A, 1, false).unwrap();
+        assert!(is_latest(d.path(), "race", 1));
+        save(d.path(), "race", &A.replace("take_1", "take_2"), 2, false).unwrap();
+        assert!(!is_latest(d.path(), "race", 1), "older revision is no longer latest");
+        assert!(is_latest(d.path(), "race", 2));
+        reset(d.path(), "race", 3).unwrap();
+        assert!(!is_latest(d.path(), "race", 2), "reset supersedes prior edit revision");
+        assert!(is_latest(d.path(), "race", 3));
     }
 
 }

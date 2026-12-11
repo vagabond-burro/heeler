@@ -4,9 +4,10 @@
 // in the View menu, under a key once one is assigned, and named by a
 // badge on the canvas while it is on.
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app";
+import { Viewer } from "../ui/viewer";
 import { initialState } from "../data";
 import { COMMANDS } from "../hotkeys";
 import { runCommand } from "../commands";
@@ -23,6 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 afterEach(async () => {
+  cleanup();
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   invoked.length = 0;
   await saveUiSettings("{}");
@@ -106,5 +108,22 @@ describe("in the app", () => {
     fireEvent.click(screen.getByTestId("soft-proof-badge"));
     expect(screen.queryByTestId("soft-proof-badge")).toBeNull();
     expect(row()).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("refreshes the gamut badge report when Soft Proof toggles without bumping renderVersion", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: async () => null };
+    const base: State = { ...wide(), gamutView: true };
+    const noop = () => {};
+    const { rerender, unmount } = render(<Viewer state={base} dispatch={noop} />);
+    await waitFor(() => {
+      expect(invoked.filter(([cmd]) => cmd === "gamut_report").map(([, a]) => a.space)).toEqual(["p3"]);
+    });
+    const proof = proofed(base);
+    expect(proof.renderVersion).toBe(base.renderVersion);
+    rerender(<Viewer state={proof} dispatch={noop} />);
+    await waitFor(() => {
+      expect(invoked.filter(([cmd]) => cmd === "gamut_report").map(([, a]) => a.space)).toEqual(["p3", "srgb"]);
+    });
+    unmount();
   });
 });

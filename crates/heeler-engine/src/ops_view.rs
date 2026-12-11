@@ -78,22 +78,61 @@ fn agx_sigmoid(v: f32) -> f32 {
         - 0.00232
 }
 
-fn agx(rgb: [f32; 3]) -> [f32; 3] {
-    let v = mat3(&AGX_INSET, [rgb[0].max(1e-10), rgb[1].max(1e-10), rgb[2].max(1e-10)]);
-    let mut s = [0.0f32; 3];
-    for i in 0..3 {
-        let ev = v[i].log2().clamp(AGX_EV_MIN, AGX_EV_MAX);
-        let t = (ev - AGX_EV_MIN) / (AGX_EV_MAX - AGX_EV_MIN);
-        s[i] = agx_sigmoid(t).clamp(0.0, 1.0);
+fn agx_curve(v: f32) -> f32 {
+    let x = if v < 0.0 { -v } else { v.max(0.0) };
+    let ev = x.max(1e-10).log2().clamp(AGX_EV_MIN, AGX_EV_MAX);
+    let t = (ev - AGX_EV_MIN) / (AGX_EV_MAX - AGX_EV_MIN);
+    let y = agx_sigmoid(t).clamp(0.0, 1.0);
+    if v < 0.0 { -y } else { y }
+}
+
+fn signed_pow22(v: f32) -> f32 {
+    if v < 0.0 {
+        -(-v).powf(2.2).min(1.0)
+    } else {
+        v.max(0.0).powf(2.2).min(1.0)
     }
+}
+
+fn agx(rgb: [f32; 3]) -> [f32; 3] {
+    let v = mat3(
+        &AGX_INSET,
+        [
+            if rgb[0].is_nan() { 0.0 } else { rgb[0] },
+            if rgb[1].is_nan() { 0.0 } else { rgb[1] },
+            if rgb[2].is_nan() { 0.0 } else { rgb[2] },
+        ],
+    );
+    let s = [agx_curve(v[0]), agx_curve(v[1]), agx_curve(v[2])];
     let o = mat3(&AGX_OUTSET, s);
     // The sigmoid's output lives on a 2.2 encoded axis; decode back to
-    // display-linear for the shared contract.
-    [
-        o[0].max(0.0).powf(2.2).min(1.0),
-        o[1].max(0.0).powf(2.2).min(1.0),
-        o[2].max(0.0).powf(2.2).min(1.0),
-    ]
+    // display-linear for the shared contract. Below zero mirrors the
+    // curve so wide-gamut colors (negative Rec. 709 channels) survive.
+    [signed_pow22(o[0]), signed_pow22(o[1]), signed_pow22(o[2])]
+}
+
+fn filmic_channel(v: f32, hable_white: f32) -> f32 {
+    if v < 0.0 {
+        -(hable(-v) / hable_white).clamp(0.0, 1.0)
+    } else {
+        (hable(v.max(0.0)) / hable_white).clamp(0.0, 1.0)
+    }
+}
+
+fn aces_channel(v: f32) -> f32 {
+    if v < 0.0 {
+        -aces(-v)
+    } else {
+        aces(v.max(0.0))
+    }
+}
+
+fn sigmoid_channel(v: f32, slope: f32, gray_pow: f32) -> f32 {
+    let x = if v < 0.0 { -v } else { v.max(0.0) };
+    let xc = x.powf(slope);
+    let d = xc / (xc + gray_pow);
+    let y = to_scene(d);
+    if v < 0.0 { -y } else { y }
 }
 
 pub(crate) fn view_transform(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
@@ -116,26 +155,21 @@ pub(crate) fn view_transform(node: &Node, inputs: &[(String, Value)]) -> Result<
         let px = [r * gain, g * gain, b * gain];
         match mode.as_str() {
             "filmic" => [
-                (hable(px[0].max(0.0)) / hable_white).clamp(0.0, 1.0),
-                (hable(px[1].max(0.0)) / hable_white).clamp(0.0, 1.0),
-                (hable(px[2].max(0.0)) / hable_white).clamp(0.0, 1.0),
+                filmic_channel(px[0], hable_white),
+                filmic_channel(px[1], hable_white),
+                filmic_channel(px[2], hable_white),
             ],
-            "aces" => [aces(px[0].max(0.0)), aces(px[1].max(0.0)), aces(px[2].max(0.0))],
+            "aces" => [aces_channel(px[0]), aces_channel(px[1]), aces_channel(px[2])],
             "agx" => agx(px),
             // Sigmoid: a power sigmoid on the ENCODED axis, anchored so
             // middle gray lands at encoded 0.5 whatever the slope
             // (an open-source RAW editor's sigmoid family; the anchor is the property
             // that matters). Decoded on the way out per the contract.
-            _ => {
-                let mut o = [0.0f32; 3];
-                for i in 0..3 {
-                    let x = px[i].max(0.0);
-                    let xc = x.powf(slope);
-                    let d = xc / (xc + gray_pow);
-                    o[i] = to_scene(d);
-                }
-                o
-            }
+            _ => [
+                sigmoid_channel(px[0], slope, gray_pow),
+                sigmoid_channel(px[1], slope, gray_pow),
+                sigmoid_channel(px[2], slope, gray_pow),
+            ],
         }
     });
     Ok(Value::Image(Arc::new(out)))
@@ -258,5 +292,27 @@ mod tests {
         // The same bright value reads brighter under the nearer white
         // point: less headroom reserved above it.
         assert!(out_of(&low, 1.4) > out_of(&high, 1.4) + 0.05);
+    }
+
+    #[test]
+    fn every_mode_preserves_wide_gamut_negative_channels_and_stays_finite_on_nan() {
+        // Rec. 2020 green [0, 0.5, 0] expressed in Rec. 709 carries negative
+        // red and blue channels; no mode may hard-clip them back to sRGB.
+        let wide_green = crate::Space::Rec2020.to_rec709([0.0, 0.5, 0.0]);
+        assert!(wide_green[0] < -0.2, "expected negative red in Rec. 709: {wide_green:?}");
+        for mode in ["sigmoid", "filmic", "aces", "agx"] {
+            let mut node = make_node("heeler.view_transform");
+            set_text(&mut node, "mode", mode);
+            let out = run_on(&node, px(wide_green[0], wide_green[1], wide_green[2])).unwrap();
+            let d = &out.as_image().unwrap().data;
+            assert!(
+                d[0] < -0.05 && d[1] > 0.1,
+                "{mode} clipped wide-gamut green to sRGB: {:?}",
+                &d[..3]
+            );
+            let nan_out = run_on(&node, px(f32::NAN, 0.18, f32::NAN)).unwrap();
+            let nd = &nan_out.as_image().unwrap().data;
+            assert!(nd[..3].iter().all(|v| v.is_finite()), "{mode} produced NaN: {:?}", &nd[..3]);
+        }
     }
 }

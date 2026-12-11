@@ -37,7 +37,7 @@ A plain click makes the matches the selection. `Shift`-click adds them to the se
 
 The photograph that is open stays open when it is one of the matches; otherwise the first match opens. What results is an ordinary selection: rating, flagging, collections, the export queue, copying and pasting edits and Move to Trash act on it as on one made by hand.
 
-The rows other than Tagged are also commands, under Culling in Preferences > Keyboard, with no keys until you give them some.
+The rows other than Tagged are also commands, under Culling in Preferences > Hotkeys, with no keys until you give them some.
 
 ## Filtering
 

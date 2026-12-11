@@ -57,11 +57,14 @@ export function noFramesIfAny(prev: Record<string, string>): Record<string, stri
 /** Gives the keyboard to the first point of the curve in a section of
  * the panel, once the section has drawn it: the section may be folded
  * when it is asked for, so the point is looked for over the next few
- * frames. `then` runs when the point has the keys, and not at all where
- * no curve turns up. */
-export function focusCurvePoints(section: string, then: () => void, tries = 30): void {
+ * frames. `then` runs when the point has the keys; `onMiss` runs if no
+ * curve turns up after `tries` frames. Returns a cancel callback. */
+export function focusCurvePoints(section: string, then: () => void, tries = 30, onMiss?: () => void): () => void {
   const quoted = section.replace(/["\\]/g, "\\$&");
+  let cancelled = false;
+  let raf = 0;
   const look = (left: number) => {
+    if (cancelled) return;
     const point = document.querySelector<SVGElement>(`[data-section="${quoted}"] [aria-roledescription="curve point"]`);
     if (point) {
       point.focus();
@@ -69,7 +72,15 @@ export function focusCurvePoints(section: string, then: () => void, tries = 30):
       then();
       return;
     }
-    if (left > 0) requestAnimationFrame(() => look(left - 1));
+    if (left > 0) {
+      raf = requestAnimationFrame(() => look(left - 1));
+    } else {
+      onMiss?.();
+    }
   };
   look(tries);
+  return () => {
+    cancelled = true;
+    if (raf) cancelAnimationFrame(raf);
+  };
 }

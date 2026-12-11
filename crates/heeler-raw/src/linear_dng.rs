@@ -91,6 +91,7 @@ pub struct Facts {
 #[cfg(feature = "libraw")]
 extern "C" {
     fn heeler_linear_facts(d: *mut c_void, f: *mut Facts, lintable: *mut u16, outcurve: *mut u16) -> c_int;
+    fn heeler_opcode_list2(d: *mut c_void, len: *mut usize) -> *const u8;
     fn heeler_opcode_list3(d: *mut c_void, len: *mut usize) -> *const u8;
     fn heeler_linear_capture(d: *mut c_void, loaded: *mut u16, scaled: *mut u16, before_rgb: *mut u16, pixels: usize, maxima: *mut u32, pre_mul: *mut f32, rgb_cam: *mut f32);
     fn libraw_unpack(d: *mut c_void) -> c_int;
@@ -106,7 +107,7 @@ const DEFAULT_ADJUST_MAXIMUM_THRESHOLD: f32 = 0.75;
 
 /// Why a file is not this module's to develop, for the tests; None when
 /// it is.
-fn declined(f: &Facts, opcode3: bool) -> Option<&'static str> {
+fn declined(f: &Facts, gain_map2: bool, opcode3: bool) -> Option<&'static str> {
     // Uncompressed pieces only through heeler-rawdec's reading (rust_facts),
     // which marks them with lossless_dng 2.
     let reason = if f.filters != 0 || f.colors != 3 || f.tiff_samples != 3 {
@@ -123,6 +124,8 @@ fn declined(f: &Facts, opcode3: bool) -> Option<&'static str> {
         "a raw-color, zero-is-bad, SuperCCD or Foveon file"
     } else if f.pixel_aspect != 1.0 || f.as_shot_wb_applied != 0 {
         "non-square pixels or white balance already applied"
+    } else if gain_map2 {
+        "an OpcodeList2 GainMap"
     } else if opcode3 {
         "an OpcodeList3"
     } else if f.user_mul.iter().any(|&m| m != 0.0) || f.use_auto_wb != 0 || f.user_black >= 0 || f.user_cblack.iter().any(|&b| b > -1_000_000) || f.user_sat > 0 {
@@ -661,7 +664,10 @@ pub fn convert(px: [u16; 3], oc: &[[f32; 4]; 3], fused: bool) -> [u16; 3] {
 /// The last value says which.
 fn read_facts(bytes: &[u8], opts: DevelopOpts) -> Result<Option<(Facts, Box<[u16]>, Box<[u16]>, bool)>, RawError> {
     #[cfg(feature = "rust-decoder")]
-    let rust = || Ok(rust_facts(bytes, opts).and_then(|(f, lin, out, opcode3)| declined(&f, opcode3).is_none().then_some((f, lin, out, true))));
+    let rust = || {
+        Ok(rust_facts(bytes, opts)
+            .and_then(|(f, lin, out, gain_map2, opcode3)| declined(&f, gain_map2, opcode3).is_none().then_some((f, lin, out, true))))
+    };
     #[cfg(feature = "libraw")]
     {
         #[cfg(feature = "rust-decoder")]
@@ -673,6 +679,15 @@ fn read_facts(bytes: &[u8], opts: DevelopOpts) -> Result<Option<(Facts, Box<[u16
     // Without LibRaw the rust-decoder feature is on (lib.rs).
     #[cfg(not(feature = "libraw"))]
     rust()
+}
+
+/// Whether LibRaw's OpcodeList2 carries any GainMap opcode, which this
+/// module does not apply and heeler-rawdec does.
+#[cfg(feature = "libraw")]
+unsafe fn libraw_has_gain_map2(d: *mut c_void) -> bool {
+    let mut len = 0usize;
+    let list = heeler_opcode_list2(d, &mut len);
+    !list.is_null() && len > 0 && !heeler_rawdec::gain_map::parse_list(std::slice::from_raw_parts(list, len)).is_empty()
 }
 
 /// read_facts by LibRaw.
@@ -689,9 +704,10 @@ fn libraw_read_facts(bytes: &[u8], opts: DevelopOpts) -> Result<Option<(Facts, B
         return Ok(None);
     }
     let facts = unsafe { facts.assume_init() };
+    let gain_map2 = unsafe { libraw_has_gain_map2(handle.0) };
     let mut len = 0usize;
     let opcode3 = !unsafe { heeler_opcode_list3(handle.0, &mut len) }.is_null() && len > 0;
-    if declined(&facts, opcode3).is_some() {
+    if declined(&facts, gain_map2, opcode3).is_some() {
         return Ok(None);
     }
     Ok(Some((facts, lintable, outcurve, false)))
@@ -700,14 +716,15 @@ fn libraw_read_facts(bytes: &[u8], opts: DevelopOpts) -> Result<Option<(Facts, B
 /// The facts LibRaw would read from a linear DNG, read from its tags by
 /// heeler-rawdec, with the two tables (the linearization table as LibRaw
 /// loads through it, and its output curve, which for Heeler's linear
-/// 16-bit output is the identity) and whether it has an OpcodeList3. The
-/// options are heeler-raw's own (configured). The color is the DNG
-/// model's for the shot's white unless the Rust path is set to LibRaw's
-/// color. Uncompressed pieces are marked lossless_dng 2. None for a file
-/// this reading does not take.
+/// 16-bit output is the identity), whether its OpcodeList2 carries a
+/// GainMap, and whether it has an OpcodeList3. The options are
+/// heeler-raw's own (configured). The color is the DNG model's for the
+/// shot's white unless the Rust path is set to LibRaw's color.
+/// Uncompressed pieces are marked lossless_dng 2. None for a file this
+/// reading does not take.
 #[cfg(feature = "rust-decoder")]
 #[doc(hidden)]
-pub fn rust_facts(bytes: &[u8], opts: DevelopOpts) -> Option<(Facts, Box<[u16]>, Box<[u16]>, bool)> {
+pub fn rust_facts(bytes: &[u8], opts: DevelopOpts) -> Option<(Facts, Box<[u16]>, Box<[u16]>, bool, bool)> {
     let d = heeler_rawdec::dng::Dng::parse(bytes).ok()?;
     if d.photometric != 34892 || !opts.camera_matrix || d.sample_format != 1 || !(8..=16).contains(&d.bits) {
         return None;
@@ -797,7 +814,8 @@ pub fn rust_facts(bytes: &[u8], opts: DevelopOpts) -> Option<(Facts, Box<[u16]>,
         gamm: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
     };
     let outcurve: Box<[u16]> = (0..=u16::MAX).collect();
-    Some((f, lintable, outcurve, !d.opcodes[2].is_empty()))
+    let gain_map2 = !heeler_rawdec::gain_map::parse_list(&d.opcodes[1]).is_empty();
+    Some((f, lintable, outcurve, gain_map2, !d.opcodes[2].is_empty()))
 }
 
 /// LibRaw's two tables for `bytes` (its linearization curve and its
@@ -828,9 +846,10 @@ pub fn declined_because(bytes: &[u8], opts: DevelopOpts) -> Result<Option<&'stat
         return Ok(Some("not open"));
     }
     let facts = unsafe { facts.assume_init() };
+    let gain_map2 = unsafe { libraw_has_gain_map2(handle.0) };
     let mut len = 0usize;
     let opcode3 = !unsafe { heeler_opcode_list3(handle.0, &mut len) }.is_null() && len > 0;
-    Ok(declined(&facts, opcode3))
+    Ok(declined(&facts, gain_map2, opcode3))
 }
 
 /// What LibRaw read when it opened `bytes` with `opts`: its sizes,

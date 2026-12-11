@@ -301,7 +301,7 @@ impl PixelGains {
             .filter_map(|op| match op {
                 Stage3::Gain(map) => {
                     let first = map.plane as usize;
-                    let last = (first + map.planes as usize).min(planes);
+                    let last = first.saturating_add(map.planes as usize).min(planes);
                     if first >= last {
                         return None;
                     }
@@ -339,7 +339,7 @@ impl PixelGains {
         let (w, h) = (width as usize, height as usize);
         ops.iter()
             .map(|op| match op {
-                Stage3::Gain(map) if (map.plane as usize) < (map.plane as usize + map.planes as usize).min(planes) => map.gains.len().saturating_mul(4).saturating_add(w.saturating_add(h).saturating_mul(24)),
+                Stage3::Gain(map) if (map.plane as usize) < (map.plane as usize).saturating_add(map.planes as usize).min(planes) => map.gains.len().saturating_mul(4).saturating_add(w.saturating_add(h).saturating_mul(24)),
                 Stage3::Gain(_) => 0,
                 Stage3::Vignette(v) => {
                     let (cx, cy) = (v.cx * w as f64, v.cy * h as f64);
@@ -393,6 +393,9 @@ impl PixelGains {
 /// every pixel and plane. Returns how many opcodes were applied.
 pub fn apply_rgb(ops: &[Stage3], img: &mut Rgb) -> usize {
     let planes = img.planes.min(img.stride);
+    if planes == 0 || img.stride == 0 {
+        return 0;
+    }
     let gains = PixelGains::new(ops, img.width, img.height, planes);
     let w = img.width as usize;
     let stride = img.stride;
@@ -407,7 +410,8 @@ pub fn apply_rgb(ops: &[Stage3], img: &mut Rgb) -> usize {
 /// Multiplies OpcodeList2's GainMaps into a linear DNG's stage 2 image,
 /// `planes` samples a pixel with the black already off: each map reaches
 /// the planes and the pixels its area and pitch name, as an OpcodeList3
-/// map does after demosaic. Returns how many maps were applied.
+/// map does after demosaic, through the same code. Returns how many maps
+/// were applied.
 pub fn apply_planes(maps: &[GainMap], data: &mut [u16], width: u32, height: u32, planes: usize) -> usize {
     let ops: Vec<Stage3> = maps.iter().cloned().map(Stage3::Gain).collect();
     apply_rgb(&ops, &mut Rgb { data, stride: planes, planes, width, height })

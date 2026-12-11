@@ -127,19 +127,30 @@ impl Space {
         }
     }
 
-    /// The space a graph's photograph is in: its Source node's. A graph
-    /// may hold other nodes of the Source's type that name none, or
-    /// name Rec. 709 as the spec's default (a look group runs as one),
-    /// so the first that names a wider space answers.
+    /// The space a graph's photograph is in: its Source node's. Prefers
+    /// enabled, connected source nodes (with outgoing wires) so stray or
+    /// disabled sources cannot override the live chain, falling back to any
+    /// source node when the graph has no wired sources (e.g. unit tests).
     pub fn of_graph(graph: &Graph) -> Space {
-        graph
-            .nodes()
-            .filter(|n| n.node_type == SOURCE_TYPE)
-            .find_map(|n| match n.params.get(WORKING_SPACE_PARAM) {
-                Some(ParamValue::Text(id)) => Some(Space::from_id(id)).filter(|s| *s != Space::Rec709),
-                _ => None,
-            })
-            .unwrap_or_default()
+        let space_of = |n: &Node| match n.params.get(WORKING_SPACE_PARAM) {
+            Some(ParamValue::Text(id)) => Some(Space::from_id(id)).filter(|s| *s != Space::Rec709),
+            _ => None,
+        };
+        let has_outgoing = |id: &str| graph.connections().iter().any(|c| c.from.0 == id);
+        let any_wired = graph.nodes().any(|n| n.node_type == SOURCE_TYPE && n.enabled && has_outgoing(&n.id));
+        if any_wired {
+            graph
+                .nodes()
+                .filter(|n| n.node_type == SOURCE_TYPE && n.enabled && has_outgoing(&n.id))
+                .find_map(space_of)
+                .unwrap_or_default()
+        } else {
+            graph
+                .nodes()
+                .filter(|n| n.node_type == SOURCE_TYPE)
+                .find_map(space_of)
+                .unwrap_or_default()
+        }
     }
 
     /// A picture coming into the graph from outside it, as this space's
@@ -209,9 +220,12 @@ impl Space {
         }
     }
 
-    /// Whether a source node holds its picture display-encoded.
-    pub(crate) fn display_held(node: &Node) -> bool {
+    /// Whether a node holds its picture display-encoded (a display-space
+    /// source/art-stack node or a layer-life inpaint fill).
+    pub fn display_held(node: &Node) -> bool {
         matches!(node.params.get("space"), Some(ParamValue::Text(s)) if s == "display")
+            || (node.node_type == "heeler.inpaint"
+                && matches!(node.params.get("hole"), Some(ParamValue::Text(s)) if s == "layer"))
     }
 
     /// The node an operator is run with: itself in Rec. 709, and a copy
@@ -271,9 +285,9 @@ impl Space {
     /// The matrix to another space, None where the two are the same.
     pub fn matrix_to(self, other: Space) -> Option<Matrix3> {
         match (self, other) {
-            (a, b) if a == b => None,
-            (Space::Rec2020, _) => Some(tables().wide_to_709),
-            (Space::Rec709, _) => Some(tables().wide_from_709),
+            (Space::Rec709, Space::Rec709) | (Space::Rec2020, Space::Rec2020) => None,
+            (Space::Rec2020, Space::Rec709) => Some(tables().wide_to_709),
+            (Space::Rec709, Space::Rec2020) => Some(tables().wide_from_709),
         }
     }
 

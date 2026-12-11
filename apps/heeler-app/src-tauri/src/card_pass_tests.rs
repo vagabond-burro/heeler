@@ -40,7 +40,7 @@ fn a_preview_waits_one_card_not_the_pass() {
     let pass = {
         let (lock, slot, started, done, slowest, g, sources, ids) = (lock.clone(), slot.clone(), started.clone(), done.clone(), slowest.clone(), g.clone(), sources.clone(), ids.clone());
         std::thread::spawn(move || {
-            let pass = card_pass(&ids, 64, &lock, |id| Executor::key_of(&g, id, &sources).ok(), |key| slot.lock().unwrap().get(key), |id| {
+            let pass = card_pass(&ids, 64, &lock, |id| Executor::key_of(&g, id, &sources).ok(), |_, key| slot.lock().unwrap().get(key), |id| {
                 started.store(true, Ordering::SeqCst);
                 let t = std::time::Instant::now();
                 let mut exec = std::mem::take(&mut *slot.lock().unwrap());
@@ -97,7 +97,7 @@ fn an_upstream_card_after_a_downstream_edit_comes_from_the_cache() {
     let before = slot.lock().unwrap().stats.executions.get("a").copied();
     let renders = AtomicUsize::new(0);
     let lock = tauri::async_runtime::Mutex::new(());
-    let pass = card_pass(&["a".into(), "b".into()], 64, &lock, |id| Executor::key_of(&g, id, &sources).ok(), |key| slot.lock().unwrap().get(key), |id| {
+    let pass = card_pass(&["a".into(), "b".into()], 64, &lock, |id| Executor::key_of(&g, id, &sources).ok(), |_, key| slot.lock().unwrap().get(key), |id| {
         renders.fetch_add(1, Ordering::SeqCst);
         slot.lock().unwrap().render(&g, id, &sources).ok()
     });

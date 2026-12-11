@@ -308,6 +308,40 @@ fn mat_mul(m: Mat3, v: [f64; 3]) -> [f64; 3] {
     m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
 }
 
+fn mat_prod(a: Mat3, b: Mat3) -> Mat3 {
+    std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+
+fn diag3(d: [f64; 3]) -> Mat3 {
+    [[d[0], 0.0, 0.0], [0.0, d[1], 0.0], [0.0, 0.0, d[2]]]
+}
+
+fn rec709_to_space_mat(space: crate::Space) -> Mat3 {
+    if space == crate::Space::Rec709 {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    } else {
+        mat_prod(space.from_xyz(), crate::Space::Rec709.to_xyz())
+    }
+}
+
+fn space_to_rec709_mat(space: crate::Space) -> Mat3 {
+    if space == crate::Space::Rec709 {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    } else {
+        mat_prod(crate::Space::Rec709.from_xyz(), space.to_xyz())
+    }
+}
+
+/// The effective Rec. 709 3x3 action of a downstream diagonal white balance
+/// applied in `space`: T_{space->709} * diag(wb) * T_{709->space}.
+fn wb_in_rec709(wb: [f64; 3], space: crate::Space) -> Mat3 {
+    if space == crate::Space::Rec709 {
+        diag3(wb)
+    } else {
+        mat_prod(space_to_rec709_mat(space), mat_prod(diag3(wb), rec709_to_space_mat(space)))
+    }
+}
+
 fn mat_invert(m: Mat3) -> Mat3 {
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -559,16 +593,33 @@ fn illuminant_guess(temperature: f64) -> &'static str {
     }
 }
 
-/// Run the calibration fit. `samples` has one entry per chart patch,
-/// `None` for patches the user excluded. With `set_wb` the white balance
-/// is reported as temperature/tint for the White Balance node; without it
-/// the same gains are folded into the matrix. `weight_neutrals` doubles
-/// the weight of the neutral and skin patches in the matrix solve.
+/// Run the calibration fit in Rec. 709. `samples` has one entry per chart
+/// patch, `None` for patches the user excluded. With `set_wb` the white
+/// balance is reported as temperature/tint for the White Balance node;
+/// without it the same gains are folded into the matrix. `weight_neutrals`
+/// doubles the weight of the neutral and skin patches in the matrix solve.
 pub fn fit(
     chart: &Chart,
     samples: &[Option<PatchSample>],
     set_wb: bool,
     weight_neutrals: bool,
+) -> Result<FitResult, String> {
+    fit_in(chart, samples, set_wb, weight_neutrals, crate::Space::Rec709)
+}
+
+/// Run the calibration fit for a photograph worked in `space`.
+///
+/// `samples` arrive in linear Rec. 709 (as `Executor::render_connection`
+/// returns). When `set_wb` is true, the downstream White Balance / Color node
+/// applies `diag(wb)` in `space`, so the matrix solves against that effective
+/// transform (`T_{space->709} * diag(wb) * T_{709->space}`) and conjugates its
+/// inverse so downstream WB cancels cleanly in `space`.
+pub fn fit_in(
+    chart: &Chart,
+    samples: &[Option<PatchSample>],
+    set_wb: bool,
+    weight_neutrals: bool,
+    space: crate::Space,
 ) -> Result<FitResult, String> {
     if samples.len() != chart.patches.len() {
         return Err(format!(
@@ -594,16 +645,17 @@ pub fn fit(
 
     let usable = |i: usize| chart.patches[i].target && samples[i].is_some() && !flagged.contains(&i);
 
-    // (1) White balance from the neutrals: per-channel gains that turn
-    // each measured neutral gray, green-normalized so exposure stays out.
+    // (1) White balance from the neutrals: per-channel gains in `space` that
+    // turn each measured neutral gray, green-normalized so exposure stays out.
     let neutral_idx: Vec<usize> = chart.neutrals.iter().copied().filter(|&i| usable(i)).collect();
     if neutral_idx.is_empty() {
         return Err("no usable neutral patches: cannot fit white balance".to_string());
     }
+    let to_space = rec709_to_space_mat(space);
     let mut gains = [0.0f64; 3];
     let mut counts = [0usize; 3];
     for &i in &neutral_idx {
-        let s = samples[i].unwrap().mean;
+        let s = mat_mul(to_space, samples[i].unwrap().mean);
         for c in 0..3 {
             if s[c] > 1e-6 && s[1] > 1e-6 {
                 gains[c] += s[1] / s[c];
@@ -618,14 +670,13 @@ pub fn fit(
         gains[c] /= counts[c] as f64;
     }
     let (temperature, tint) = gains_to_temperature_tint(gains);
-    // The node will apply wb_gains(temperature, tint) exactly, so every
-    // later step and the report use those model gains, not the raw fit.
+    // The node will apply wb_gains(temperature, tint) in `space` exactly, so
+    // every later step and the report use its Rec. 709 action, not raw gains.
     let wb = wb_gains(temperature as f32, tint as f32).map(|v| v as f64);
+    let wb_mat = wb_in_rec709(wb, space);
+    let wb_inv = wb_in_rec709(wb.map(|v| 1.0 / v), space);
 
-    let corrected = |i: usize| -> [f64; 3] {
-        let s = samples[i].unwrap().mean;
-        [wb[0] * s[0], wb[1] * s[1], wb[2] * s[2]]
-    };
+    let corrected = |i: usize| -> [f64; 3] { mat_mul(wb_mat, samples[i].unwrap().mean) };
 
     // (2) Exposure from the neutrals' reflectance: median ratio of
     // reference to measured luminance, in stops.
@@ -645,10 +696,10 @@ pub fn fit(
     let exposure_gain = ratios[ratios.len() / 2].max(1e-8);
     let exposure = exposure_gain.log2();
 
-    // (3) The 3x3 by weighted least squares in linear space, row sums
-    // fixed to 1 so a neutral stays neutral. With M[r][2] substituted as
-    // 1 - M[r][0] - M[r][1], each row is a 2x2 system:
-    //   ref[r] - s[2] = M[r][0] * (s[0] - s[2]) + M[r][1] * (s[1] - s[2])
+    // (3) The 3x3 by weighted least squares in linear Rec. 709, row sums
+    // fixed to 1 so a neutral stays neutral. With C[r][2] substituted as
+    // 1 - C[r][0] - C[r][1], each row is a 2x2 system:
+    //   ref[r] - s[2] = C[r][0] * (s[0] - s[2]) + C[r][1] * (s[1] - s[2])
     let fitted_idx: Vec<usize> = (0..chart.patches.len()).filter(|&i| usable(i)).collect();
     let chromatic = fitted_idx.iter().filter(|i| !chart.neutrals.contains(i)).count();
     let enough_for_matrix = fitted_idx.len() >= 4 && chromatic >= 3;
@@ -664,20 +715,17 @@ pub fn fit(
                 1.0
             }
         };
-        let mut m = [[0.0f64; 3]; 3];
+        let mut c_mat = [[0.0f64; 3]; 3];
         for row in 0..3 {
-            // Standard Color follows the checker. Solve against target / D
-            // in that mode, retaining neutrality in white-balanced coordinates.
-            let row_scale = if set_wb { 1.0 / wb[row] } else { 1.0 };
             let (mut a00, mut a01, mut a11) = (0.0, 0.0, 0.0);
             let (mut v0, mut v1) = (0.0, 0.0);
             for &i in &fitted_idx {
                 let w = weight(i);
                 let s = corrected(i).map(|v| v * exposure_gain);
-                let target = chart.patches[i].linear[row] * row_scale;
+                let target = chart.patches[i].linear[row];
                 let d0 = s[0] - s[2];
                 let d1 = s[1] - s[2];
-                let t = target - row_scale * s[2];
+                let t = target - s[2];
                 a00 += w * d0 * d0;
                 a01 += w * d0 * d1;
                 a11 += w * d1 * d1;
@@ -688,17 +736,25 @@ pub fn fit(
             if det.abs() > 1e-12 {
                 let x = (v0 * a11 - v1 * a01) / det;
                 let y = (a00 * v1 - a01 * v0) / det;
-                m[row] = [x, y, row_scale - x - y];
+                c_mat[row] = [x, y, 1.0 - x - y];
             } else {
-                m[row][row] = row_scale;
+                c_mat[row][row] = 1.0;
             }
         }
         matrix_is_identity = false;
-        // Convert the solve's white-balanced input coordinates to raw RGB.
-        // To node: D^-1 * correction * D. In matrix: correction * D.
-        let flat = [m[0], m[1], m[2]].concat().iter().enumerate()
-            .map(|(i, v)| v * wb[i % 3]).collect::<Vec<f64>>();
-        matrix.copy_from_slice(&flat);
+        // Convert the solve's white-balanced coordinates to raw Rec. 709 RGB:
+        // To node (`set_wb`): W^-1 * C * W so downstream `W` cancels `W^-1`.
+        // In matrix (`!set_wb`): C * W.
+        let m_709 = if set_wb {
+            mat_prod(wb_inv, mat_prod(c_mat, wb_mat))
+        } else {
+            mat_prod(c_mat, wb_mat)
+        };
+        for row in 0..3 {
+            for col in 0..3 {
+                matrix[row * 3 + col] = m_709[row][col];
+            }
+        }
         note = format!("fitted on {} patches", fitted_idx.len());
     } else {
         note = format!(
@@ -709,15 +765,26 @@ pub fn fit(
         if !set_wb {
             // With no chromatic fit the color correction is identity,
             // but this node still owns the requested white balance.
-            matrix = [wb[0], 0.0, 0.0, 0.0, wb[1], 0.0, 0.0, 0.0, wb[2]];
+            for row in 0..3 {
+                for col in 0..3 {
+                    matrix[row * 3 + col] = wb_mat[row][col];
+                }
+            }
             matrix_is_identity = wb == [1.0; 3];
         }
     }
 
     // Report: per-patch CIEDE2000 of the corrected sample against the
     // reference, worst first, plus the mean.
-    let apply = |i: usize| apply_transform(matrix, exposure_gain,
-        if set_wb { wb } else { [1.0; 3] }, samples[i].unwrap().mean);
+    let identity = diag3([1.0; 3]);
+    let apply = |i: usize| {
+        apply_transform_mat(
+            matrix,
+            exposure_gain,
+            if set_wb { wb_mat } else { identity },
+            samples[i].unwrap().mean,
+        )
+    };
     let mut residuals: Vec<(usize, f64)> = fitted_idx
         .iter()
         .map(|&i| (i, ciede2000(working_to_lab_d50(apply(i)), chart.patches[i].lab)))
@@ -745,17 +812,26 @@ pub fn fit(
     })
 }
 
-/// Apply the checker matrix and exposure, then the following node's WB.
+/// Apply the checker matrix and exposure, then the following node's WB in Rec. 709.
 pub fn apply_fit(fit: &FitResult, rgb: [f64; 3]) -> [f64; 3] {
-    let wb = if fit.wb_in_matrix { [1.0; 3] } else {
-        wb_gains(fit.temperature as f32, fit.tint as f32).map(|v| v as f64)
-    };
-    apply_transform(fit.matrix, 2f64.powf(fit.exposure), wb, rgb)
+    apply_fit_in(fit, rgb, crate::Space::Rec709)
 }
 
-fn apply_transform(m: [f64; 9], gain: f64, wb: [f64; 3], rgb: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|row| gain * wb[row] *
-        (m[row * 3] * rgb[0] + m[row * 3 + 1] * rgb[1] + m[row * 3 + 2] * rgb[2]))
+/// Apply the checker matrix and exposure, then the following node's WB in `space`.
+pub fn apply_fit_in(fit: &FitResult, rgb: [f64; 3], space: crate::Space) -> [f64; 3] {
+    let wb = if fit.wb_in_matrix {
+        diag3([1.0; 3])
+    } else {
+        wb_in_rec709(wb_gains(fit.temperature as f32, fit.tint as f32).map(|v| v as f64), space)
+    };
+    apply_transform_mat(fit.matrix, 2f64.powf(fit.exposure), wb, rgb)
+}
+
+fn apply_transform_mat(m: [f64; 9], gain: f64, wb: Mat3, rgb: [f64; 3]) -> [f64; 3] {
+    let after_m = std::array::from_fn(|row| {
+        gain * (m[row * 3] * rgb[0] + m[row * 3 + 1] * rgb[1] + m[row * 3 + 2] * rgb[2])
+    });
+    mat_mul(wb, after_m)
 }
 
 // ---------------------------------------------------------------------------
@@ -955,6 +1031,16 @@ pub struct PatchReport {
 /// through the fitted transform, so the swatch pair shows the correction
 /// the chain will make, and `before` is what the camera actually saw.
 pub fn patch_report(chart: &Chart, samples: &[Option<PatchSample>], fit: &FitResult) -> Vec<PatchReport> {
+    patch_report_in(chart, samples, fit, crate::Space::Rec709)
+}
+
+/// `patch_report` for a photograph worked in `space`.
+pub fn patch_report_in(
+    chart: &Chart,
+    samples: &[Option<PatchSample>],
+    fit: &FitResult,
+    space: crate::Space,
+) -> Vec<PatchReport> {
     let bn = brightest_neutral(chart, samples);
     let de_of: std::collections::HashMap<usize, f64> = fit.residuals.iter().copied().collect();
     let mut rows: Vec<PatchReport> = samples
@@ -971,7 +1057,7 @@ pub fn patch_report(chart: &Chart, samples: &[Option<PatchSample>], fit: &FitRes
                 index: i,
                 name: chart.patches[i].name.clone(),
                 before: s.mean.map(srgb_encode),
-                after: apply_fit(fit, s.mean).map(srgb_encode),
+                after: apply_fit_in(fit, s.mean, space).map(srgb_encode),
                 de: de_of.get(&i).copied(),
                 flag,
             })
@@ -995,7 +1081,7 @@ pub fn patch_report(chart: &Chart, samples: &[Option<PatchSample>], fit: &FitRes
 /// node takes, and the alpha channel always copies through.
 pub(crate) fn color_checker(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineError> {
     let src = image_input(inputs, "in", &node.id)?;
-    let m = [
+    let raw_m = [
         p(&node.params, "m00", 1.0),
         p(&node.params, "m01", 0.0),
         p(&node.params, "m02", 0.0),
@@ -1004,13 +1090,29 @@ pub(crate) fn color_checker(node: &Node, inputs: &[(String, Value)]) -> Result<V
         p(&node.params, "m12", 0.0),
         p(&node.params, "m20", 0.0),
         p(&node.params, "m21", 0.0),
-        p(&node.params, "m22", 0.0),
+        p(&node.params, "m22", 1.0),
     ];
     let ev = p(&node.params, "exposure", 0.0);
     let amount = (p(&node.params, "amount", 100.0) / 100.0).clamp(0.0, 1.0);
-    if (m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] && ev == 0.0) || amount == 0.0 {
+    if (raw_m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] && ev == 0.0) || amount == 0.0 {
         return Ok(Value::Image(Arc::clone(src)));
     }
+    let space = crate::Space::of(node);
+    let m: [f32; 9] = if space == crate::Space::Rec709 {
+        raw_m
+    } else {
+        let m709: Mat3 = [
+            [raw_m[0] as f64, raw_m[1] as f64, raw_m[2] as f64],
+            [raw_m[3] as f64, raw_m[4] as f64, raw_m[5] as f64],
+            [raw_m[6] as f64, raw_m[7] as f64, raw_m[8] as f64],
+        ];
+        let conjugated = mat_prod(rec709_to_space_mat(space), mat_prod(m709, space_to_rec709_mat(space)));
+        [
+            conjugated[0][0] as f32, conjugated[0][1] as f32, conjugated[0][2] as f32,
+            conjugated[1][0] as f32, conjugated[1][1] as f32, conjugated[1][2] as f32,
+            conjugated[2][0] as f32, conjugated[2][1] as f32, conjugated[2][2] as f32,
+        ]
+    };
     let gain = 2f32.powf(ev);
     Ok(Value::Image(Arc::new(map_rgb(src, move |r, g, b| {
         let t = [

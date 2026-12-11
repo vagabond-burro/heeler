@@ -4498,6 +4498,7 @@ export async function renderOriginal(state: State): Promise<{ url: string; image
       const raw = await call<ArrayBuffer>("render_original", {
       graph: serializeBeforeGraph(state, state.activeImage),
       imageId: state.activeImage,
+      space: viewSpace(state),
     });
     const { meta, bytes } = parsePreviewEnvelope(raw);
     logDebug(() => `envelope: ${meta.image_id} ${meta.mime} ${bytes.length}b ${meta.ms}ms ${meta.backend}${meta.roi ? ` roi=[${meta.roi.join(",")}]` : ""}`);

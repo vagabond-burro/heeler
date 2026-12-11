@@ -11,6 +11,7 @@
 // panel and in the window before the scope's place is settled.
 
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type { ViewSpace } from "../state";
 import {
   RELIEF_FOV,
   RELIEF_MEASURES,
@@ -39,6 +40,7 @@ import {
   reliefReadout,
   reliefScaleLines,
   reliefScaleText,
+  reliefSmoothField,
   viewOrbit,
   type Orbit,
   type ReliefField,
@@ -220,9 +222,9 @@ function RangeStrip({ shape, onChange }: { shape: ReliefShape; onChange: (lo: nu
             e.preventDefault();
             if (e.altKey) return reset();
             const v = at(e.clientX);
-            // The nearer handle takes the press, round the seam for hue.
-            const far = (x: number) => (kind === "wrap" ? Math.min(Math.abs(v - x), 1 - Math.abs(v - x)) : Math.abs(v - x));
-            const end = far(lo) <= far(hi) ? "lo" : "hi";
+            // Pick the visually nearer handle on the 0..1 strip (wrap distance
+            // makes lo=0 and hi=1 equidistant everywhere on the bar).
+            const end = Math.abs(v - lo) <= Math.abs(v - hi) ? "lo" : "hi";
             dragging.current = end;
             e.currentTarget.setPointerCapture?.(e.pointerId);
             (e.currentTarget.querySelector(`[data-testid="relief-${end}"]`) as HTMLElement | null)?.focus({ preventScroll: true });
@@ -387,13 +389,13 @@ export function ReliefControls({
             >
               Plane
             </button>
-            <Resettable disabled={!s.plane} onReset={() => set({ level: RELIEF_DEFAULTS.level })}>
+            <Resettable disabled={!s.plane && !s.band} onReset={() => set({ level: RELIEF_DEFAULTS.level })}>
               <TrackSlider
                 label="Plane level"
                 lo={0}
                 hi={100}
                 step={1}
-                disabled={!s.plane}
+                disabled={!s.plane && !s.band}
                 testid="relief-level"
                 hint={resetHint("The level the plane stands at, as a share of the full scale", RELIEF_DEFAULTS.level * 100)}
                 value={Math.round(s.level * 100)}
@@ -557,6 +559,7 @@ uniform float uBand;
 uniform vec2 uBandAt;
 uniform float uStep;
 uniform float uStepFrom;
+uniform float uPoints;
 out vec4 color;
 vec3 ramp(float t) {
   vec3 a = vec3(0.07, 0.09, 0.22), b = vec3(0.16, 0.36, 0.62), c = vec3(0.20, 0.66, 0.60);
@@ -579,10 +582,14 @@ void main() {
   if (uSolid > 0.5) { color = vec4(0.075, 0.071, 0.067, 1.0); return; }
   vec3 c = uRamp > 0.5 ? (uDiverge > 0.5 ? diverge(vAxis) : ramp(vLift)) : t.rgb;
   if (uShade > 0.0) {
-    vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
-    if (n.y < 0.0) n = -n;
-    float d = max(dot(n, normalize(vec3(0.45, 0.8, 0.35))), 0.0);
-    c *= mix(1.0, 0.3 + 0.85 * d, uShade);
+    vec3 cr = cross(dFdx(vPos), dFdy(vPos));
+    float len = length(cr);
+    if (len > 1e-8) {
+      vec3 n = cr / len;
+      if (n.y < 0.0) n = -n;
+      float d = max(dot(n, normalize(vec3(0.45, 0.8, 0.35))), 0.0);
+      c *= mix(1.0, 0.3 + 0.85 * d, uShade);
+    }
   }
   if (uClip > 0.5) {
     if (min(t.r, min(t.g, t.b)) >= 0.995) c = vec3(1.0, 0.16, 0.12);
@@ -597,7 +604,8 @@ void main() {
   // light on dark ground and dark on light.
   if (uStep > 0.0) {
     float g = (vAxis - uStepFrom) / uStep;
-    float d = abs(fract(g - 0.5) - 0.5) / max(0.00001, fwidth(g));
+    float fw = uPoints > 0.5 ? 0.06 : max(0.00001, fwidth(g));
+    float d = abs(fract(g - 0.5) - 0.5) / fw;
     float on = 1.0 - smoothstep(0.6, 1.4, d);
     float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, lum > 0.45 ? vec3(0.05) : vec3(0.95), on * 0.75);
@@ -629,18 +637,41 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgr
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
       console.warn("relief shader:", gl.getShaderInfoLog(sh));
+      gl.deleteShader(sh);
       return null;
     }
     return sh;
   };
   const v = make(gl.VERTEX_SHADER, vs);
   const f = make(gl.FRAGMENT_SHADER, fs);
-  const p = gl.createProgram();
-  if (!v || !f || !p) return null;
+  const p = v && f ? gl.createProgram() : null;
+  if (!v || !f || !p) {
+    if (v) gl.deleteShader(v);
+    if (f) gl.deleteShader(f);
+    if (p) gl.deleteProgram(p);
+    return null;
+  }
   gl.attachShader(p, v);
   gl.attachShader(p, f);
   gl.linkProgram(p);
-  return gl.getProgramParameter(p, gl.LINK_STATUS) ? p : null;
+  gl.deleteShader(v);
+  gl.deleteShader(f);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    console.warn("relief program:", gl.getProgramInfoLog(p));
+    gl.deleteProgram(p);
+    return null;
+  }
+  return p;
+}
+
+function setDrawingSpace(gl: WebGL2RenderingContext, space: ViewSpace) {
+  const colored = gl as WebGL2RenderingContext & { drawingBufferColorSpace?: string };
+  if (!("drawingBufferColorSpace" in colored)) return;
+  try {
+    colored.drawingBufferColorSpace = space === "p3" ? "display-p3" : "srgb";
+  } catch {
+    // Older WebViews may reject display-p3; stay on srgb.
+  }
 }
 
 /** Everything the card holds for the scope. */
@@ -648,6 +679,31 @@ interface Scene {
   gl: WebGL2RenderingContext;
   mesh: WebGLProgram;
   line: WebGLProgram;
+  meshU: {
+    uMvp: WebGLUniformLocation | null;
+    uTex: WebGLUniformLocation | null;
+    uHeight: WebGLUniformLocation | null;
+    uScale: WebGLUniformLocation | null;
+    uDepth: WebGLUniformLocation | null;
+    uLo: WebGLUniformLocation | null;
+    uHi: WebGLUniformLocation | null;
+    uRamp: WebGLUniformLocation | null;
+    uDiverge: WebGLUniformLocation | null;
+    uClip: WebGLUniformLocation | null;
+    uBand: WebGLUniformLocation | null;
+    uBandAt: WebGLUniformLocation | null;
+    uStep: WebGLUniformLocation | null;
+    uStepFrom: WebGLUniformLocation | null;
+    uPoints: WebGLUniformLocation | null;
+    uPoint: WebGLUniformLocation | null;
+    uShade: WebGLUniformLocation | null;
+    uSolid: WebGLUniformLocation | null;
+  };
+  lineU: {
+    uMvp: WebGLUniformLocation | null;
+    uColor: WebGLUniformLocation | null;
+    uSize: WebGLUniformLocation | null;
+  };
   vao: WebGLVertexArrayObject;
   uv: WebGLBuffer;
   tris: WebGLBuffer;
@@ -663,29 +719,28 @@ interface Scene {
   frame: [number, number];
 }
 
-function createScene(canvas: HTMLCanvasElement): Scene | null {
+function createScene(canvas: HTMLCanvasElement, space: ViewSpace): Scene | null {
   const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
-  if (!gl) return null;
+  if (!gl || gl.isContextLost()) return null;
+  setDrawingSpace(gl, space);
   const mesh = program(gl, VERT, FRAG);
-  const line = program(gl, LINE_VERT, LINE_FRAG);
-  if (!mesh || !line) return null;
-  const vao = gl.createVertexArray()!;
-  const uv = gl.createBuffer()!;
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, uv);
+  const line = mesh ? program(gl, LINE_VERT, LINE_FRAG) : null;
+  if (!mesh || !line) {
+    if (mesh) gl.deleteProgram(mesh);
+    if (line) gl.deleteProgram(line);
+    return null;
+  }
+  const vao = gl.createVertexArray();
+  const uv = gl.createBuffer();
+  const tris = gl.createBuffer();
+  const rows = gl.createBuffer();
+  const lineVao = gl.createVertexArray();
+  const lineBuf = gl.createBuffer();
   const aUv = gl.getAttribLocation(mesh, "aUv");
-  gl.enableVertexAttribArray(aUv);
-  gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
-  const lineVao = gl.createVertexArray()!;
-  const lineBuf = gl.createBuffer()!;
-  gl.bindVertexArray(lineVao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
   const aPos = gl.getAttribLocation(line, "aPos");
-  gl.enableVertexAttribArray(aPos);
-  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
-  gl.bindVertexArray(null);
   const texture = (filter: number) => {
-    const t = gl.createTexture()!;
+    const t = gl.createTexture();
+    if (!t) return null;
     gl.bindTexture(gl.TEXTURE_2D, t);
     for (const [k, v] of [
       [gl.TEXTURE_MIN_FILTER, filter],
@@ -697,9 +752,89 @@ function createScene(canvas: HTMLCanvasElement): Scene | null {
     }
     return t;
   };
+  const tex = texture(gl.LINEAR);
+  const heights = texture(gl.NEAREST);
+  if (!vao || !uv || !tris || !rows || !lineVao || !lineBuf || !tex || !heights || aUv < 0 || aPos < 0) {
+    gl.deleteProgram(mesh);
+    gl.deleteProgram(line);
+    for (const b of [uv, tris, rows, lineBuf]) if (b) gl.deleteBuffer(b);
+    if (vao) gl.deleteVertexArray(vao);
+    if (lineVao) gl.deleteVertexArray(lineVao);
+    if (tex) gl.deleteTexture(tex);
+    if (heights) gl.deleteTexture(heights);
+    return null;
+  }
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, uv);
+  gl.enableVertexAttribArray(aUv);
+  gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(lineVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+  const meshU = {
+    uMvp: gl.getUniformLocation(mesh, "uMvp"),
+    uTex: gl.getUniformLocation(mesh, "uTex"),
+    uHeight: gl.getUniformLocation(mesh, "uHeight"),
+    uScale: gl.getUniformLocation(mesh, "uScale"),
+    uDepth: gl.getUniformLocation(mesh, "uDepth"),
+    uLo: gl.getUniformLocation(mesh, "uLo"),
+    uHi: gl.getUniformLocation(mesh, "uHi"),
+    uRamp: gl.getUniformLocation(mesh, "uRamp"),
+    uDiverge: gl.getUniformLocation(mesh, "uDiverge"),
+    uClip: gl.getUniformLocation(mesh, "uClip"),
+    uBand: gl.getUniformLocation(mesh, "uBand"),
+    uBandAt: gl.getUniformLocation(mesh, "uBandAt"),
+    uStep: gl.getUniformLocation(mesh, "uStep"),
+    uStepFrom: gl.getUniformLocation(mesh, "uStepFrom"),
+    uPoints: gl.getUniformLocation(mesh, "uPoints"),
+    uPoint: gl.getUniformLocation(mesh, "uPoint"),
+    uShade: gl.getUniformLocation(mesh, "uShade"),
+    uSolid: gl.getUniformLocation(mesh, "uSolid"),
+  };
+  const lineU = {
+    uMvp: gl.getUniformLocation(line, "uMvp"),
+    uColor: gl.getUniformLocation(line, "uColor"),
+    uSize: gl.getUniformLocation(line, "uSize"),
+  };
   // The heights are whole numbers of nothing in particular, which the
   // card will not blend for itself: each is read as it stands.
-  return { gl, mesh, line, vao, uv, tris: gl.createBuffer()!, rows: gl.createBuffer()!, lineVao, lineBuf, tex: texture(gl.LINEAR), heights: texture(gl.NEAREST), grid: [0, 0], counts: { tris: 0, rows: 0, points: 0 }, frame: [0, 0] };
+  return { gl, mesh, line, meshU, lineU, vao, uv, tris, rows, lineVao, lineBuf, tex, heights, grid: [0, 0], counts: { tris: 0, rows: 0, points: 0 }, frame: [0, 0] };
+}
+
+function disposeScene(sc: Scene) {
+  const { gl } = sc;
+  if (gl.isContextLost()) return;
+  gl.deleteProgram(sc.mesh);
+  gl.deleteProgram(sc.line);
+  for (const b of [sc.uv, sc.tris, sc.rows, sc.lineBuf]) gl.deleteBuffer(b);
+  gl.deleteVertexArray(sc.vao);
+  gl.deleteVertexArray(sc.lineVao);
+  gl.deleteTexture(sc.tex);
+  gl.deleteTexture(sc.heights);
+}
+
+function uploadFrame(sc: Scene, frame: ReliefFrame | null, detail: number) {
+  const { gl } = sc;
+  if (gl.isContextLost()) return;
+  if (!frame) {
+    sc.frame = [0, 0];
+    return;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, sc.tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, frame.w, frame.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(frame.pixels.buffer, frame.pixels.byteOffset, frame.pixels.byteLength));
+  sc.frame = [frame.w, frame.h];
+  const [gw, gh] = reliefGrid(frame, detail);
+  if (gw !== sc.grid[0] || gh !== sc.grid[1]) buildGrid(sc, gw, gh);
+}
+
+function uploadField(sc: Scene, field: ReliefField | null) {
+  const { gl } = sc;
+  if (!field || gl.isContextLost()) return;
+  gl.bindTexture(gl.TEXTURE_2D, sc.heights);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, field.w, field.h, 0, gl.RED, gl.FLOAT, field.axis);
 }
 
 /** The mesh for a grid of heights: where each sits in the frame, the
@@ -752,6 +887,7 @@ const PLANE_2: [number, number, number] = [0.95, 0.72, 0.5];
 
 function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, depth: number, markers: Marker[]) {
   const { gl } = sc;
+  if (gl.isContextLost()) return;
   const w = gl.drawingBufferWidth;
   const h = gl.drawingBufferHeight;
   gl.viewport(0, 0, w, h);
@@ -764,49 +900,50 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
   gl.enable(gl.DEPTH_TEST);
 
   gl.useProgram(sc.mesh);
-  const u = (name: string) => gl.getUniformLocation(sc.mesh, name);
-  gl.uniformMatrix4fv(u("uMvp"), false, mvp);
+  const u = sc.meshU;
+  gl.uniformMatrix4fv(u.uMvp, false, mvp);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, sc.tex);
-  gl.uniform1i(u("uTex"), 0);
+  gl.uniform1i(u.uTex, 0);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, sc.heights);
-  gl.uniform1i(u("uHeight"), 1);
+  gl.uniform1i(u.uHeight, 1);
   gl.activeTexture(gl.TEXTURE0);
-  gl.uniform1f(u("uScale"), s.scale);
-  gl.uniform1f(u("uDepth"), depth);
-  gl.uniform1f(u("uLo"), s.lo);
-  gl.uniform1f(u("uHi"), s.hi);
-  gl.uniform1f(u("uRamp"), s.ramp ? 1 : 0);
-  gl.uniform1f(u("uDiverge"), s.change ? 1 : 0);
-  gl.uniform1f(u("uClip"), s.clip ? 1 : 0);
-  gl.uniform1f(u("uBand"), s.band ? 1 : 0);
-  gl.uniform2f(u("uBandAt"), Math.min(s.level, s.level2), Math.max(s.level, s.level2));
-  gl.uniform1f(u("uStep"), s.contours && lines.length > 1 ? lines[1] - lines[0] : 0);
-  gl.uniform1f(u("uStepFrom"), lines[0] ?? 0);
+  gl.uniform1f(u.uScale, s.scale);
+  gl.uniform1f(u.uDepth, depth);
+  gl.uniform1f(u.uLo, s.lo);
+  gl.uniform1f(u.uHi, s.hi);
+  gl.uniform1f(u.uRamp, s.ramp ? 1 : 0);
+  gl.uniform1f(u.uDiverge, s.change ? 1 : 0);
+  gl.uniform1f(u.uClip, s.clip ? 1 : 0);
+  gl.uniform1f(u.uBand, s.band ? 1 : 0);
+  gl.uniform2f(u.uBandAt, Math.min(s.level, s.level2), Math.max(s.level, s.level2));
+  gl.uniform1f(u.uStep, s.contours && lines.length > 1 ? lines[1] - lines[0] : 0);
+  gl.uniform1f(u.uStepFrom, lines[0] ?? 0);
+  gl.uniform1f(u.uPoints, s.style === "points" ? 1 : 0);
   // One point a height, sized to close the gaps between neighbors.
   const pointPx = (RELIEF_WIDTH / sc.grid[0]) * h * (0.5 / Math.tan(RELIEF_FOV / 2)) * 1.15;
-  gl.uniform1f(u("uPoint"), orbit.flat ? pointPx / Math.max(0.05, orbit.dist) : pointPx);
+  gl.uniform1f(u.uPoint, orbit.flat ? pointPx / Math.max(0.05, orbit.dist) : pointPx);
   gl.bindVertexArray(sc.vao);
   if (s.style === "surface") {
-    gl.uniform1f(u("uShade"), s.shade);
-    gl.uniform1f(u("uSolid"), 0);
+    gl.uniform1f(u.uShade, s.shade);
+    gl.uniform1f(u.uSolid, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sc.tris);
     gl.drawElements(gl.TRIANGLES, sc.counts.tris, gl.UNSIGNED_INT, 0);
   } else if (s.style === "ridges") {
-    gl.uniform1f(u("uShade"), 0);
-    gl.uniform1f(u("uSolid"), 1);
+    gl.uniform1f(u.uShade, 0);
+    gl.uniform1f(u.uSolid, 1);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1, 2);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sc.tris);
     gl.drawElements(gl.TRIANGLES, sc.counts.tris, gl.UNSIGNED_INT, 0);
     gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.uniform1f(u("uSolid"), 0);
+    gl.uniform1f(u.uSolid, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sc.rows);
     gl.drawElements(gl.LINES, sc.counts.rows, gl.UNSIGNED_INT, 0);
   } else {
-    gl.uniform1f(u("uShade"), 0);
-    gl.uniform1f(u("uSolid"), 0);
+    gl.uniform1f(u.uShade, 0);
+    gl.uniform1f(u.uSolid, 0);
     gl.drawArrays(gl.POINTS, 0, sc.counts.points);
   }
 
@@ -816,16 +953,16 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
   const z = depth / 2;
   const frame: number[] = [-x, 0, -z, x, 0, -z, x, 0, -z, x, 0, z, x, 0, z, -x, 0, z, -x, 0, z, -x, 0, -z, -x, 0, -z, -x, s.scale, -z];
   for (const a of lines) {
-    if (!reliefInRange(a, s.lo - 1e-6, s.hi + 1e-6)) continue;
+    if (!reliefInRange(a, s.lo, s.hi, 1e-6)) continue;
     frame.push(-x, lift(a), -z, -x - 0.04, lift(a), -z);
   }
   gl.useProgram(sc.line);
-  const lu = (name: string) => gl.getUniformLocation(sc.line, name);
-  gl.uniformMatrix4fv(lu("uMvp"), false, mvp);
+  const lu = sc.lineU;
+  gl.uniformMatrix4fv(lu.uMvp, false, mvp);
   gl.bindVertexArray(sc.lineVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, sc.lineBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(frame), gl.DYNAMIC_DRAW);
-  gl.uniform4f(lu("uColor"), 0.3, 0.29, 0.27, 1);
+  gl.uniform4f(lu.uColor, 0.3, 0.29, 0.27, 1);
   gl.drawArrays(gl.LINES, 0, frame.length / 3);
   // The planes, after everything solid: each is hidden by what rises
   // through it and tints what lies under it, and writes no depth of its
@@ -841,9 +978,9 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
       const quad = [-x, y, -z, x, y, -z, x, y, z, -x, y, -z, x, y, z, -x, y, z];
       const edge = [-x, y, -z, x, y, -z, x, y, -z, x, y, z, x, y, z, -x, y, z, -x, y, z, -x, y, -z];
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...quad, ...edge]), gl.DYNAMIC_DRAW);
-      gl.uniform4f(lu("uColor"), c[0], c[1], c[2], 0.24);
+      gl.uniform4f(lu.uColor, c[0], c[1], c[2], 0.24);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
-      gl.uniform4f(lu("uColor"), c[0], c[1], c[2], 0.85);
+      gl.uniform4f(lu.uColor, c[0], c[1], c[2], 0.85);
       gl.drawArrays(gl.LINES, 6, 8);
     }
     gl.depthMask(true);
@@ -852,10 +989,10 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
   // The marked points, over everything: the one the view turns around
   // and any marked from the relief or from the photograph.
   gl.disable(gl.DEPTH_TEST);
-  gl.uniform1f(lu("uSize"), 6 * (window.devicePixelRatio || 1));
+  gl.uniform1f(lu.uSize, 6 * Math.min(2, window.devicePixelRatio || 1));
   for (const m of markers) {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([m.at[0], 0, m.at[2], m.at[0], m.at[1], m.at[2]]), gl.DYNAMIC_DRAW);
-    gl.uniform4f(lu("uColor"), m.color[0], m.color[1], m.color[2], 1);
+    gl.uniform4f(lu.uColor, m.color[0], m.color[1], m.color[2], 1);
     gl.drawArrays(gl.LINES, 0, 2);
     gl.drawArrays(gl.POINTS, 1, 1);
   }
@@ -890,8 +1027,10 @@ export const ReliefPlot = React.forwardRef<
     /** write the scale's numbers beside its ticks: for a plot with the
      * room, which the panel's is not */
     numbered?: boolean;
+    /** the color space the frame pixels live in */
+    space?: ViewSpace;
   }
->(function ReliefPlot({ frame, before, settings, picking, onPicked, onReadout, mark, probe, onMark, onTurned, numbered = false }, ref) {
+>(function ReliefPlot({ frame, before, settings, picking, onPicked, onReadout, mark, probe, onMark, onTurned, numbered = false, space = "srgb" }, ref) {
   const numbersRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
@@ -901,16 +1040,21 @@ export const ReliefPlot = React.forwardRef<
   const fitted = useRef(false);
   const queued = useRef(0);
   const shape = reliefShape(settings);
-  // The heights, worked out again only when the frame or what shapes
-  // them changes: the stretch is the card's, so From and To cost nothing.
-  const field = useMemo<ReliefField | null>(
-    () => (frame ? reliefField(frame, { ...shape, lo: 0, hi: 1 }, shape.change ? before : null) : null),
+  // Raw heights are measured only when the frame or measure changes; smoothing
+  // runs separately so dragging Smooth skips RGB decoding and measurement.
+  const baseField = useMemo<ReliefField | null>(
+    () => (frame ? reliefField(frame, { ...shape, smooth: 0, lo: 0, hi: 1 }, shape.change ? before : null, space) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [frame, before, shape.measure, shape.change, shape.stops, shape.smooth],
+    [frame, before, shape.measure, shape.change, shape.stops, space],
+  );
+  const field = useMemo<ReliefField | null>(
+    () => (baseField ? reliefSmoothField(baseField, shape) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [baseField, shape.smooth, shape.measure, shape.change],
   );
   const stretched = useMemo<ReliefField | null>(() => (field ? { ...field, lo: settings.lo, hi: settings.hi } : null), [field, settings.lo, settings.hi]);
-  const live = useRef({ field: stretched, settings, shape, picking, onPicked, onReadout, onMark, mark, probe });
-  live.current = { field: stretched, settings, shape, picking, onPicked, onReadout, onMark, mark, probe };
+  const live = useRef({ frame, rawField: field, field: stretched, settings, shape, picking, onPicked, onReadout, onMark, mark, probe, space });
+  live.current = { frame, rawField: field, field: stretched, settings, shape, picking, onPicked, onReadout, onMark, mark, probe, space };
 
   const aspect = () => {
     const c = canvasRef.current;
@@ -930,7 +1074,7 @@ export const ReliefPlot = React.forwardRef<
     if (numberedNow.current && depth > 0 && c.clientHeight > 1) {
       const m = orbitMatrix(orbit.current, c.clientWidth / c.clientHeight);
       for (const a of reliefScaleLines(sh)) {
-        if (!reliefInRange(a, s.lo - 1e-6, s.hi + 1e-6)) continue;
+        if (!reliefInRange(a, s.lo, s.hi, 1e-6)) continue;
         const p = reliefProject(m, [-RELIEF_WIDTH / 2 - 0.06, reliefLift(a, s.lo, s.hi) * s.scale, -depth / 2], c.clientWidth, c.clientHeight);
         // One too near the last would be written over it: seen from
         // above the scale is end on, and none is written past the first.
@@ -992,7 +1136,7 @@ export const ReliefPlot = React.forwardRef<
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const sc = createScene(canvas);
+    const sc = createScene(canvas, live.current.space);
     scene.current = sc;
     if (!sc) {
       setFailed(true);
@@ -1012,6 +1156,26 @@ export const ReliefPlot = React.forwardRef<
       }
       redraw();
     };
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      if (queued.current) {
+        cancelAnimationFrame(queued.current);
+        queued.current = 0;
+      }
+      scene.current = null;
+    };
+    const onRestored = () => {
+      const restored = createScene(canvas, live.current.space);
+      scene.current = restored;
+      if (!restored) {
+        setFailed(true);
+        return;
+      }
+      setFailed(false);
+      uploadFrame(restored, live.current.frame, live.current.settings.detail);
+      uploadField(restored, live.current.rawField);
+      measure();
+    };
     measure();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     ro?.observe(canvas);
@@ -1019,45 +1183,40 @@ export const ReliefPlot = React.forwardRef<
     // it would otherwise do.
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      orbit.current = orbitZoom(orbit.current, Math.exp(e.deltaY * 0.0015));
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      orbit.current = orbitZoom(orbit.current, Math.exp(dy * 0.0015));
       redraw();
     };
     canvas.addEventListener("wheel", wheel, { passive: false });
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", onRestored);
     return () => {
       ro?.disconnect();
       canvas.removeEventListener("wheel", wheel);
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
       if (queued.current) cancelAnimationFrame(queued.current);
       queued.current = 0;
-      const { gl } = sc;
-      gl.deleteProgram(sc.mesh);
-      gl.deleteProgram(sc.line);
-      for (const b of [sc.uv, sc.tris, sc.rows, sc.lineBuf]) gl.deleteBuffer(b);
-      gl.deleteVertexArray(sc.vao);
-      gl.deleteVertexArray(sc.lineVao);
-      gl.deleteTexture(sc.tex);
-      gl.deleteTexture(sc.heights);
+      if (scene.current) disposeScene(scene.current);
       scene.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const sc = scene.current;
+    if (!sc || sc.gl.isContextLost()) return;
+    setDrawingSpace(sc.gl, space);
+    redraw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [space]);
 
   // A new frame is a new texture of colors; the mesh is rebuilt only
   // when its grid changes, with the frame's shape or the detail asked for.
   useEffect(() => {
     const sc = scene.current;
     if (!sc) return;
-    if (!frame) {
-      sc.frame = [0, 0];
-      redraw();
-      return;
-    }
-    const { gl } = sc;
-    gl.bindTexture(gl.TEXTURE_2D, sc.tex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, frame.w, frame.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(frame.pixels.buffer, frame.pixels.byteOffset, frame.pixels.byteLength));
-    sc.frame = [frame.w, frame.h];
-    const [gw, gh] = reliefGrid(frame, settings.detail);
-    if (gw !== sc.grid[0] || gh !== sc.grid[1]) buildGrid(sc, gw, gh);
+    uploadFrame(sc, frame, settings.detail);
     redraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frame, settings.detail]);
@@ -1066,14 +1225,12 @@ export const ReliefPlot = React.forwardRef<
   useEffect(() => {
     const sc = scene.current;
     if (!sc || !field) return;
-    const { gl } = sc;
-    gl.bindTexture(gl.TEXTURE_2D, sc.heights);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, field.w, field.h, 0, gl.RED, gl.FLOAT, field.axis);
+    uploadField(sc, field);
     redraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [field]);
 
-  useEffect(redraw);
+  useEffect(redraw, [settings, stretched, mark?.[0], mark?.[1], probe?.[0], probe?.[1], numbered]);
 
   // The pixel under the pointer on the photograph is read out here too.
   useEffect(() => {
@@ -1085,13 +1242,30 @@ export const ReliefPlot = React.forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [probe?.[0], probe?.[1], stretched]);
 
+  // Escape cancels Pick Center.
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      live.current.onPicked();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [picking]);
+
   const hit = (e: { clientX: number; clientY: number }) => {
     const c = canvasRef.current;
     const f = live.current.field;
     if (!c || !f) return null;
     const r = c.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return null;
-    const ray = orbitRay(orbit.current, r.width / r.height, ((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
+    const rw = c.clientWidth || r.width;
+    const rh = c.clientHeight || r.height;
+    if (rw <= 0 || rh <= 0) return null;
+    const left = r.left + c.clientLeft;
+    const top = r.top + c.clientTop;
+    const ray = orbitRay(orbit.current, rw / rh, ((e.clientX - left) / rw) * 2 - 1, 1 - ((e.clientY - top) / rh) * 2);
     return reliefHit(f, live.current.settings.scale, ray.origin, ray.dir);
   };
   const center = (e: { clientX: number; clientY: number }) => {
@@ -1102,7 +1276,8 @@ export const ReliefPlot = React.forwardRef<
     redraw();
   };
 
-  const drag = useRef<{ x: number; y: number; pan: boolean; moved: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; pan: boolean; moved: number; dragging: boolean } | null>(null);
+  const lastClick = useRef<{ at: number; x: number; y: number; prevMark: FramePoint | null } | null>(null);
   const waiting = settings.change && !before;
   const plotHint = picking ? "Click a point on the relief to turn the view around it" : HINT;
   return (
@@ -1114,7 +1289,8 @@ export const ReliefPlot = React.forwardRef<
         aria-label="The photograph as a relief"
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
-          drag.current = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: 0 };
+          if (e.button !== 0 && e.button !== 2) return;
+          drag.current = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: 0, dragging: false };
           e.currentTarget.setPointerCapture?.(e.pointerId);
         }}
         onPointerMove={(e) => {
@@ -1128,9 +1304,15 @@ export const ReliefPlot = React.forwardRef<
           }
           const dx = e.clientX - d.x;
           const dy = e.clientY - d.y;
+          if (!d.dragging) {
+            // How far from the press, not how far traveled: a hand that
+            // trembles on the spot has gone nowhere.
+            d.moved = Math.hypot(dx, dy);
+            if (d.moved < 5 || (live.current.picking && !d.pan)) return;
+            d.dragging = true;
+          }
           d.x = e.clientX;
           d.y = e.clientY;
-          d.moved += Math.abs(dx) + Math.abs(dy);
           const h = Math.max(1, e.currentTarget.clientHeight);
           if (!d.pan && orbit.current.flat) onTurned?.();
           orbit.current = d.pan ? orbitPan(orbit.current, dx / h, dy / h) : orbitTurn(orbit.current, dx * 0.008, dy * 0.008);
@@ -1139,11 +1321,19 @@ export const ReliefPlot = React.forwardRef<
         onPointerUp={(e) => {
           const d = drag.current;
           drag.current = null;
-          if (!d || d.moved >= 5 || d.pan) return;
+          if (!d || d.dragging || d.moved >= 5 || d.pan) return;
           if (picking) {
             center(e);
             return;
           }
+          // Skip mark toggle on the second click of a double-click so centering
+          // does not delete an existing pinned mark.
+          const now = performance.now();
+          const prev = lastClick.current;
+          if (prev && now - prev.at < 400 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 10) {
+            return;
+          }
+          lastClick.current = { at: now, x: e.clientX, y: e.clientY, prevMark: live.current.mark };
           // A click marks the pixel under it on the photograph; a click
           // on the mark, or off the relief, takes the mark away.
           const s = hit(e);
@@ -1156,7 +1346,14 @@ export const ReliefPlot = React.forwardRef<
           drag.current = null;
         }}
         onPointerLeave={() => onReadout(null)}
-        onDoubleClick={center}
+        onDoubleClick={(e) => {
+          const prev = lastClick.current;
+          if (prev && performance.now() - prev.at < 500) {
+            lastClick.current = null;
+            onMark(prev.prevMark);
+          }
+          center(e);
+        }}
         style={{
           position: "absolute",
           inset: 0,

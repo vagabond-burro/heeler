@@ -279,9 +279,9 @@ fn split_tone(
 // Base tone profile: S-curve applied in display space, mirroring the CPU
 // op's sRGB transfer pair. Baseline gain in scene space first, toe crush
 // in display space last. p0 = (s_amount, toe, rolloff, gain),
-// p1 = (crush, colorfulness_factor, 0, 0)
+// p1 = (crush, colorfulness_factor, curve_black, 0)
 fn profile_curve(v: f32) -> f32 {
-    let d = shoulder(to_display(max(v, 0.0) * u.p0.w), u.p0.z);
+    let d = shoulder(to_display(select(0.0, v, v > 0.0) * u.p0.w), u.p0.z);
     let s = d * d * (3.0 - 2.0 * d);
     var curved = clamp(d + (s - d) * u.p0.x + u.p0.y * (1.0 - d), 0.0, 1.0);
     let f = 1.0 - curved;
@@ -305,7 +305,7 @@ fn tone_profile(
         // carried_below_zero does.
         let v = src[i + c];
         if (v < 0.0) {
-            o[c] = 2.0 * profile_curve(0.0) - profile_curve(-v);
+            o[c] = 2.0 * u.p1.z - profile_curve(-v);
         } else {
             o[c] = profile_curve(v);
         }
@@ -470,10 +470,10 @@ pub struct GpuEngine {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
-    /// Last uploaded source, keyed by the caller's cache key. During a
-    /// slider drag the source never changes, so every render after the
-    /// first skips the host-to-device copy entirely.
-    resident: std::sync::Mutex<Option<(u64, wgpu::Buffer, u64)>>,
+    /// Last uploaded source, keyed by the caller's cache key and working
+    /// space. During a slider drag the source never changes, so every render
+    /// after the first skips the host-to-device copy entirely.
+    resident: std::sync::Mutex<Option<(u64, heeler_engine::Space, wgpu::Buffer, u64)>>,
     /// Ping-pong scratch and the readback staging buffer, cached by
     /// frame size. Before this, every render allocated two frame-sized
     /// storage buffers plus a frame-sized staging buffer and dropped
@@ -493,7 +493,7 @@ pub struct GpuEngine {
 impl GpuEngine {
     /// Device source plus two working buffers and the readback buffer.
     pub fn cached_bytes(&self) -> usize {
-        let source = self.resident.lock().ok().and_then(|v| v.as_ref().map(|(_, _, n)| *n)).unwrap_or(0);
+        let source = self.resident.lock().ok().and_then(|v| v.as_ref().map(|(_, _, _, n)| *n)).unwrap_or(0);
         let scratch = self.scratch.lock().ok().and_then(|v| v.as_ref().map(|(n, _, _, _)| n.saturating_mul(3))).unwrap_or(0);
         source.saturating_add(scratch).min(usize::MAX as u64) as usize
     }
@@ -731,9 +731,19 @@ impl GpuEngine {
                 let gain = 2f32.powf(get("baseline_ev", 0.0));
                 let crush = (get("shadow_toe", 0.0) / 100.0).clamp(0.0, 1.0);
                 let color = 1.0 + get("colorfulness", 0.0).clamp(-100.0, 100.0) / 100.0;
+                // Precompute profile_curve(0.0) once per node so the WGSL
+                // loop never recomputes black for negative channels.
+                let mut black_curved = toe.clamp(0.0, 1.0);
+                let bf = 1.0 - black_curved;
+                black_curved -= crush * black_curved * bf * bf * bf;
+                let black = if black_curved <= 0.04045 {
+                    black_curved / 12.92
+                } else {
+                    ((black_curved + 0.055) / 1.055).powf(2.4)
+                };
                 Ok((
                     "tone_profile",
-                    pad([s_amount, toe, rolloff, gain, crush, color, 0.0, 0.0]),
+                    pad([s_amount, toe, rolloff, gain, crush, color, black, 0.0]),
                 ))
             }
             "heeler.color_grade" => {
@@ -827,7 +837,7 @@ impl GpuEngine {
         // The source lives in its own read-only buffer so it can stay
         // resident across renders; dispatches ping-pong between scratch.
         let mut resident = self.resident.lock().map_err(|_| GpuError::Readback)?;
-        let reuse = matches!((key, resident.as_ref()), (Some(k), Some((rk, _, rl))) if k == *rk && byte_len == *rl);
+        let reuse = matches!((key, resident.as_ref()), (Some(k), Some((rk, rs, _, rl))) if k == *rk && space == *rs && byte_len == *rl);
         if !reuse {
             let buf = self
                 .device
@@ -836,9 +846,9 @@ impl GpuEngine {
                     contents: bytemuck::cast_slice(&src.data),
                     usage: wgpu::BufferUsages::STORAGE,
                 });
-            *resident = Some((key.unwrap_or(u64::MAX), buf, byte_len));
+            *resident = Some((key.unwrap_or(u64::MAX), space, buf, byte_len));
         }
-        let src_buf = &resident.as_ref().expect("just set").1;
+        let src_buf = &resident.as_ref().expect("just set").2;
 
         let mk_scratch = |label, usage| {
             self.device.create_buffer(&wgpu::BufferDescriptor {

@@ -96,13 +96,18 @@ export function selectPhotosBy(s: State, dispatch: (c: Command) => void, match: 
  * are, so this one waits for it; `tagged` is that question, the
  * desktop's by default. */
 export async function selectPhotosTagged(
-  s: State,
+  s: State | (() => State),
   dispatch: (c: Command) => void,
   term: string,
   how: SelectHow = "replace",
   tagged?: (term: string) => Promise<string[]>,
 ): Promise<void> {
-  const ask = tagged ?? (await import("./bridge")).imagesWithKeyword;
-  const ids = await ask(term);
-  selectPhotosBy(s, dispatch, { kind: "tag", term, ids }, how);
+  try {
+    const ask = tagged ?? (await import("./bridge")).imagesWithKeyword;
+    const ids = await ask(term);
+    const cur = typeof s === "function" ? s() : s;
+    selectPhotosBy(cur, dispatch, { kind: "tag", term, ids }, how);
+  } catch {
+    dispatch({ type: "set_notice", text: `Could not read photographs tagged "${term}".` });
+  }
 }

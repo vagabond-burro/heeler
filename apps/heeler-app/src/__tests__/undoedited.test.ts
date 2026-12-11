@@ -6,7 +6,7 @@
 // written to it) keeps the badge too.
 
 import { expect, it } from "vitest";
-import { initialState } from "../data";
+import { initialState, NEUTRAL_NODES, NEUTRAL_WIRES } from "../data";
 import { reduce, type Command, type State } from "../state";
 
 const run = (s: State, ...commands: Command[]) => commands.reduce(reduce, s);
@@ -61,4 +61,26 @@ it("a stashed photograph's history takes an outside edit too", () => {
   const back = run(away, { type: "select_image", id: first });
   expect(back.undoStack.length).toBeGreaterThan(0);
   expect(edited(run(back, { type: "undo" }), first)).toBe(true);
+});
+
+it("undoing once after materializing a main tool keeps the photo edited while the added node stays", () => {
+  const start: State = withBadge(
+    { ...initialState(), nodes: structuredClone(NEUTRAL_NODES), wires: structuredClone(NEUTRAL_WIRES) },
+    false,
+  );
+  expect(start.nodes.some((n) => n.id === "bw")).toBe(false);
+  // Writing a non-neutral param to an unmaterialized main tool (bw) pushes
+  // both an Add step and the param write step.
+  const toned = run(start, { type: "set_param", id: "bw", param: "red", value: 20 });
+  expect(edited(toned)).toBe(true);
+  expect(toned.nodes.some((n) => n.id === "bw")).toBe(true);
+  expect(toned.undoStack.length).toBe(2);
+
+  const afterOneUndo = run(toned, { type: "undo" });
+  expect(afterOneUndo.nodes.some((n) => n.id === "bw")).toBe(true);
+  expect(edited(afterOneUndo), "bw node is still in the graph").toBe(true);
+
+  const allBack = run(afterOneUndo, { type: "undo" });
+  expect(allBack.nodes.some((n) => n.id === "bw")).toBe(false);
+  expect(edited(allBack)).toBe(false);
 });

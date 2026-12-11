@@ -26,15 +26,17 @@ fn main() {
     let (top, left) = (p.top.max(q.top), p.left.max(q.left));
     let (bottom, right) = ((p.top + p.height).min(q.top + q.height), (p.left + p.width).min(q.left + q.width));
     let (mut differ, mut largest, mut sites) = (0u64, 0u32, 0u64);
-    for r in top..bottom {
-        let a = &cfa[(r - p.top) * p.width + (left - p.left)..][..right - left];
-        let b = &reference[(r - q.top) * q.width + (left - q.left)..][..right - left];
-        for (&x, &y) in a.iter().zip(b) {
-            let d = (x as i32 - y as i32).unsigned_abs();
-            differ += (d != 0) as u64;
-            largest = largest.max(d);
+    if top < bottom && left < right {
+        for r in top..bottom {
+            let a = &cfa[(r - p.top) * p.width + (left - p.left)..][..right - left];
+            let b = &reference[(r - q.top) * q.width + (left - q.left)..][..right - left];
+            for (&x, &y) in a.iter().zip(b) {
+                let d = (x as i32 - y as i32).unsigned_abs();
+                differ += (d != 0) as u64;
+                largest = largest.max(d);
+            }
+            sites += (right - left) as u64;
         }
-        sites += (right - left) as u64;
     }
     println!(
         "{} | area {} {} {} {} of {} {} | black {:?} white {} | reference area {} {} {} {} black {:?} white {} | unpack {:.0} ms | sites {} differ {} largest {}",

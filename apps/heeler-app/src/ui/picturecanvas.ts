@@ -16,9 +16,28 @@ export function pictureSettings(space: ViewSpace, more?: Settings): Settings | u
   return space === "p3" ? { ...more, colorSpace: "display-p3" } : more;
 }
 
-/** A 2D context for a canvas that holds the photograph in `space`. */
+/** A 2D context for a canvas that holds the photograph in `space`. Falls back
+ * to an sRGB context if an older WebView rejects `"display-p3"` (throwing
+ * TypeError) or returns null for it. */
 export function pictureContext(canvas: HTMLCanvasElement, space: ViewSpace, more?: Settings): CanvasRenderingContext2D | null {
-  return canvas.getContext("2d", pictureSettings(space, more));
+  if (space !== "p3") return canvas.getContext("2d", more);
+  try {
+    const ctx = canvas.getContext("2d", pictureSettings(space, more));
+    if (ctx) return ctx;
+  } catch {
+    // Older WebViews reject "display-p3" in PredefinedColorSpace; fall back to sRGB.
+  }
+  return canvas.getContext("2d", more);
+}
+
+/** Whether `ctx` actually runs in Display P3: checks `getContextAttributes()`
+ * when available so a silent fallback to sRGB is never misread as Display P3. */
+export function contextIsWide(ctx: CanvasRenderingContext2D, requested: ViewSpace): boolean {
+  if (typeof ctx.getContextAttributes === "function") {
+    const actual = ctx.getContextAttributes()?.colorSpace;
+    if (actual) return actual === "display-p3";
+  }
+  return requested === "p3";
 }
 
 // The space the canvas is shown in now, for the canvases that copy the

@@ -4082,12 +4082,18 @@ function PhotoSelectRows({
   /** closes the menu the rows are in */
   done: () => void;
 }) {
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const [tags, setTags] = useState<string[] | null>(null);
   useEffect(() => {
     let live = true;
-    void allKeywords().then((all) => {
-      if (live) setTags(all);
-    });
+    void allKeywords()
+      .then((all) => {
+        if (live) setTags(all);
+      })
+      .catch(() => {
+        if (live) setTags([]);
+      });
     return () => {
       live = false;
     };
@@ -4128,7 +4134,7 @@ function PhotoSelectRows({
         why={none ? why : "No photograph in the catalog has a tag yet."}
       >
         {(tags ?? []).map((t) =>
-          row(`${prefix}-tag-${t}`, t, `Select every photograph tagged "${t}"`, (how) => void selectPhotosTagged(state, dispatch, t, how)),
+          row(`${prefix}-tag-${t}`, t, `Select every photograph tagged "${t}"`, (how) => void selectPhotosTagged(() => stateRef.current, dispatch, t, how)),
         )}
       </SubMenu>
     </>

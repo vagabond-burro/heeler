@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialState } from "../data";
 import { PREVIEW_SPACES, frameLook, reduce, viewSpace, type State } from "../state";
 import { settleSignature } from "../appparts";
-import { gamutReport, renderPreview } from "../bridge";
-import { pictureSettings, setShownSpace, shownContext, shownSpace } from "../ui/picturecanvas";
+import { gamutReport, renderOriginal, renderPreview } from "../bridge";
+import { contextIsWide, pictureContext, pictureSettings, setShownSpace, shownContext, shownSpace } from "../ui/picturecanvas";
 import { SETTINGS } from "../ui/preferencesparts";
 
 const invoked = vi.hoisted(() => [] as [string, Record<string, unknown>][]);
@@ -75,11 +75,13 @@ describe("the wire", () => {
     const wide = reduce(s, { type: "set_screen_wide", wide: true });
     await renderPreview(s).catch(() => undefined);
     await renderPreview(wide).catch(() => undefined);
+    await renderOriginal(wide).catch(() => undefined);
     await gamutReport(wide);
-    const sent = invoked.filter(([cmd]) => cmd === "render_preview" || cmd === "gamut_report").map(([cmd, a]) => [cmd, a.space]);
+    const sent = invoked.filter(([cmd]) => cmd === "render_preview" || cmd === "render_original" || cmd === "gamut_report").map(([cmd, a]) => [cmd, a.space]);
     expect(sent).toEqual([
       ["render_preview", "srgb"],
       ["render_preview", "p3"],
+      ["render_original", "p3"],
       ["gamut_report", "p3"],
     ]);
   });
@@ -94,11 +96,34 @@ describe("a picture canvas", () => {
 
   it("copies the photograph in the space it is shown in", () => {
     const asked: unknown[] = [];
-    const canvas = { getContext: (_kind: string, settings?: unknown) => (asked.push(settings), null) } as unknown as HTMLCanvasElement;
+    const fake = {} as CanvasRenderingContext2D;
+    const canvas = { getContext: (_kind: string, settings?: unknown) => (asked.push(settings), fake) } as unknown as HTMLCanvasElement;
     expect(shownSpace()).toBe("srgb");
     shownContext(canvas);
     setShownSpace("p3");
     shownContext(canvas);
     expect(asked).toEqual([undefined, { colorSpace: "display-p3" }]);
+  });
+
+  it("falls back to sRGB when a WebView throws or returns null for Display P3, and checks actual attributes", () => {
+    const fake = { getContextAttributes: () => ({ colorSpace: "srgb" }) } as unknown as CanvasRenderingContext2D;
+    const throwingCanvas = {
+      getContext: (_kind: string, settings?: { colorSpace?: string }) => {
+        if (settings?.colorSpace === "display-p3") throw new TypeError("unsupported colorSpace");
+        return fake;
+      },
+    } as unknown as HTMLCanvasElement;
+    const ctx1 = pictureContext(throwingCanvas, "p3", { willReadFrequently: true });
+    expect(ctx1).toBe(fake);
+    expect(contextIsWide(ctx1!, "p3")).toBe(false);
+
+    const nullCanvas = {
+      getContext: (_kind: string, settings?: { colorSpace?: string }) => (settings?.colorSpace === "display-p3" ? null : fake),
+    } as unknown as HTMLCanvasElement;
+    const ctx2 = pictureContext(nullCanvas, "p3");
+    expect(ctx2).toBe(fake);
+
+    const wideCtx = { getContextAttributes: () => ({ colorSpace: "display-p3" }) } as unknown as CanvasRenderingContext2D;
+    expect(contextIsWide(wideCtx, "p3")).toBe(true);
   });
 });

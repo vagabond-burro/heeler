@@ -4825,7 +4825,15 @@ small thing to hit.*/}
                   data-hint={`${SECTION_BLURBS[sec.title] ?? sec.title} · ${modLabel("alt")} all · ${modLabel("alt")}${isMac() ? "" : "+"}${modLabel("shift")} same state`}
                   onClick={(e) => {
                     if (e.altKey) {
-                      const titles = entries.filter((other) => other.kind !== "section" || !e.shiftKey || sectionIsOn(state, other.sec) === sectionIsOn(state, sec)).map((other) => other.title);
+                      const targetOn = sectionIsOn(state, sec);
+                      const titles = entries
+                        .filter((other) => {
+                          if (!e.shiftKey) return true;
+                          if (other.kind === "section") return sectionIsOn(state, other.sec) === targetOn;
+                          if (other.kind === "node") return other.node.enabled === targetOn;
+                          return state.nodes.some((n) => /^cset\d+_/.test(n.id) && n.enabled) === targetOn;
+                        })
+                        .map((other) => other.title);
                       dispatch({ type: closed ? "open_sections" : "close_sections", titles });
                     } else {
                       dispatch({ type: "toggle_section", title: sec.title });

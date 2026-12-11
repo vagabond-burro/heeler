@@ -3,7 +3,7 @@
 // viewaidsparts.ts.
 
 import React, { useEffect, useRef, useState } from "react";
-import { shownContext } from "./picturecanvas";
+import { shownContext, shownSpace } from "./picturecanvas";
 import type { Command, State } from "../state";
 import { useDismiss } from "./hooks";
 import { isPrimaryPress } from "./pointerguard";
@@ -521,6 +521,7 @@ export function Loupe({
       style={{ position: "absolute", left: 0, top: 0, zIndex: 44, pointerEvents: "none", display: "none", width: radius * 2 }}
     >
       <canvas
+        key={shownSpace()}
         ref={canvasRef}
         data-testid="loupe-glass"
         style={{

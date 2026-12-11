@@ -345,8 +345,28 @@ fn in_rec709(
             other => (port.clone(), other.clone()),
         })
         .collect();
-    Ok(match op(node, &narrow)? {
-        Value::Image(img) => Value::Image(Arc::new(crate::Space::Rec709.convert(&img, space))),
+    let out = op(node, &narrow)?;
+    // Preserve bit-exact passthrough when `op` returned an untouched input Arc.
+    if let Value::Image(img) = &out {
+        for ((_, orig), (_, conv)) in inputs.iter().zip(&narrow) {
+            if let (Value::Image(orig_img), Value::Image(conv_img)) = (orig, conv) {
+                if Arc::ptr_eq(img, conv_img) {
+                    return Ok(Value::Image(Arc::clone(orig_img)));
+                }
+            }
+        }
+    }
+    // Drop converted inputs before converting the output so Arc::try_unwrap
+    // can convert in place without holding two transient frames simultaneously.
+    drop(narrow);
+    Ok(match out {
+        Value::Image(img) => Value::Image(match Arc::try_unwrap(img) {
+            Ok(mut own) => {
+                space.enter(&mut own, false);
+                Arc::new(own)
+            }
+            Err(shared) => Arc::new(crate::Space::Rec709.convert(&shared, space)),
+        }),
         other => other,
     })
 }
@@ -439,7 +459,7 @@ pub fn execute(node: &Node, inputs: &[(String, Value)]) -> Result<Value, EngineE
         "heeler.white_balance" => white_balance(node, inputs),
         "heeler.standard_color" => standard_color(node, inputs),
         // 26.3 Phase 11: camera calibration fitted against a chart.
-        "heeler.color_checker" => in_rec709(node, inputs, crate::ops_colorchecker::color_checker),
+        "heeler.color_checker" => crate::ops_colorchecker::color_checker(node, inputs),
         "heeler.curves" => curves(node, inputs),
         "heeler.levels" => levels(node, inputs),
         "heeler.color_balance" => color_balance(node, inputs),
@@ -1621,9 +1641,9 @@ fn shoulder(d: f32, amount: f32) -> f32 {
 /// moves; and it stays continuous and rising across zero, whatever
 /// black the curve has.
 #[inline]
-fn carried_below_zero(v: f32, f: impl Fn(f32) -> f32) -> f32 {
+fn carried_below_zero(v: f32, black: f32, f: impl Fn(f32) -> f32) -> f32 {
     if v < 0.0 {
-        2.0 * f(0.0) - f(-v)
+        2.0 * black - f(-v)
     } else {
         f(v)
     }
@@ -1686,10 +1706,12 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
         .and_then(crate::film::stock);
     if let Some(stock) = film {
         let n = p(&node.params, "development", 0.0).clamp(-2.0, 2.0);
+        let curve = |v: f32| stock.display(v.max(0.0) * gain, n, strength);
+        let black = curve(0.0);
         let out = map_rgb(src, |r, g, b| {
             let mut px = [r, g, b];
             for v in &mut px {
-                *v = carried_below_zero(*v, |v| stock.display(v.max(0.0) * gain, n, strength));
+                *v = carried_below_zero(*v, black, curve);
             }
             if color != 1.0 {
                 let y = space.luma(px[0], px[1], px[2]);
@@ -1722,15 +1744,17 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
         if table.is_none() && gain == 1.0 && color == 1.0 {
             return Ok(Value::Image(src.clone()));
         }
+        let curve = |v: f32| {
+            let scene = v.max(0.0) * gain;
+            let d = to_display(scene.min(1.0));
+            let c = table.as_ref().map_or(d, |t| t.at_scene(scene));
+            to_scene((d + (c - d) * strength).clamp(0.0, 1.0))
+        };
+        let black = curve(0.0);
         let out = map_rgb(src, |r, g, b| {
             let mut px = [r, g, b];
             for v in &mut px {
-                *v = carried_below_zero(*v, |v| {
-                    let scene = v.max(0.0) * gain;
-                    let d = to_display(scene.min(1.0));
-                    let c = table.as_ref().map_or(d, |t| t.at_scene(scene));
-                    to_scene((d + (c - d) * strength).clamp(0.0, 1.0))
-                });
+                *v = carried_below_zero(*v, black, &curve);
             }
             if color != 1.0 {
                 let y = space.luma(px[0], px[1], px[2]);
@@ -1746,19 +1770,21 @@ fn tone_profile(node: &Node, inputs: &[(String, Value)]) -> Result<Value, Engine
         return Ok(Value::Image(src.clone()));
     }
 
+    let curve = |v: f32| {
+        let d = shoulder(to_display(v.max(0.0) * gain), rolloff);
+        // Smoothstep is the S; mixing keeps the curve monotone and
+        // anchors black and white exactly.
+        let s = d * d * (3.0 - 2.0 * d);
+        let mut curved = (d + (s - d) * s_amount + toe * (1.0 - d)).clamp(0.0, 1.0);
+        let f = 1.0 - curved;
+        curved -= crush * curved * f * f * f;
+        to_scene(curved)
+    };
+    let black = curve(0.0);
     let out = map_rgb(src, |r, g, b| {
         let mut px = [r, g, b];
         for v in &mut px {
-            *v = carried_below_zero(*v, |v| {
-                let d = shoulder(to_display(v.max(0.0) * gain), rolloff);
-                // Smoothstep is the S; mixing keeps the curve monotone and
-                // anchors black and white exactly.
-                let s = d * d * (3.0 - 2.0 * d);
-                let mut curved = (d + (s - d) * s_amount + toe * (1.0 - d)).clamp(0.0, 1.0);
-                let f = 1.0 - curved;
-                curved -= crush * curved * f * f * f;
-                to_scene(curved)
-            });
+            *v = carried_below_zero(*v, black, curve);
         }
         if color != 1.0 {
             let y = space.luma(px[0], px[1], px[2]);
@@ -2769,7 +2795,7 @@ pub fn black_white_weights_in(space: crate::Space, w: [f32; 3]) -> [f32; 3] {
 /// an Arc never changes, so the field is the field. Two entries: the
 /// preview's and one more (a 1:1 patch, an export), since a 24 MP
 /// field is 192 MB.
-type HueFieldCache = std::sync::Mutex<Vec<(std::sync::Weak<ImageBuf>, Arc<Vec<(f32, f32)>>, u64)>>;
+type HueFieldCache = std::sync::Mutex<Vec<(std::sync::Weak<ImageBuf>, crate::Space, Arc<Vec<(f32, f32)>>, u64)>>;
 static HUE_FIELD_CACHE: HueFieldCache = std::sync::Mutex::new(Vec::new());
 static HUE_FIELD_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const HUE_FIELD_CACHE_CAP: usize = 2;
@@ -2788,23 +2814,23 @@ pub(crate) fn black_white_hue_field_cached(src: &Arc<ImageBuf>, space: crate::Sp
 fn hue_field_cached_in(cache: &HueFieldCache, src: &Arc<ImageBuf>, space: crate::Space) -> Arc<Vec<(f32, f32)>> {
     let tick = HUE_FIELD_CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut cache) = cache.lock() {
-        cache.retain(|(weak, _, _)| weak.strong_count() > 0);
+        cache.retain(|(weak, _, _, _)| weak.strong_count() > 0);
         if let Some(entry) = cache
             .iter_mut()
-            .find(|(weak, _, _)| weak.upgrade().map(|alive| Arc::ptr_eq(&alive, src)).unwrap_or(false))
+            .find(|(weak, s, _, _)| *s == space && weak.upgrade().map(|alive| Arc::ptr_eq(&alive, src)).unwrap_or(false))
         {
-            entry.2 = tick;
-            return entry.1.clone();
+            entry.3 = tick;
+            return entry.2.clone();
         }
     }
     let field = Arc::new(black_white_hue_field(src, space));
     if let Ok(mut cache) = cache.lock() {
-        cache.push((Arc::downgrade(src), field.clone(), tick));
+        cache.push((Arc::downgrade(src), space, field.clone(), tick));
         while cache.len() > HUE_FIELD_CACHE_CAP {
             let oldest = cache
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, (_, _, t))| *t)
+                .min_by_key(|(_, (_, _, _, t))| *t)
                 .map(|(i, _)| i)
                 .unwrap_or(0);
             cache.remove(oldest);
@@ -4988,9 +5014,13 @@ mod tests {
         let _ = hue_field_cached_in(&cache, &c, crate::Space::Rec709);
         let held = cache.lock().unwrap();
         assert!(held.len() <= HUE_FIELD_CACHE_CAP, "the cache holds its cap: {}", held.len());
-        assert!(held.iter().all(|(w, _, _)| w.strong_count() > 0), "a buffer that is gone is not kept");
-        assert!(held.iter().any(|(w, _, _)| w.upgrade().map(|x| Arc::ptr_eq(&x, &a)).unwrap_or(false)), "the live one stays");
-        assert!(held.iter().any(|(w, _, _)| w.upgrade().map(|x| Arc::ptr_eq(&x, &c)).unwrap_or(false)), "and the new one is in");
+        assert!(held.iter().all(|(w, _, _, _)| w.strong_count() > 0), "a buffer that is gone is not kept");
+        assert!(held.iter().any(|(w, _, _, _)| w.upgrade().map(|x| Arc::ptr_eq(&x, &a)).unwrap_or(false)), "the live one stays");
+        assert!(held.iter().any(|(w, _, _, _)| w.upgrade().map(|x| Arc::ptr_eq(&x, &c)).unwrap_or(false)), "and the new one is in");
+        drop(held);
+        let f_2020 = hue_field_cached_in(&cache, &a, crate::Space::Rec2020);
+        assert!(!Arc::ptr_eq(&f1, &f_2020), "switching working space on the same buffer misses the cache");
+        assert_ne!(f1.as_slice(), f_2020.as_slice(), "Rec. 2020 primaries produce different hue/sat than Rec. 709 for the same RGB");
     }
 
     /// Each curve its own face: the infrared guess follows ir_interp and
@@ -7070,5 +7100,18 @@ mod placed_layers {
             let under = at(&placed_base, x, y)[3] > 0.5;
             assert_eq!(shown, under, "({x},{y})");
         }
+    }
+
+    #[test]
+    fn in_rec709_passthrough_returns_original_rec2020_buffer_identity() {
+        let mut node = make_node("heeler.chromatic_adapt");
+        set_num(&mut node, "strength", 0.0);
+        set_text(&mut node, crate::space::WORKING_SPACE_PARAM, "rec2020");
+        let src = Arc::new(ImageBuf::filled(4, 4, [0.95, 0.02, 0.01, 1.0]));
+        let inputs = vec![("in".to_string(), Value::Image(src.clone()))];
+        let out = execute(&node, &inputs).unwrap();
+        let out_img = out.as_image().unwrap();
+        assert!(Arc::ptr_eq(&src, out_img), "no-op in_rec709 op returns the original Arc without Rec. 709 round-trip");
+        assert_eq!(out_img.pixel(0, 0), [0.95, 0.02, 0.01, 1.0]);
     }
 }

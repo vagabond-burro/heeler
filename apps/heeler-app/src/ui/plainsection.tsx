@@ -70,6 +70,8 @@ export function AddSectionList({
   // The keyboard walks the entries that can be added, in the order shown.
   const live = hits.filter((c) => c.command);
   const at = Math.min(sel, Math.max(0, live.length - 1));
+  const activeChoice = live[at];
+  const optionId = (title: string) => `${listId}-opt-${slugOf(title)}`;
   useEffect(() => {
     // By offsets, never scrollIntoView: the box wears .ui-zoom, and
     // inside a CSS zoom WebKit scrolls to the wrong place.
@@ -95,8 +97,27 @@ export function AddSectionList({
         role="dialog"
         aria-modal="true"
         aria-label={label}
+        tabIndex={-1}
         className="ui-zoom"
         onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setSel(Math.min(live.length - 1, at + 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setSel(Math.max(0, at - 1));
+          } else if (e.key === "Enter" && (e.target === e.currentTarget || e.target instanceof HTMLInputElement)) {
+            // From the search field or the box itself; a button that has
+            // the keyboard takes its own Enter.
+            e.preventDefault();
+            pick(live[at]);
+          }
+        }}
         style={{
           width: "min(480px, calc((100vw - 24px) / var(--chrome-zoom)))",
           maxHeight: "calc((100vh - 24px) / var(--chrome-zoom))",
@@ -106,6 +127,7 @@ export function AddSectionList({
           background: "#191817",
           border: "1px solid var(--line-4)",
           boxShadow: "0 18px 44px rgba(0,0,0,.55)",
+          outline: "none",
         }}
       >
         <input
@@ -116,24 +138,12 @@ export function AddSectionList({
           aria-expanded="true"
           aria-autocomplete="list"
           aria-controls={listId}
+          aria-activedescendant={activeChoice ? optionId(activeChoice.title) : undefined}
           placeholder={onLayer ? "Add a section to the layer…" : "Add a section…"}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
             setSel(0);
-          }}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Escape") onClose();
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setSel(Math.min(live.length - 1, at + 1));
-            }
-            if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setSel(Math.max(0, at - 1));
-            }
-            if (e.key === "Enter") pick(live[at]);
           }}
           style={{
             width: "100%",
@@ -170,6 +180,7 @@ export function AddSectionList({
                     // say why.
                     <div key={choice.title} data-hint={note.hint(choice.title, onLayer)}>
                       <button
+                        id={optionId(choice.title)}
                         role="option"
                         aria-selected={active}
                         tabIndex={-1}
@@ -284,7 +295,7 @@ export function PlainSection({
             {title}
           </div>
         </button>
-        {!node.isGroup && (
+        {(!node.isGroup || !!node.published?.length) && (
           <button
             className="chip bare"
             data-testid={`reset-${slug}`}
@@ -306,6 +317,12 @@ export function PlainSection({
           data-hint={`${title} on/off`}
           tabIndex={0}
           onClick={() => dispatch({ type: "set_enabled", id: node.id, enabled: !node.enabled })}
+          onKeyDown={(e) => {
+            if (e.key === " " || e.key === "Enter") {
+              e.preventDefault();
+              dispatch({ type: "set_enabled", id: node.id, enabled: !node.enabled });
+            }
+          }}
         >
           <div className="dot" />
         </div>
@@ -316,9 +333,11 @@ export function PlainSection({
           dispatch={dispatch}
           allNodes={state.nodes}
           wires={state.wires}
+          gestureActive={state.gesture !== null}
           panelWidth={width}
           appState={state}
           frame={frame}
+          session={{ ...state, treeRoot: state.folderTree?.path ?? null }}
         />
         <button
           className="chip"

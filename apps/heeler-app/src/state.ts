@@ -1329,7 +1329,7 @@ export function sharpensAtBirth(name: string, rendered = false): boolean {
 const DEFAULT_GRAPHS = new WeakMap<object, Map<string, { nodes: NodeCard[]; wires: Wire[] }>>();
 export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { nodes: NodeCard[]; wires: Wire[] } {
   const titles = s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
-  const key = titles.join("\n");
+  const key = `${titles.join("\n")}\0${s.prefs.depthModel}\0${s.prefs.depthSize}\0${s.prefs.depthEdges}\0${s.prefs.depthFlatten}`;
   let byList = DEFAULT_GRAPHS.get(s.defaultGraph);
   if (!byList) DEFAULT_GRAPHS.set(s.defaultGraph, (byList = new Map()));
   const have = byList.get(key);
@@ -1349,6 +1349,12 @@ export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { node
     if (nodes !== before) changed = true;
   }
   if (changed) {
+    const wired = wireDepthTransitions(
+      { nodes: s.defaultGraph.nodes, wires: s.defaultGraph.wires, prefs: s.prefs } as State,
+      { nodes, wires, prefs: s.prefs } as State,
+    );
+    nodes = wired.nodes;
+    wires = wired.wires;
     // One row, one column per step, the layout the template itself has.
     const at = arrange(nodes, wires, NODE_W, NODE_H);
     nodes = nodes.map((n) => {
@@ -1470,8 +1476,11 @@ export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[]
   const order = s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
   const list = [...order.filter((t) => held.includes(t)), ...held.filter((t) => !order.includes(t))];
   const born = freshGraphFor({ ...s, prefs: { ...s.prefs, defaultSections: list } }, imageId);
-  if (graphShape(born.nodes, born.wires) !== graphShape(nodes, wires)) return null;
-  return freshGraphFor(s, imageId);
+  const currentShape = graphShape(nodes, wires);
+  if (graphShape(born.nodes, born.wires) !== currentShape) return null;
+  const target = freshGraphFor(s, imageId);
+  if (graphShape(target.nodes, target.wires) === currentShape) return null;
+  return target;
 }
 
 /** After the Default Graph's list changed: the open photograph, when
@@ -7835,6 +7844,7 @@ const DEPTH_WIRE_COMMANDS = new Set([
   "set_category",
   "add_section",
   "add_section_copy",
+  "flash_control",
   "add_region",
   "set_regions",
   "set_region_off",
@@ -8317,6 +8327,7 @@ function materializeLayerTool(s: State, cmd: Command): State {
     ...s,
     nodes: built.nodes,
     wires: built.wires,
+    images: s.images.map((img) => (img.id === s.activeImage ? { ...img, edited: true } : img)),
     undoStack: [
       ...s.undoStack,
       snapshot(s, `Add ${built.node.name} to ${built.anchor.name}`),
@@ -8689,6 +8700,7 @@ function materializeMainTool(s: State, cmd: Command): State {
     ...s,
     nodes: built.nodes,
     wires: built.wires,
+    images: s.images.map((img) => (img.id === s.activeImage ? { ...img, edited: true } : img)),
     undoStack: [...s.undoStack, snapshot(s, `Add ${piece.name}`)].slice(-HISTORY_LIMIT),
     redoStack: [],
   };
@@ -13306,6 +13318,9 @@ const QUAD_NO_MIRROR = new Set([
   "split_curve_faces",
   "restore_takes",
   "switch_take",
+  "toggle_default_section",
+  "reset_default_sections",
+  "set_prefs",
 ]);
 
 /** One mirrored change: a numeric param moves by the driver's delta, a
@@ -15373,7 +15388,7 @@ function reduceInner(s: State, cmd: Command): State {
       if (cmd.mode !== "simple" && s.quadEdit) {
         s = reduceInner(s, { type: "close_quad_edit" });
       }
-      return { ...s, mode: cmd.mode };
+      return { ...s, mode: cmd.mode, ...(cmd.mode !== "simple" && s.sectionAdd ? { sectionAdd: false } : {}) };
     case "toggle_browser":
       return toggleFoldPanel(s, "library", s.browserOpen, (t, open) => ({ ...t, browserOpen: open }));
     case "toggle_ribbon":
@@ -15448,6 +15463,7 @@ function reduceInner(s: State, cmd: Command): State {
         influenceView: null,
         detailEqView: null,
         keyLightSel: null,
+        relief: { ...s.relief, mark: null, probe: null },
         gesture: null,
         gesturePushed: false,
         artActive: null,
@@ -17174,6 +17190,7 @@ function reduceInner(s: State, cmd: Command): State {
       return withUndo({
         nodes,
         wires,
+        relief: { ...s.relief, mark: null, probe: null },
         images: s.images.map((i) => (i.id === s.activeImage ? { ...i, edited: true } : i)),
       });
     }
@@ -17197,6 +17214,7 @@ function reduceInner(s: State, cmd: Command): State {
       return withUndo({
         nodes,
         wires,
+        relief: { ...s.relief, mark: null, probe: null },
         images: s.images.map((i) => (i.id === s.activeImage ? { ...i, edited: true } : i)),
       });
     }
@@ -19183,28 +19201,26 @@ function reduceInner(s: State, cmd: Command): State {
           }
         }
       }
-      // The develop layers, in their original chain order: walk the
-      // TARGET's image chain from the splice anchor and collect each
-      // layer group (all nodes sharing its prefix) with its wiring.
+      // The develop layers, in their original chain order: the TARGET's
+      // main image chain walked back from its Output, wire by wire as
+      // the chain is fed (chainFeed), so a side branch off the Source (a
+      // Depth Map, a tap) is never followed and Exposure need not be
+      // there. Each layer group is all the nodes sharing its prefix.
       const layerIds: string[] = [];
       {
-        let cursor = "exposure";
-        for (let guard = 0; guard < 200; guard++) {
-          const next = s.wires.find((w) => w.from === cursor && w.kind === "image" && w.toPort !== "mask");
-          if (!next) break;
-          const num = layerNumber(next.to);
-          if (num === null) break;
-          const adjId = layerNodeId(num, "adj");
-          if (!layerIds.includes(adjId)) layerIds.push(adjId);
-          // Jump to the group's exit: the wire from a group member to a
-          // non-member.
-          const members = layerGroup(s, adjId);
-          const exit = s.wires.find((w) => members.has(w.from) && !members.has(w.to) && w.kind === "image");
-          if (!exit) break;
-          cursor = exit.from;
+        const seen = new Set<string>();
+        let cursor: string | undefined = s.nodes.find((n) => n.type === "heeler.output")?.id;
+        while (cursor && !seen.has(cursor)) {
+          seen.add(cursor);
+          const num = layerNumber(cursor);
+          if (num !== null) {
+            const adjId = layerNodeId(num, "adj");
+            if (!layerIds.includes(adjId)) layerIds.unshift(adjId);
+          }
+          cursor = chainFeed(s.wires, cursor)?.from;
         }
       }
-      let anchor = "exposure";
+      let anchor = layerSeat({ ...s, nodes, wires });
       for (const adjId of layerIds) {
         const members = layerGroup(s, adjId);
         const group = s.nodes.filter(n => members.has(n.id));
@@ -20231,7 +20247,11 @@ function reduceInner(s: State, cmd: Command): State {
     }
     case "set_panel_tab_bottom":
       if (!visiblePanelTabs(s.prefs).some((t) => t.id === cmd.tab)) return s;
-      return { ...s, panelTabBottom: cmd.tab };
+      return {
+        ...s,
+        panelTabBottom: cmd.tab,
+        ...(s.panelBottom.includes("adjust") && cmd.tab !== "adjust" && s.sectionAdd ? { sectionAdd: false } : {}),
+      };
     case "set_ribbon_view":
       return { ...s, ribbonView: cmd.view };
     // The window's room, from its resize and the app zoom. Pins last
@@ -20567,7 +20587,18 @@ function reduceInner(s: State, cmd: Command): State {
       // A gated tab cannot take the seat: the strip has no button for
       // it, and a command naming it anyway lands nowhere.
       if (!visiblePanelTabs(s.prefs).some((t) => t.id === cmd.tab)) return s;
-      return { ...s, panelTab: cmd.tab };
+      if (s.panelBottom.includes(cmd.tab)) {
+        return {
+          ...s,
+          panelTabBottom: cmd.tab,
+          ...(cmd.tab !== "adjust" && s.panelBottom.includes("adjust") && s.sectionAdd ? { sectionAdd: false } : {}),
+        };
+      }
+      return {
+        ...s,
+        panelTab: cmd.tab,
+        ...(!s.panelBottom.includes("adjust") && cmd.tab !== "adjust" && s.sectionAdd ? { sectionAdd: false } : {}),
+      };
     // Develop, Graph, Canvas, and round again. Wrapping is right here,
     // unlike stepping through photographs: there are three of them and
     // you can see which one you are in.
@@ -20578,7 +20609,13 @@ function reduceInner(s: State, cmd: Command): State {
       return reduce(s, { type: "set_mode", mode: next });
     }
     case "set_spectrums_popped_out":
-      return { ...s, spectrumsPoppedOut: cmd.out };
+      return {
+        ...s,
+        spectrumsPoppedOut: cmd.out,
+        ...(!cmd.out && (s.relief.on || s.relief.before || s.relief.probe)
+          ? { relief: { ...s.relief, on: false, before: false, probe: null } }
+          : {}),
+      };
     case "set_takes_popped_out":
       return { ...s, takesPoppedOut: cmd.out };
     case "set_console_window":
@@ -20638,14 +20675,32 @@ function reduceInner(s: State, cmd: Command): State {
     }
     case "add_section_copy": {
       const of = s.nodes.find((n) => n.id === cmd.of);
-      // The picture wire leaving it: the copy takes that seat.
-      const out = of && s.wires.find((w) => w.from === of.id && w.kind !== "mask" && w.toPort !== "mask" && w.fromPort !== "depth" && w.fromPort !== "mask" && !tapCards(s).has(w.to));
+      const output = s.nodes.find((n) => n.type === "heeler.output");
+      let chainOut: Wire | undefined;
+      if (of && output) {
+        const seen = new Set<string>();
+        let at: string | undefined = output.id;
+        while (at && !seen.has(at)) {
+          seen.add(at);
+          const feed = chainFeed(s.wires, at);
+          if (!feed) break;
+          if (feed.from === of.id) {
+            chainOut = feed;
+            break;
+          }
+          at = feed.from;
+        }
+      }
+      // The picture wire leaving it: prefer the main-chain wire to Output
+      // so a side branch or mask feed never steals the copy off the chain.
+      const out = chainOut ?? (of && s.wires.find((w) => w.from === of.id && w.kind !== "mask" && w.toPort !== "mask" && w.fromPort !== "depth" && w.fromPort !== "mask" && !tapCards(s).has(w.to)));
       if (!of || !out || of.isGroup) return s;
       const id = freshNodeId(of.type);
       // Named for its number among the kind, so the two sections read
-      // "Curves" and "Curves 2" in the panel and on the cards.
+      // "Curves" and "Curves 2" in the panel and on the cards. Skip past
+      // any auto-numbered slots already claimed by same-named nodes.
       const stem = of.name.replace(/ \d+$/, "");
-      let count = 2;
+      let count = Math.max(2, s.nodes.filter((n) => n.name === stem).length + 1);
       while (s.nodes.some((n) => n.name === `${stem} ${count}`)) count++;
       const title = `${stem} ${count}`;
       const base: NodeCard = {
@@ -20683,7 +20738,7 @@ function reduceInner(s: State, cmd: Command): State {
       // A layer's own adjustment node is the layer: Exposure deleted
       // from a layer puts it back as the layer was born, off and
       // neutral, and unlisted.
-      const adjs = new Set(cmd.ids.filter((id) => isLayerAdj(id)));
+      const adjs = new Set(cmd.ids.filter((id) => isLayerAdj(id) && s.nodes.some((n) => n.id === id)));
       // The section's export layers go with it: a tap on a node that is
       // gone writes nothing.
       for (const n of s.nodes) {
@@ -21172,7 +21227,7 @@ function reduceInner(s: State, cmd: Command): State {
         depthModel: isDepthModelId(merged.depthModel) ? merged.depthModel : "v2_small",
         depthSize: snapDepthSize(merged.depthSize, isDepthModelId(merged.depthModel) ? merged.depthModel : "v2_small"),
       };
-      return {
+      const next: State = {
         ...s,
         prefs,
         // The overlay opacity preference is where the Overlay strength
@@ -21202,6 +21257,7 @@ function reduceInner(s: State, cmd: Command): State {
           ribbon: Math.min(hi, Math.max(lo, s.panelSizes.ribbon)),
         },
       };
+      return cmd.prefs.defaultSections !== undefined ? followDefaultGraph(next) : next;
     }
     case "open_palette":
       return { ...s, palette: { ...(cmd.x !== undefined && cmd.y !== undefined ? { x: cmd.x, y: cmd.y } : {}), ...(cmd.cat ? { cat: cmd.cat } : {}) } };

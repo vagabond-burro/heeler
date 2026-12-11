@@ -7,7 +7,7 @@ import { clearThumbnail, importMissingEdits, isTauri, lensProfileFor, loadGraphR
 import { queueQuadMembers } from "../quadedit";
 import { linkedWith } from "../links";
 import { writeGraphKeepingTakes } from "../copyedits";
-import { defaultGraphRefresh, freshNodesFor, isPano, photoLineWidth } from "../state";
+import { defaultGraphRefresh, freshGraphFor, isPano, migrateGraph, photoLineWidth } from "../state";
 import { offerPanoCrop } from "../panocrop";
 import { logDebug, logMsg } from "../log";
 import { importedLine } from "./graphpersistenceparts";
@@ -220,7 +220,8 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
       // sections are still the default's; when they are not it opens on
       // today's, as one never visited does. One with other takes is read.
       if (g && !editedAtRead && !(linked && !linked.preRead) && !(Array.isArray((g as any).versions) && (g as any).versions.length > 1)) {
-        const now = defaultGraphRefresh(stateRef.current, image, g.nodes, g.wires);
+        const migrated = migrateGraph(g.nodes, g.wires);
+        const now = defaultGraphRefresh(stateRef.current, image, migrated.nodes, migrated.wires);
         if (now) {
           logDebug(() => `graph load: ${image} is unedited and its sections are not the Default Graph's; opening on the current one`);
           g = { ...g, nodes: now.nodes, wires: now.wires, backdrops: [] };
@@ -460,7 +461,7 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
           const result = await loadGraphResult(id);
           if (result.status === "blocked") throw new Error(`${id}: ${result.error}`);
           const g = (result.status === "ready" ? result.graph : null) as { nodes: never[]; wires: never[]; backdrops?: never[] } | null;
-          graphs[id] = g ?? { nodes: freshNodesFor(stateRef.current, id) as never[], wires: structuredClone(stateRef.current.defaultGraph.wires) as never[], backdrops: [] };
+          graphs[id] = g ?? { ...(freshGraphFor(stateRef.current, id) as { nodes: never[]; wires: never[] }), backdrops: [] };
         } catch (e) {
           logMsg("error", `Could not read a linked photograph's edits: ${String(e)}`);
         }

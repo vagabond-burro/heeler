@@ -988,7 +988,8 @@ export function runCommand(
 
     case "develop.add_section":
       // The popup lives with the Adjustments tab, so the tab comes up
-      // with it.
+      // with it, in whichever pane of a split holds it (set_panel_tab
+      // finds the pane).
       dispatch({ type: "set_panel_tab", tab: "adjust" });
       dispatch({ type: "open_section_add" });
       return true;

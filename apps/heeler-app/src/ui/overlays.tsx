@@ -3,14 +3,14 @@
 // resolution-independent, matching the backend's stroke and crop formats.
 
 import { isPrimaryPress } from "./pointerguard";
-import { shownContext } from "./picturecanvas";
+import { shownContext, shownSpace } from "./picturecanvas";
 import { getLogLevel, logDebug, logMsg } from "../log";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shapeOutline, svgPoints } from "./maskshapes";
 import { FEATHER_CURSOR, ROTATE_CURSOR, resizeCursorFor } from "./cursors";
 import { hexToRgb255 } from "./colorfieldparts";
 import { TIP_PREVIEW_MAX, applyToneShift, blendCoverage, blurredRegion, healedRegion, paintCoverage, stampStroke, tipCanvas, toneShiftAmount, useTipCanvases, useTipPreview, type TipSettings } from "./brushpreviewparts";
-import type { Command, LineColorUi, NodeCard, StrokeData } from "../state";
+import type { Command, LineColorUi, NodeCard, StrokeData, ViewSpace } from "../state";
 import { lineColorCss } from "../gridwarp";
 import { lineColorOver, lineEdgeOver, patchAverage, resolveLineColor, useAutoLineColor } from "./linecolorparts";
 import { quadCenter } from "../state";
@@ -1655,19 +1655,22 @@ export function BrushOverlay({
   const liveSettings: TipSettings = { tip, hardness, textureScale, textureDepth, textureAngle };
   const tipsVersion = useTipCanvases([...strokes.map(settingsOf), liveSettings]);
 
+  const space = shownSpace();
   const paint = useRef<HTMLCanvasElement>(null);
   // The stencil the color and clone previews stamp into. One per overlay,
-  // reused: allocating a full-size canvas per pointer move put the garbage
-  // collector inside every stroke. Contents are cleared on the way in, so
-  // reuse changes nothing about what lands.
-  const scratch = useRef<HTMLCanvasElement | null>(null);
+  // reused within the current display color space: recreating on space change
+  // avoids keeping a canvas locked to the old colorSpace after toggling Soft Proof.
+  const scratch = useRef<{ c: HTMLCanvasElement; space: ViewSpace } | null>(null);
   /** A second one, because a stroke has to be gathered whole before it
    * can be laid into the buffer that is gathering all of them, and one
    * canvas cannot be both at once. */
-  const strokeScratch = useRef<HTMLCanvasElement | null>(null);
-  const sized = (ref: React.MutableRefObject<HTMLCanvasElement | null>, w: number, h: number) => {
-    if (!ref.current) ref.current = document.createElement("canvas");
-    const c = ref.current;
+  const strokeScratch = useRef<{ c: HTMLCanvasElement; space: ViewSpace } | null>(null);
+  const sized = (ref: React.MutableRefObject<{ c: HTMLCanvasElement; space: ViewSpace } | null>, w: number, h: number) => {
+    const cur = shownSpace();
+    if (!ref.current || ref.current.space !== cur) {
+      ref.current = { c: document.createElement("canvas"), space: cur };
+    }
+    const c = ref.current.c;
     const cw = Math.max(1, Math.round(w));
     const ch = Math.max(1, Math.round(h));
     if (c.width !== cw) c.width = cw;
@@ -2093,7 +2096,7 @@ export function BrushOverlay({
     }
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
-  }, [strokes, live, held, box, radius, tip, hardness, textureScale, textureDepth, tipsVersion, liveFill, liveSource, sourceVersion, clipTo, wash, flow]);
+  }, [strokes, live, held, box, radius, tip, hardness, textureScale, textureDepth, tipsVersion, liveFill, liveSource, sourceVersion, clipTo, wash, flow, space]);
 
   return (
     <div
@@ -2158,6 +2161,7 @@ export function BrushOverlay({
       }}
     >
       <canvas
+        key={space}
         ref={paint}
         data-testid="stroke-paint"
         style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}

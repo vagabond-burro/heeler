@@ -355,10 +355,13 @@ fn render_export_layers_holding(
             Some((blend_id.to_string(), FinishMeta { mode, opacity, group }))
         });
         // A Finish layer's pixels are display-encoded, and are written
-        // display-referred; they left the graph as scene light does, so
-        // on a photograph worked in a wider space they leave again
-        // through the display curve.
-        if finish.is_some() {
+        // display-referred; nodes that exited the graph as scene light
+        // leave again through the display curve, while display-held
+        // source nodes (heeler.file/heeler.catalog with space="display")
+        // already exited through the display curve in Executor::render /
+        // render_banded.
+        let already_display = g.node(&conn.from.0).is_some_and(heeler_engine::Space::display_held);
+        if finish.is_some() && !already_display {
             if let Value::Image(img) = &value {
                 let space = heeler_engine::Space::of_graph(&g);
                 if space != heeler_engine::Space::Rec709 {
@@ -1870,6 +1873,55 @@ pub(crate) mod tests {
         assert!((values[3] - 0.2126).abs() < 0.001, "grade sibling A of the red pixel: {}", values[3]);
         assert!((values[7] - 0.7152).abs() < 0.001, "grade sibling A of the green pixel: {}", values[7]);
         assert!((values[0] - 1.0).abs() < 0.001, "grade sibling R stays the wire's: {}", values[0]);
+    }
+
+    #[test]
+    fn a_finish_display_file_layer_in_rec2020_is_not_double_converted() {
+        let node = |id: &str, ty: &str, params: &[(&str, serde_json::Value)]| UiNode {
+            id: id.into(),
+            node_type: ty.into(),
+            enabled: true,
+            params: params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        };
+        let ui = UiGraph {
+            graph_id: "t".into(),
+            nodes: vec![
+                node("src", "heeler.image_source", &[("working_space", serde_json::json!("rec2020"))]),
+                node("layer_img", "heeler.file", &[("space", serde_json::json!("display"))]),
+                node("blend1", "heeler.blend", &[("mode", serde_json::json!("normal")), ("opacity", serde_json::json!(100.0))]),
+                node(
+                    "ex",
+                    "heeler.export_layer",
+                    &[
+                        ("name", serde_json::json!("Image 1")),
+                        ("source", serde_json::json!("finish:blend1")),
+                        ("group", serde_json::json!("")),
+                    ],
+                ),
+                node("out", "heeler.output", &[]),
+            ],
+            connections: vec![
+                UiConnection { from: ("src".into(), "out".into()), to: ("out".into(), "in".into()) },
+                UiConnection { from: ("layer_img".into(), "out".into()), to: ("ex".into(), "in".into()) },
+            ],
+        };
+        let mut red = ImageBuf::new(2, 2);
+        for y in 0..2 {
+            for x in 0..2 {
+                red.set_pixel(x, y, [1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        let extra = HashMap::from([(
+            "layer_img".to_string(),
+            SourceImage { image: Arc::new(red), version: 1, measured: false },
+        )]);
+        let (_, layers) = render_export_layers(&ui, Arc::new(ImageBuf::filled(2, 2, [0.2, 0.2, 0.2, 1.0])), &extra, |_, _| {}).unwrap();
+        assert_eq!(layers.len(), 1);
+        let px = layers[0].value.as_image().unwrap().pixel(0, 0);
+        assert!(
+            (px[0] - 1.0).abs() < 1e-3 && px[1].abs() < 1e-3 && px[2].abs() < 1e-3,
+            "Rec. 2020 Finish display file layer corrupted pure red: {px:?}"
+        );
     }
 
 }

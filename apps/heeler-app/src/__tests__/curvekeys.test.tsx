@@ -9,6 +9,8 @@ import { initialState } from "../data";
 import { reduce, type Command, type NodeCard, type State } from "../state";
 import { MAX_POINTS, parseToneCurve, toneCurveAt, toneCurveJson, type ToneCurveDoc } from "../toneprofile";
 import { CurveEditor } from "../ui/editors";
+import { focusCurvePoints } from "../appparts";
+import { navSections } from "../ui/simpledata";
 import { CURVE_KEYS_HINT, curveKeyAction } from "../ui/curvekeys";
 import { ToneCurveBlock } from "../ui/tonecurve";
 
@@ -31,6 +33,7 @@ function mount(start: State, draw: (s: State, dispatch: (c: Command) => void) =>
   view = render(draw(s, dispatch));
   return {
     state: () => s,
+    dispatch,
     sent,
     steps: () => s.undoStack.length,
     unmount: () => {
@@ -418,5 +421,49 @@ describe("the keys in the Custom tone curve", () => {
   it("the help under the plot names the keys", () => {
     tone(TONE);
     expect(screen.getByTestId("tone-curve-block").textContent).toContain(CURVE_KEYS_HINT);
+  });
+
+  it("omits Curves points from navSections when Curves is popped out and cancels pending focusCurvePoints retries", () => {
+    const withCurves = reduce(initialState(), { type: "add_section", title: "Curves" });
+    expect(navSections(withCurves).some((s) => s.section === "Curves" && s.targets.some((t) => t.kind === "points"))).toBe(true);
+    const popped = { ...withCurves, toolPopouts: { ...withCurves.toolPopouts, curves: true } };
+    expect(navSections(popped).some((s) => s.section === "Curves" && s.targets.some((t) => t.kind === "points"))).toBe(false);
+
+    let fired = 0;
+    let missed = 0;
+    const cancel = focusCurvePoints(
+      "MissingSection",
+      () => {
+        fired++;
+      },
+      2,
+      () => {
+        missed++;
+      },
+    );
+    cancel();
+    expect(fired).toBe(0);
+    expect(missed).toBe(0);
+
+    // Zero tries immediately invokes onMiss when absent.
+    focusCurvePoints("MissingSection", () => fired++, 0, () => missed++);
+    expect(missed).toBe(1);
+  });
+
+  it("clears stale focus ring when the focused last curve point unmounts via undo", () => {
+    const e = curves(THREE);
+    // Add a 4th point and focus the last point (index 3).
+    fireEvent.keyDown(e.point(1), { key: "Enter" });
+    expect(e.points()).toHaveLength(4);
+    act(() => {
+      e.point(3).focus();
+    });
+    expect(screen.getByTestId("curve-focus-ring")).toBeInTheDocument();
+    // Undo removes the 4th point so index 3 unmounts without firing blur.
+    act(() => {
+      e.dispatch({ type: "undo" });
+    });
+    expect(e.points()).toHaveLength(3);
+    expect(screen.queryByTestId("curve-focus-ring")).toBeNull();
   });
 });

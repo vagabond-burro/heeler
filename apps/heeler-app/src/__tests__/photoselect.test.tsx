@@ -127,6 +127,30 @@ describe("what the selection becomes", () => {
     expect(s.imageSelection).toEqual(["4868", "4873"]);
     expect((sent.find((c) => c.type === "set_notice") as { text: string }).text).toBe('Selected 2 photographs tagged "owl".');
   });
+
+  it("tag selection catches IPC errors and reads live state after await", async () => {
+    const errSent: Command[] = [];
+    await selectPhotosTagged(initialState(), (c) => errSent.push(c), "owl", "replace", async () => {
+      throw new Error("catalog busy");
+    });
+    expect(errSent.some((c) => c.type === "set_notice" && (c.text?.includes("owl") ?? false))).toBe(true);
+
+    let live = initialState();
+    const sent: Command[] = [];
+    await selectPhotosTagged(
+      () => live,
+      (c) => sent.push(c),
+      "owl",
+      "add",
+      async () => {
+        // Selection changed while IPC was in flight.
+        live = { ...live, imageSelection: ["4869"] };
+        return ["4868"];
+      },
+    );
+    const picked = sent.find((c) => c.type === "select_images") as { ids: string[] } | undefined;
+    expect(picked?.ids).toEqual(expect.arrayContaining(["4869", "4868"]));
+  });
 });
 
 describe("the commands", () => {

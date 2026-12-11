@@ -1965,7 +1965,12 @@ pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
         if l <= 0.0 {
             return;
         }
-        let (h, s) = hue_sat(r, g, b);
+        let [r709, g709, b709] = space.to_rec709([r, g, b]);
+        // Hue and saturation as the disc the control draws has them, in
+        // Rec. 709. A color Rec. 709 cannot hold measures past the disc's
+        // rim, and is left there: nothing is clamped on the way in.
+        let (h, s) = hue_sat(r709, g709, b709);
+        let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
         let (px_, py_) = polar(h, s);
         let d = ((px_ - sx).powi(2) + (py_ - sy).powi(2)).sqrt();
         let w = 1.0 - smoothstep(0.0, falloff, d);
@@ -1974,18 +1979,24 @@ pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
         }
         let k = w * strength;
         let (nx, ny) = (px_ + k * mx, py_ + k * my);
-        let ns = (nx * nx + ny * ny).sqrt().clamp(0.0, 1.0);
+        // To the rim, or as far past it as the color already stood: a
+        // bend does not pull a color that began outside Rec. 709 back
+        // into it.
+        let ns = (nx * nx + ny * ny).sqrt().clamp(0.0, s.max(1.0));
         let nh = ny.atan2(nx).to_degrees().rem_euclid(360.0);
-        // Rebuild from hue and saturation, then rescale to the original
-        // luma. Saturation here means the same thing hue_sat measures,
-        // (max - min) / max, so the round trip is exact when nothing
-        // moved.
+        // Rebuild from hue and saturation in Rec. 709 (past 1 a channel
+        // goes below zero there), convert to the working space, then
+        // rescale to the original luma. Saturation here means the same
+        // thing hue_sat measures, (max - min) / max.
         let base = crate::ops::hue_rgb(nh);
-        let mixed = [
+        let mixed = space.named([
             1.0 + ns * (base[0] - 1.0),
             1.0 + ns * (base[1] - 1.0),
             1.0 + ns * (base[2] - 1.0),
-        ];
+        ]);
+        // Past the rim at another hue may be past the working space
+        // too: a color that was inside it stays inside.
+        let mixed = if r >= 0.0 && g >= 0.0 && b >= 0.0 { mixed.map(|c| c.max(0.0)) } else { mixed };
         let ml = space.luma(mixed[0], mixed[1], mixed[2]).max(1e-6);
         let scale = l / ml;
         for c in 0..3 {
@@ -2025,7 +2036,9 @@ pub(crate) fn range_select(node: &Node, inputs: &[(String, Value)]) -> Result<Va
         // ops.rs is the scene-linear, unclamped sibling for selecting
         // true HDR. Both as designed, per the mask audit's ruling.
         let l = to_display(space.luma(r, g, b).max(0.0)).clamp(0.0, 1.0);
-        let (hue, sat) = hue_sat(r, g, b);
+        let [r709, g709, b709] = space.to_rec709([r, g, b]);
+        let (hue, sat_raw) = hue_sat(r709, g709, b709);
+        let sat = sat_raw.clamp(0.0, 1.0);
         let m_l = window(l, luma_low, luma_high, soft);
         let m_s = window(sat, sat_low, sat_high, soft);
         let m_h = if hue_width >= 179.5 {
@@ -4620,6 +4633,81 @@ mod grain_determinism_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn range_select_and_color_bend_match_in_rec709_and_rec2020() {
+        use crate::ops::test_util::*;
+        let green_709 = [0.10f32, 0.65, 0.15];
+        let green_2020 = crate::Space::Rec2020.named(green_709);
+        let img_709 = Arc::new(ImageBuf::filled(4, 4, [green_709[0], green_709[1], green_709[2], 1.0]));
+        let img_2020 = Arc::new(ImageBuf::filled(4, 4, [green_2020[0], green_2020[1], green_2020[2], 1.0]));
+
+        let mut rs = make_node("heeler.range_mask");
+        set_num(&mut rs, "hue_center", 125.0);
+        set_num(&mut rs, "hue_width", 25.0);
+        set_num(&mut rs, "sat_low", 0.3);
+        let m709 = crate::ops::execute(&rs, &[("in".into(), Value::Image(img_709.clone()))])
+            .unwrap()
+            .as_mask()
+            .unwrap()
+            .data[0];
+        set_text(&mut rs, crate::space::WORKING_SPACE_PARAM, "rec2020");
+        let m2020 = crate::ops::execute(&rs, &[("in".into(), Value::Image(img_2020.clone()))])
+            .unwrap()
+            .as_mask()
+            .unwrap()
+            .data[0];
+        assert!(m709 > 0.5, "Rec. 709 green should be selected: {m709}");
+        assert!((m709 - m2020).abs() < 1e-4, "range_select mask should match across spaces: {m709} vs {m2020}");
+
+        let mut cb = make_node("heeler.color_bend");
+        set_num(&mut cb, "src_hue", 125.0);
+        set_num(&mut cb, "src_sat", 0.8);
+        set_num(&mut cb, "dst_hue", 170.0);
+        set_num(&mut cb, "dst_sat", 0.85);
+        set_num(&mut cb, "amount", 100.0);
+        set_num(&mut cb, "falloff", 0.6);
+        let c709 = crate::ops::execute(&cb, &[("in".into(), Value::Image(img_709))])
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .pixel(0, 0);
+        set_text(&mut cb, crate::space::WORKING_SPACE_PARAM, "rec2020");
+        let px2020 = crate::ops::execute(&cb, &[("in".into(), Value::Image(img_2020))])
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .pixel(0, 0);
+        let c2020_as_709 = crate::Space::Rec2020.to_rec709([px2020[0], px2020[1], px2020[2]]);
+        for i in 0..3 {
+            assert!((c709[i] - c2020_as_709[i]).abs() < 1e-4, "color_bend channel {i} mismatch: {c709:?} vs {c2020_as_709:?}");
+        }
+    }
+
+    /// A color Rec. 709 cannot hold, inside the bend's reach, is still
+    /// outside Rec. 709 after it: the bend turns its hue and does not
+    /// pull it to the disc's rim.
+    #[test]
+    fn color_bend_leaves_a_wide_color_outside_rec709() {
+        use crate::ops::test_util::*;
+        let wide = [0.05f32, 0.6, 0.05];
+        let before = crate::Space::Rec2020.to_rec709(wide);
+        assert!(before[0] < -0.05, "the color starts outside Rec. 709: {before:?}");
+        let mut cb = make_node("heeler.color_bend");
+        set_num(&mut cb, "src_hue", 125.0);
+        set_num(&mut cb, "src_sat", 1.0);
+        set_num(&mut cb, "dst_hue", 140.0);
+        set_num(&mut cb, "dst_sat", 1.0);
+        set_num(&mut cb, "amount", 100.0);
+        set_num(&mut cb, "falloff", 1.0);
+        set_text(&mut cb, crate::space::WORKING_SPACE_PARAM, "rec2020");
+        let img = Arc::new(ImageBuf::filled(2, 2, [wide[0], wide[1], wide[2], 1.0]));
+        let out = crate::ops::execute(&cb, &[("in".into(), Value::Image(img))]).unwrap().as_image().unwrap().pixel(0, 0);
+        assert!((out[0] - wide[0]).abs() + (out[2] - wide[2]).abs() > 1e-3, "the bend moved it: {out:?}");
+        let after = crate::Space::Rec2020.to_rec709([out[0], out[1], out[2]]);
+        assert!(after.iter().any(|c| *c < -0.02), "pulled into Rec. 709: {after:?}");
+        assert!(out[..3].iter().all(|c| *c >= -1e-4), "left the working space: {out:?}");
     }
 }
 

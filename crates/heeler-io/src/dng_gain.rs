@@ -381,12 +381,23 @@ fn curve_at(curve: &[(f32, f32)], x: f32) -> f32 {
 /// per channel would bend it (the DNG reference renderer's rule).
 pub fn render(img: &mut ImageBuf, r: &FileRendering) {
     let h = img.height;
-    render_rows(img, r, h, 0);
+    render_rows_in(img, r, h, 0, false);
+}
+
+/// `render` preserving out-of-sRGB colors encoded as negative Rec. 709
+/// samples (wide-gamut Rec. 2020 develops).
+pub fn render_wide(img: &mut ImageBuf, r: &FileRendering) {
+    let h = img.height;
+    render_rows_in(img, r, h, 0, true);
 }
 
 /// render over rows `y0..` of a frame `h` tall, `img` holding them: each
-/// pixel at its place in the frame, as the whole frame renders it.
-pub(crate) fn render_rows(img: &mut ImageBuf, r: &FileRendering, h: usize, y0: usize) {
+/// pixel at its place in the frame, as the whole frame renders it. With
+/// `wide` a sample below zero (a color outside Rec. 709) keeps its sign:
+/// the gain multiplies it as it stands, and the tone curve is mirrored
+/// through its own black below zero (toned_wide), so a color inside
+/// Rec. 709 comes out as it does without `wide`.
+pub(crate) fn render_rows_in(img: &mut ImageBuf, r: &FileRendering, h: usize, y0: usize, wide: bool) {
     let w = img.width;
     if w == 0 || h == 0 || img.height == 0 {
         return;
@@ -418,9 +429,13 @@ pub(crate) fn render_rows(img: &mut ImageBuf, r: &FileRendering, h: usize, y0: u
             let upper = map.table(v0, h0, n0, n1, tn) * (1.0 - th) + map.table(v0, h1, n0, n1, tn) * th;
             let lower = map.table(v1, h0, n0, n1, tn) * (1.0 - th) + map.table(v1, h1, n0, n1, tn) * th;
             let gain = (upper * (1.0 - tv) + lower * tv) * exposure;
-            let mut out = [red * gain, green * gain, blue * gain];
+            let mut out = if wide {
+                [px[0] * gain, px[1] * gain, px[2] * gain]
+            } else {
+                [red * gain, green * gain, blue * gain]
+            };
             if !r.tone_curve.is_empty() {
-                out = toned(out, &r.tone_curve);
+                out = if wide { toned_wide(out, &r.tone_curve) } else { toned(out, &r.tone_curve) };
             }
             px[0] = out[0];
             px[1] = out[1];
@@ -437,6 +452,25 @@ fn toned(px: [f32; 3], curve: &[(f32, f32)]) -> [f32; 3] {
     let greatest = px[0].max(px[1]).max(px[2]);
     let least = px[0].min(px[1]).min(px[2]);
     let (hi, lo) = (curve_at(curve, greatest), curve_at(curve, least));
+    if greatest - least <= f32::EPSILON {
+        return [hi, hi, hi];
+    }
+    let scale = (hi - lo) / (greatest - least);
+    [lo + (px[0] - least) * scale, lo + (px[1] - least) * scale, lo + (px[2] - least) * scale]
+}
+
+/// `toned` for a pixel that may hold a color outside Rec. 709, a channel
+/// below zero: there the curve is mirrored through its own black, as
+/// the Tone Profile's is, so it stays continuous and rising across zero
+/// and the channel keeps its sign. A pixel with no channel below zero
+/// comes out as `toned` gives it.
+fn toned_wide(px: [f32; 3], curve: &[(f32, f32)]) -> [f32; 3] {
+    let px = px.map(|c| if c.is_nan() { 0.0 } else { c.min(1.0) });
+    let black = curve_at(curve, 0.0);
+    let at = |v: f32| if v < 0.0 { 2.0 * black - curve_at(curve, (-v).min(1.0)) } else { curve_at(curve, v) };
+    let greatest = px[0].max(px[1]).max(px[2]);
+    let least = px[0].min(px[1]).min(px[2]);
+    let (hi, lo) = (at(greatest), at(least));
     if greatest - least <= f32::EPSILON {
         return [hi, hi, hi];
     }
@@ -796,5 +830,40 @@ mod tests {
         for path in [&in_sub, &in_first, &camera] {
             assert_eq!(carries_gain_table_map(path), file_rendering(&std::fs::read(path).unwrap()).is_some());
         }
+    }
+
+    #[test]
+    fn render_wide_preserves_out_of_srgb_colors_with_and_without_tone_curve() {
+        let map = GainTableMap::parse(&map_bytes(false, 1, 1, 2, LUMA, |_, _, _| 1.5), false).unwrap();
+        let wide_green_709 = heeler_engine::Space::Rec2020.to_rec709([0.0, 0.4, 0.0]);
+        assert!(wide_green_709[0] < -0.1, "expected negative Rec. 709 red: {wide_green_709:?}");
+
+        // Without tone curve: unclamped gain preserves negative Rec. 709 channels.
+        let r_gain = FileRendering { map: map.clone(), baseline_exposure: 0.0, tone_curve: Vec::new(), orientation: 1 };
+        let mut img = ImageBuf::filled(2, 2, [wide_green_709[0], wide_green_709[1], wide_green_709[2], 1.0]);
+        render_wide(&mut img, &r_gain);
+        let px = img.pixel(0, 0);
+        for c in 0..3 {
+            assert!((px[c] - wide_green_709[c] * 1.5).abs() < 1e-5, "channel {c}: {px:?}");
+        }
+
+        // With a tone curve: mirrored below zero, so the green stays outside sRGB.
+        let r_curved = FileRendering {
+            map,
+            baseline_exposure: 0.0,
+            tone_curve: vec![(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)],
+            orientation: 1,
+        };
+        let mut img_c = ImageBuf::filled(2, 2, [wide_green_709[0], wide_green_709[1], wide_green_709[2], 1.0]);
+        render_wide(&mut img_c, &r_curved);
+        let pxc = img_c.pixel(0, 0);
+        assert!(pxc[0] < -0.1 && pxc[1] > 0.5, "wide tone curve clipped green back to sRGB: {pxc:?}");
+
+        // A color inside Rec. 709 renders the same with and without `wide`.
+        let inside = [0.3, 0.12, 0.05, 1.0];
+        let (mut plain, mut wide) = (ImageBuf::filled(2, 2, inside), ImageBuf::filled(2, 2, inside));
+        render(&mut plain, &r_curved);
+        render_wide(&mut wide, &r_curved);
+        assert_eq!(plain.data, wide.data, "an in-gamut color moved under the wide render");
     }
 }

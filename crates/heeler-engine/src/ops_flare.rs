@@ -353,7 +353,7 @@ pub(crate) fn flare(node: &Node, inputs: &[(String, Value)]) -> Result<Value, En
         if gain <= 0.0 {
             continue;
         }
-        ready.push(Ready { pos, tint: warm(s.color.map(|c| c.max(0.0))), gain, depth });
+        ready.push(Ready { pos, tint: space.named(warm(s.color)).map(|c| c.max(0.0)), gain, depth });
     }
     if ready.is_empty() {
         return Ok(Value::Image(src.clone()));
@@ -904,6 +904,33 @@ mod tests {
                     assert!((a[c] - b[c]).abs() < 1e-4, "patch drifted at {x},{y}: {a:?} vs {b:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_colored_found_source_renders_the_same_color_in_rec709_and_rec2020() {
+        let mut node = make_node("heeler.flare");
+        set_num(&mut node, "rig", 0.0);
+        set_num(&mut node, "bright", 1.0);
+        set_num(&mut node, "ghosts", 0.0);
+        set_num(&mut node, "rays", 0.0);
+        set_num(&mut node, "veil", 0.0);
+        set_text(&mut node, "spots", r#"[{"x":0.5,"y":0.5,"strength":1,"color":[1.0,0.2,0.05]}]"#);
+
+        let img709 = frame(32, 32, 0.0);
+        let out709 = run_on(&node, img709).unwrap().as_image().unwrap().clone();
+
+        let mut node2020 = node.clone();
+        set_text(&mut node2020, crate::WORKING_SPACE_PARAM, crate::Space::Rec2020.id());
+        let img2020 = frame(32, 32, 0.0);
+        let out2020_raw = run_on(&node2020, img2020).unwrap().as_image().unwrap().clone();
+        let out2020 = crate::Space::Rec2020.leaving(&out2020_raw, false);
+
+        let a = out709.pixel(16, 16);
+        let b = out2020.pixel(16, 16);
+        assert!(a[0] > 0.1, "expected flare energy at center: {a:?}");
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 1e-4, "Rec. 709 {a:?} vs Rec. 2020 {b:?}");
         }
     }
 }

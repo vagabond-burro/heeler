@@ -7990,10 +7990,22 @@ fn preset_space_tag(raw: &str) -> Option<String> {
         }
         serde_json::from_str::<Tag>(raw).ok().and_then(|t| t.space)
     } else {
+        // Up to the nodes and wires: a `space:` line after them is a
+        // node's own (a Source's display or scene), not the preset's.
         raw.lines()
             .take_while(|l| !l.starts_with("nodes:") && !l.starts_with("wires:"))
             .find_map(|l| l.strip_prefix("space:"))
-            .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+            .map(|v| {
+                let v = v.trim();
+                let cleaned = if let Some(q) = v.strip_prefix('"').and_then(|s| s.split('"').next()) {
+                    q
+                } else if let Some(q) = v.strip_prefix('\'').and_then(|s| s.split('\'').next()) {
+                    q
+                } else {
+                    v.split('#').next().unwrap_or("").trim()
+                };
+                cleaned.to_string()
+            })
     };
     tag.filter(|s| s == "rec2020")
 }
@@ -8015,7 +8027,7 @@ fn builtin_entries() -> Result<Vec<PresetEntry>, String> {
                 .to_string(),
             path: i.to_string(),
             builtin: true,
-            space: b.get("preset").and_then(|p| p.get("space")).and_then(|s| s.as_str()).filter(|s| *s != "rec709").map(str::to_string),
+            space: b.get("preset").and_then(|p| p.get("space")).and_then(|s| s.as_str()).filter(|s| *s == "rec2020").map(str::to_string),
         })
         .collect())
 }
@@ -8332,8 +8344,9 @@ async fn chart_calibrate(
                 *s = None;
             }
         }
-        let fit = heeler_engine::ops_colorchecker::fit(&chart, &samples, set_wb, true)?;
-        let patches = heeler_engine::ops_colorchecker::patch_report(&chart, &samples, &fit);
+        let space = working_space_of(&graph);
+        let fit = heeler_engine::ops_colorchecker::fit_in(&chart, &samples, set_wb, true, space)?;
+        let patches = heeler_engine::ops_colorchecker::patch_report_in(&chart, &samples, &fit, space);
         let camera = with_session(&app, |s| Ok(s.paths.get(&image_id).cloned()))?
             .map(std::path::PathBuf::from)
             .and_then(|p| exif_cached(&app, &image_id, &p).ok())
@@ -12263,7 +12276,12 @@ async fn node_thumbs(
             // read straight from the session executor's cache, no lock.
             // The cache holds the working numbers; a card is a frame
             // leaving the graph.
-            |key| with_session(&app, |s| Ok(s.executor.get(key))).ok().flatten().map(|v| heeler_engine::Space::of_graph(&g).leaving_value(v, false)),
+            |id, key| {
+                with_session(&app, |s| Ok(s.executor.get(key))).ok().flatten().map(|v| {
+                    let display = g.node(id).is_some_and(heeler_engine::Space::display_held);
+                    heeler_engine::Space::of_graph(&g).leaving_value(v, display)
+                })
+            },
             |id| {
                 let mut exec = with_session(&app, |s| Ok(std::mem::take(&mut s.executor))).ok()?;
                 let value = exec.render(&g, id, &sources).ok();
@@ -12323,12 +12341,12 @@ fn card_pass(
     edge: usize,
     lock: &tauri::async_runtime::Mutex<()>,
     key_of: impl Fn(&str) -> Option<u64>,
-    cached: impl Fn(u64) -> Option<Value>,
+    cached: impl Fn(&str, u64) -> Option<Value>,
     mut render_one: impl FnMut(&str) -> Option<Value>,
 ) -> CardPass {
     let mut pass = CardPass::default();
     for id in ids {
-        let value = match key_of(id).and_then(&cached) {
+        let value = match key_of(id).and_then(|k| cached(id, k)) {
             Some(value) => {
                 pass.from_cache += 1;
                 value
@@ -13529,12 +13547,14 @@ async fn render_original(
     app: tauri::AppHandle,
     graph: UiGraph,
     image_id: String,
+    space: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
     let _guard = render_lock().lock().await;
     tauri::async_runtime::spawn_blocking(move || {
         let _held = RenderLockHeld::hold(_guard);
         let started = std::time::Instant::now();
-        let source = preview_source(&app, &image_id, heeler_io::RawSourceOpts::default())?;
+        let opts = source_opts_of(&graph);
+        let source = preview_source(&app, &image_id, opts)?;
         // The frontend sends the BEFORE graph now (the fresh-open look
         // with the live crop spliced in), so it renders through the
         // full chain: the old src-plus-crop miniature skipped the
@@ -13543,9 +13563,10 @@ async fn render_original(
         // render_export plants File sources at full size: their branches
         // keep their own pixels while the photograph's are reduced.
         let files: HashMap<String, f64> = graph.nodes.iter().filter(|n| n.node_type == "heeler.file").map(|n| (n.id.clone(), 1.0)).collect();
-        let graph = inject_px_scales(&graph, px_scale_for(&source, full_short_of(&app, &image_id, heeler_io::RawSourceOpts::default())), &files);
+        let graph = inject_px_scales(&graph, px_scale_for(&source, full_short_of(&app, &image_id, opts)), &files);
         let image = Arc::new(render_export(&graph, source, &HashMap::new())?);
-        let jpeg = encode_preview_jpeg(&image, 90, heeler_io::OutputSpace::Srgb)?;
+        let out_space = heeler_io::OutputSpace::from_id(space.as_deref().unwrap_or("srgb"));
+        let jpeg = encode_preview_jpeg(&image, 90, out_space)?;
         let meta = PreviewResult {
             source_identity: None,
             memory_notice: None,
@@ -14344,6 +14365,21 @@ pub(crate) fn sample_patch(img: &ImageBuf, x: f32, y: f32, radius: f32) -> Color
 
 /// sample_patch with `channels` in the given working space.
 pub(crate) fn sample_patch_in(img: &ImageBuf, x: f32, y: f32, radius: f32, space: heeler_engine::Space) -> ColorSample {
+    sample_patch_with_input_space(img, x, y, radius, heeler_engine::Space::Rec709, space)
+}
+
+pub(crate) fn sample_patch_working(img: &ImageBuf, x: f32, y: f32, radius: f32, space: heeler_engine::Space) -> ColorSample {
+    sample_patch_with_input_space(img, x, y, radius, space, space)
+}
+
+fn sample_patch_with_input_space(
+    img: &ImageBuf,
+    x: f32,
+    y: f32,
+    radius: f32,
+    img_space: heeler_engine::Space,
+    working: heeler_engine::Space,
+) -> ColorSample {
     let px = (x.clamp(0.0, 1.0) * img.width.saturating_sub(1) as f32) as i64;
     let py = (y.clamp(0.0, 1.0) * img.height.saturating_sub(1) as f32) as i64;
     let r = ((radius.max(0.0) * img.width.min(img.height) as f32) as i64).clamp(0, 64);
@@ -14374,8 +14410,10 @@ pub(crate) fn sample_patch_in(img: &ImageBuf, x: f32, y: f32, radius: f32, space
             source: String::new(),
         };
     }
-    let (r_, g_, b_) = (sr / n, sg / n, sb / n);
-    let channels = space.from_rec709([r_, g_, b_]).map(|v| v.clamp(0.0, 1.0));
+    let avg = [sr / n, sg / n, sb / n];
+    let [r_, g_, b_] = img_space.to_rec709(avg);
+    let channels = (if img_space == working { avg } else { working.from_rec709([r_, g_, b_]) })
+        .map(|v| v.clamp(0.0, 1.0));
     let lin = heeler_engine::buffers::luma(r_, g_, b_).max(0.0);
     // Match range_select: display-referred luma.
     let luma = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * lin.powf(1.0 / 2.4) - 0.055 };
@@ -15051,7 +15089,7 @@ fn sample_image_blocking(
     // so this is a session executor cache hit against the frame
     // already on screen.
     if let Some(target) = curve_node {
-        if let Some((term, value)) = render_curve_input(app, &graph, &image_id, &source, opts, &target, input_port.as_deref().unwrap_or("in"))? {
+        if let Some((term, value, display)) = render_curve_input_held(app, &graph, &image_id, &source, opts, &target, input_port.as_deref().unwrap_or("in"))? {
             if let Some(mask) = value.as_mask() {
                 // A mask's coverage under the cursor, for Recolor's Mask
                 // row. Until 2026-09-16 the row's picker read the
@@ -15061,7 +15099,15 @@ fn sample_image_blocking(
                 return Ok(sample);
             }
             if let Some(img) = value.as_image() {
-                let mut sample = sample_patch_in(img, x, y, radius, space);
+                // The working numbers are averaged and only the patch's
+                // color is converted. A picture held display-encoded
+                // leaves the graph first, through the display curve, as
+                // a render of it does.
+                let mut sample = if display && space != heeler_engine::Space::Rec709 {
+                    sample_patch_in(&space.leaving(img, true), x, y, radius, space)
+                } else {
+                    sample_patch_working(img, x, y, radius, space)
+                };
                 sample.source = term;
                 return Ok(sample);
             }
@@ -15091,6 +15137,22 @@ fn render_curve_input(
     target: &str,
     port: &str,
 ) -> Result<Option<(String, heeler_engine::Value)>, String> {
+    Ok(render_curve_input_held(app, graph, image_id, source, opts, target, port)?.map(|(term, value, _)| (term, value)))
+}
+
+/// render_curve_input, and whether the node that answered holds its
+/// picture display-encoded (Space::display_held): the working numbers of
+/// such a picture are not scene light, and a reader that takes them out
+/// of the working space must go the way Executor::render does.
+fn render_curve_input_held(
+    app: &tauri::AppHandle,
+    graph: &UiGraph,
+    image_id: &str,
+    source: &Arc<ImageBuf>,
+    opts: heeler_io::RawSourceOpts,
+    target: &str,
+    port: &str,
+) -> Result<Option<(String, heeler_engine::Value, bool)>, String> {
     let registry = Registry::builtin();
     let g = build_graph_scaled(app, image_id, graph, &registry, source)?;
     let term = sample_terminal_at(graph, &g, target, port);
@@ -15120,12 +15182,16 @@ fn render_curve_input(
     let g = plant_and_build(app, image_id, graph, &registry, source, false, &mut sources)?;
     let vision = vision_base(app).ok();
     let mut exec = with_session(app, |s| Ok(sampling_executor(s, vision.as_deref(), graph, image_id, &mut sources)))?;
-    let value = exec.render(&g, &term, &sources);
+    // Render in the graph's working space so executor cache hits return the
+    // persistent Arc<ImageBuf> directly (keeping Weak-keyed lookup/histogram
+    // caches warm in Rec. 2020 and avoiding a full-frame conversion per hover).
+    let value = exec.render_working(&g, &term, &sources);
     let _ = with_session(app, |s| {
         s.executor = exec;
         Ok(())
     });
-    Ok(Some((term, value.map_err(|e| e.to_string())?)))
+    let display = g.node(&term).is_some_and(heeler_engine::Space::display_held);
+    Ok(Some((term, value.map_err(|e| e.to_string())?, display)))
 }
 
 /// The share of the picture feeding a Recolor node's hue rows at each
@@ -15147,28 +15213,29 @@ async fn chroma_histogram(app: tauri::AppHandle, graph: UiGraph, image_id: Strin
 
 #[derive(Default)]
 struct GuardHistogramCache {
-    entries: Vec<(std::sync::Weak<ImageBuf>, std::collections::BTreeMap<String, heeler_graph::ParamValue>, Vec<f32>)>,
+    entries: Vec<(std::sync::Weak<ImageBuf>, heeler_engine::Space, std::collections::BTreeMap<String, heeler_graph::ParamValue>, Vec<f32>)>,
 }
 impl GuardHistogramCache {
     fn read(
         &mut self,
         img: &Arc<ImageBuf>,
+        space: heeler_engine::Space,
         params: &std::collections::BTreeMap<String, heeler_graph::ParamValue>,
         compute: impl FnOnce(&ImageBuf, &std::collections::BTreeMap<String, heeler_graph::ParamValue>) -> Result<Vec<f32>, String>,
     ) -> Result<Vec<f32>, String> {
         let lookup: std::collections::BTreeMap<_, _> = params.iter()
             .filter(|(k, _)| matches!(k.as_str(), "smoothing" | "roi_w" | "roi_h"))
             .map(|(k, v)| (k.clone(), v.clone())).collect();
-        self.entries.retain(|(image, _, _)| image.strong_count() > 0);
-        if let Some((_, _, hist)) = self.entries.iter().find(|(image, key, _)|
-            *key == lookup && image.upgrade().is_some_and(|old| Arc::ptr_eq(&old, img))) {
+        self.entries.retain(|(image, _, _, _)| image.strong_count() > 0);
+        if let Some((_, _, _, hist)) = self.entries.iter().find(|(image, s, key, _)|
+            *s == space && *key == lookup && image.upgrade().is_some_and(|old| Arc::ptr_eq(&old, img))) {
             return Ok(hist.clone());
         }
         let hist = compute(img, params)?;
         // Several hosts can show the same strip. Weak pixels let them
         // share its answer without keeping another frame alive.
         if self.entries.len() >= 8 { self.entries.remove(0); }
-        self.entries.push((Arc::downgrade(img), lookup, hist.clone()));
+        self.entries.push((Arc::downgrade(img), space, lookup, hist.clone()));
         Ok(hist)
     }
 }
@@ -15179,9 +15246,7 @@ fn guard_histogram_reference(input: &Arc<ImageBuf>, reference: Option<&Arc<Image
 
 fn chroma_histogram_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: String, node: String) -> Result<Vec<f32>, String> {
     let opts = source_opts_of(&graph);
-    // The strip reads a rendered frame, which leaves the graph in
-    // Rec. 709 numbers whatever the photograph is worked in.
-    let working = heeler_engine::Space::Rec709;
+    let working = working_space_of(&graph);
     let source = preview_source(app, &image_id, opts)?;
     let input = render_curve_input(app, &graph, &image_id, &source, opts, &node, "in")?;
     let reference = render_curve_input(app, &graph, &image_id, &source, opts, &node, "ref")?;
@@ -15192,7 +15257,7 @@ fn chroma_histogram_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: S
     let target = g.node(&node).ok_or_else(|| "Recolor node is missing".to_string())?;
     static CACHE: std::sync::OnceLock<Mutex<GuardHistogramCache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(GuardHistogramCache::default())).lock().map_err(|e| e.to_string())?
-        .read(&img, &target.params, |img, params| heeler_engine::chroma_histogram_with_params(img, params, working).map_err(|e| e.to_string()))
+        .read(&img, working, &target.params, |img, params| heeler_engine::chroma_histogram_with_params(img, params, working).map_err(|e| e.to_string()))
 }
 
 /// What a curve eyedropper reads where the engine indexes the curve
@@ -15247,6 +15312,7 @@ async fn curve_lookup(app: tauri::AppHandle, graph: UiGraph, image_id: String, n
 
 fn curve_lookup_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: String, node: String, x: f32, y: f32, kind: &str) -> Result<CurveLookup, String> {
     let opts = source_opts_of(&graph);
+    let working = working_space_of(&graph);
     let source = preview_source(app, &image_id, opts)?;
     let input = render_curve_input(app, &graph, &image_id, &source, opts, &node, "in")?
         .ok_or_else(|| "nothing feeds the node".to_string())?;
@@ -15255,7 +15321,7 @@ fn curve_lookup_blocking(app: &tauri::AppHandle, graph: UiGraph, image_id: Strin
     let params = g.node(&node).ok_or_else(|| "the node is missing".to_string())?.params.clone();
     static CACHE: std::sync::OnceLock<Mutex<CurveLookupCache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(CurveLookupCache::default()));
-    curve_lookup_in(cache, &img, &params, x, y, kind, heeler_engine::Space::Rec709)
+    curve_lookup_in(cache, &img, &params, x, y, kind, working)
 }
 
 /// curve_lookup over a picture and the node's params, through `cache`.
@@ -18382,22 +18448,30 @@ async fn save_ui_graph(
     // run on a worker, the frontend's invoke was already a promise.
     let issued = catalog_generation(&app)?;
     tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
-        graphstore::save(&graphs_dir(&app)?, &image_id, &data, revision, resolve.unwrap_or(false))?;
+        let dir = graphs_dir(&app)?;
+        graphstore::save(&dir, &image_id, &data, revision, resolve.unwrap_or(false))?;
         // Edited images mark their catalog record, so the library can rank
-        // folders by where work actually happened.
+        // folders by where work actually happened. Guard both catalog
+        // generation and latest admitted revision so neither a catalog
+        // switch nor an out-of-order worker can clobber newer state.
         if edited == Some(true) {
-            let _ = with_catalog(&app, |c| {
-                let _ = c.set_edited(&image_id);
+            let _ = with_catalog_at(&app, issued, |c| {
+                if graphstore::is_latest(&dir, &image_id, revision) {
+                    let _ = c.set_edited(&image_id);
+                }
                 Ok(())
             });
             return Ok(false);
         }
         // A photograph whose edits were all undone is unedited again: the
         // mark goes, and with it the thumbnail rendered from the edits, as
-        // a reset does. Under the generation guard, like the reset: a
-        // switch meanwhile must not clear the new catalog's row.
+        // a reset does. Under the generation and revision guards: a switch
+        // or a newer edit meanwhile must not clear the catalog's row.
         if unedited == Some(true) {
             return Ok(with_catalog_at(&app, issued, |c| {
+                if !graphstore::is_latest(&dir, &image_id, revision) {
+                    return Ok(false);
+                }
                 let cleared = c.unmark_edited(&image_id).unwrap_or(false);
                 if cleared {
                     let _ = c.clear_thumbnail(&image_id);
@@ -19653,6 +19727,7 @@ fn render_preview_attempt(
     // dims over its rect are the frame.
     let depth_slice_frame = (depth_value.is_some() && roi_rect.is_some())
         .then(|| geometry_frame_dims(&graph, &terminal, (source.width, source.height)));
+    let raw_display = raw_encode == Some(true) && mask_node.is_some();
     let value = if let Some(v) = depth_value {
         v
     } else if full {
@@ -19678,7 +19753,11 @@ fn render_preview_attempt(
                 }
             }
         }
-        let result = exec.render(&g, &terminal, &sources);
+        let result = if raw_display {
+            exec.render_working(&g, &terminal, &sources).map(|v| working.leaving_value(v, true))
+        } else {
+            exec.render(&g, &terminal, &sources)
+        };
         // Freshly rendered anchors join the cache; carried ones are simply
         // re-stored, which refreshes their recency. Stored before the
         // overlay and collision passes, so a slice canceled or refused
@@ -19817,7 +19896,13 @@ fn render_preview_attempt(
                 }
             }
         }
-        let result = result.unwrap_or_else(|| exec.render(&g, &terminal, &sources));
+        let result = result.unwrap_or_else(|| {
+            if raw_display {
+                exec.render_working(&g, &terminal, &sources).map(|v| working.leaving_value(v, true))
+            } else {
+                exec.render(&g, &terminal, &sources)
+            }
+        });
         debug_log!(
             app,
             "executor: {} node executions total, {} cache hits this render",
@@ -19835,17 +19920,6 @@ fn render_preview_attempt(
         }
         drop(exec);
         result.map_err(|e| e.to_string())?
-    };
-    // A single node's output asked for raw is display-referred (below),
-    // and left the graph as scene light does: back in, and out through
-    // the display curve. Nothing to do for a Rec. 709 photograph.
-    let value = match value {
-        Value::Image(i) if raw_encode == Some(true) && mask_node.is_some() && working != heeler_engine::Space::Rec709 => {
-            let mut own = (*i).clone();
-            working.left_as_display(&mut own);
-            Value::Image(Arc::new(own))
-        }
-        v => v,
     };
     // A mask renders as a grayscale image; a normal render must be an image.
     let gray;
@@ -19880,7 +19954,7 @@ fn render_preview_attempt(
                 o[1] = 1.0;
                 o[2] = 1.0;
             } else {
-                let y = (heeler_engine::buffers::luma(r, g, b) * 0.30).clamp(0.0, 0.6);
+                let y = (heeler_engine::buffers::luma(s[0], s[1], s[2]) * 0.30).clamp(0.0, 0.6);
                 o[0] = y;
                 o[1] = y;
                 o[2] = y;
@@ -20613,12 +20687,17 @@ fn finish_export_admitted(
     // "png16" matches no arm below, so a 16-bit PNG asked for by a
     // name with no extension was written as a JPEG.
     let ext = export_container(dest, format);
-    // A wider space is for the display-referred containers. The
-    // scene-linear ones (the DNG, the float TIFF, the EXR) hold the
-    // working space's own samples, unclipped, and say so by what they
-    // are; the layers written beside a TIFF stay sRGB.
+    // A wider space is for the display-referred containers. The float
+    // TIFF and the EXR are scene-linear and hold the picture's own
+    // samples, unclipped, and say so by what they are. The DNG is
+    // scene-linear too, in 16-bit unsigned samples: what is above white
+    // is kept by its BaselineExposure, and a color outside Rec. 709 (a
+    // sample below zero) is cut. The layers written beside a TIFF stay
+    // sRGB.
     if space != heeler_io::OutputSpace::Srgb {
-        if matches!(ext.as_str(), "dng" | "exr") || (format == "tiff32" && matches!(ext.as_str(), "tif" | "tiff")) {
+        if ext == "dng" {
+            log("info", &format!("a DNG is written in Rec. 709 primaries and colors outside them are clipped; {} was not applied", space.label()));
+        } else if ext == "exr" || (format == "tiff32" && matches!(ext.as_str(), "tif" | "tiff")) {
             log("info", &format!("this format is scene-linear and keeps the working space; {} was not applied", space.label()));
         } else if !layers.is_empty() && matches!(ext.as_str(), "tif" | "tiff") {
             log("info", &format!("the picture is written in {}; the layers beside it are sRGB", space.label()));
@@ -25113,7 +25192,7 @@ mod tests {
     /// color, never the graded picture.
     #[test]
     fn checker_fit_residuals_match_the_rendered_graph_in_both_wb_modes() {
-        use heeler_engine::ops_colorchecker::{builtin_chart, fit, apply_fit, PatchSample, ciede2000, working_to_lab_d50};
+        use heeler_engine::ops_colorchecker::{builtin_chart, fit_in, apply_fit_in, PatchSample, ciede2000, working_to_lab_d50};
         let chart = builtin_chart("colorchecker-classic").unwrap();
         let wb = [1.0 + 0.4 * (3800.0 - 6500.0) / 6500.0, 0.94, 1.0 - 0.4 * (3800.0 - 6500.0) / 6500.0];
         let samples: Vec<_> = chart.patches.iter().map(|p| {
@@ -25126,39 +25205,45 @@ mod tests {
             id: id.into(), node_type: ty.into(), enabled: true, params,
         };
         let wire = |a: &str, b: &str| UiConnection { from: (a.into(), "out".into()), to: (b.into(), "in".into()) };
-        for to_node in [false, true] {
-            let fitted = fit(&chart, &samples, to_node, true).unwrap();
-            let mut cc = HashMap::new();
-            for row in 0..3 { for col in 0..3 {
-                cc.insert(format!("m{row}{col}"), serde_json::json!(fitted.matrix[row * 3 + col]));
-            }}
-            cc.insert("exposure".into(), serde_json::json!(fitted.exposure));
-            let mut standard = HashMap::new();
-            if to_node {
-                standard.insert("temperature".into(), serde_json::json!(fitted.temperature));
-                standard.insert("tint".into(), serde_json::json!(fitted.tint));
-            }
-            let ui = UiGraph { graph_id: "fit-order".into(), nodes: vec![
-                node("src", "heeler.image_source", HashMap::new()),
-                node("cc", "heeler.color_checker", cc),
-                node("standard", "heeler.standard_color", standard),
-                node("output", "heeler.output", HashMap::new()),
-            ], connections: vec![wire("src", "cc"), wire("cc", "standard"), wire("standard", "output")] };
-            let mut image = ImageBuf::new(samples.len(), 1);
-            for (i, sample) in samples.iter().enumerate() {
-                let [r, g, b] = sample.unwrap().mean;
-                image.set_pixel(i, 0, [r as f32, g as f32, b as f32, 1.0]);
-            }
-            let sources = HashMap::from([("src".into(), SourceImage { image: Arc::new(image), version: 1, measured: false })]);
-            let graph = build_graph(&ui, &Registry::builtin()).unwrap();
-            let output = Executor::new().render(&graph, "output", &sources).unwrap();
-            let rendered = output.as_image().unwrap();
-            for &(i, residual) in &fitted.residuals {
-                let actual = std::array::from_fn(|c| rendered.data[i * 4 + c] as f64);
-                let expected = apply_fit(&fitted, samples[i].unwrap().mean);
-                for c in 0..3 { assert!((actual[c] - expected[c]).abs() < 2e-6); }
-                let error = ciede2000(working_to_lab_d50(actual), chart.patches[i].lab);
-                assert!((error - residual).abs() < 0.0002, "mode {to_node}, patch {i}: rendered {error}, report {residual}");
+        for space in heeler_engine::Space::ALL {
+            for to_node in [false, true] {
+                let fitted = fit_in(&chart, &samples, to_node, true, space).unwrap();
+                let mut src_params = HashMap::new();
+                if space != heeler_engine::Space::Rec709 {
+                    src_params.insert("working_space".into(), serde_json::json!(space.id()));
+                }
+                let mut cc = HashMap::new();
+                for row in 0..3 { for col in 0..3 {
+                    cc.insert(format!("m{row}{col}"), serde_json::json!(fitted.matrix[row * 3 + col]));
+                }}
+                cc.insert("exposure".into(), serde_json::json!(fitted.exposure));
+                let mut standard = HashMap::new();
+                if to_node {
+                    standard.insert("temperature".into(), serde_json::json!(fitted.temperature));
+                    standard.insert("tint".into(), serde_json::json!(fitted.tint));
+                }
+                let ui = UiGraph { graph_id: "fit-order".into(), nodes: vec![
+                    node("src", "heeler.image_source", src_params),
+                    node("cc", "heeler.color_checker", cc),
+                    node("standard", "heeler.standard_color", standard),
+                    node("output", "heeler.output", HashMap::new()),
+                ], connections: vec![wire("src", "cc"), wire("cc", "standard"), wire("standard", "output")] };
+                let mut image = ImageBuf::new(samples.len(), 1);
+                for (i, sample) in samples.iter().enumerate() {
+                    let [r, g, b] = sample.unwrap().mean;
+                    image.set_pixel(i, 0, [r as f32, g as f32, b as f32, 1.0]);
+                }
+                let sources = HashMap::from([("src".into(), SourceImage { image: Arc::new(image), version: 1, measured: false })]);
+                let graph = build_graph(&ui, &Registry::builtin()).unwrap();
+                let output = Executor::new().render(&graph, "output", &sources).unwrap();
+                let rendered = output.as_image().unwrap();
+                for &(i, residual) in &fitted.residuals {
+                    let actual = std::array::from_fn(|c| rendered.data[i * 4 + c] as f64);
+                    let expected = apply_fit_in(&fitted, samples[i].unwrap().mean, space);
+                    for c in 0..3 { assert!((actual[c] - expected[c]).abs() < 2e-6, "space {space:?} mode {to_node} patch {i} c {c}: {actual:?} vs {expected:?}"); }
+                    let error = ciede2000(working_to_lab_d50(actual), chart.patches[i].lab);
+                    assert!((error - residual).abs() < 0.0002, "space {space:?} mode {to_node}, patch {i}: rendered {error}, report {residual}");
+                }
             }
         }
     }
@@ -31121,14 +31206,16 @@ mod tests {
             calls.set(calls.get() + 1); Ok(vec![calls.get() as f32])
         };
         let mut params = std::collections::BTreeMap::new();
-        let first = cache.read(&img, &params, compute).unwrap();
-        assert_eq!(cache.read(&img, &params, compute).unwrap(), first);
+        let first = cache.read(&img, heeler_engine::Space::Rec709, &params, compute).unwrap();
+        assert_eq!(cache.read(&img, heeler_engine::Space::Rec709, &params, compute).unwrap(), first);
         assert_eq!(calls.get(), 1, "two hosts share one histogram");
+        assert_ne!(cache.read(&img, heeler_engine::Space::Rec2020, &params, compute).unwrap(), first);
+        assert_eq!(calls.get(), 2, "a different working space computes a new histogram");
         params.insert("smoothing".into(), heeler_graph::ParamValue::Number(0.0));
-        assert_ne!(cache.read(&img, &params, compute).unwrap(), first);
+        assert_ne!(cache.read(&img, heeler_engine::Space::Rec709, &params, compute).unwrap(), first);
         let replacement = Arc::new((*img).clone());
-        cache.read(&replacement, &params, compute).unwrap();
-        assert_eq!(calls.get(), 3, "a new input or smoothing makes a new histogram");
+        cache.read(&replacement, heeler_engine::Space::Rec709, &params, compute).unwrap();
+        assert_eq!(calls.get(), 4, "a new input, space or smoothing makes a new histogram");
     }
 
     #[test]

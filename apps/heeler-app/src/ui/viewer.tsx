@@ -11,7 +11,7 @@ import { usePickSessions } from "../picksession";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, NodeCard, State, Take } from "../state";
 import { viewSpace } from "../state";
-import { pictureContext } from "./picturecanvas";
+import { contextIsWide, pictureContext } from "./picturecanvas";
 import { activeStackMerge, cropTurnFrom, lineSetting, inspectDocked, pickMaskNode, antsSources, artLayerName, artMaskNode, chainTerminalId, frameLook, renderedSource, mainConversion, previewTarget, shapeLineWidth, transformDragOf, isPlacedLayer, layerFlipBlocked, photoTurn } from "../state";
 import { XformIcon } from "./panelicons";
 import { maskBrushTarget, maskOverlayRgb, BRUSH_TIPS, MULTI_MAX, POLISH_MODES, SELECT_OPS, activeSelectionMask, applyPick, artFindLayer, artToolbarVisible, cropNode, cropToPicture, fitCropToAspect, keepCropInside, layerQuad, multiGrid, transformBox, toolNode } from "../state";
@@ -230,6 +230,7 @@ function ABCompareView({
  * track the sliders.*/
 function GamutBadge({ state, dispatch }: { state: State; dispatch: D }) {
   const [report, setReport] = useState<GamutReport | null>(null);
+  const space = viewSpace(state);
   useEffect(() => {
     if (!state.gamutView) return;
     let live = true;
@@ -240,7 +241,7 @@ function GamutBadge({ state, dispatch }: { state: State; dispatch: D }) {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.gamutView, state.renderVersion, state.activeImage]);
+  }, [state.gamutView, state.renderVersion, state.activeImage, space]);
   if (!state.gamutView || !report) return null;
   const pct = (v: number) => (v > 0 ? `${(v * 100).toFixed(v < 0.01 ? 2 : 1)}%` : "0%");
   const culprit = report.first_node
@@ -896,7 +897,7 @@ export function Viewer({
         const ctx = pictureContext(c, space, { willReadFrequently: true });
         if (!ctx || c.width < 1 || c.height < 1) return;
         ctx.drawImage(frame, 0, 0);
-        sampleRef.current = { ctx, w: c.width, h: c.height, wide: space === "p3" };
+        sampleRef.current = { ctx, w: c.width, h: c.height, wide: contextIsWide(ctx, space) };
       } catch {
         // No canvas or an unreadable frame: position-only readout.
       }

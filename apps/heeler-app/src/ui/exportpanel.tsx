@@ -281,7 +281,7 @@ export function ExportPanel({ state, dispatch }: { state: State; dispatch: D }) 
                 ? "This format is scene-linear: it keeps every color as the edit left it, and takes no color space"
                 : exportSpace(settings.space) === "srgb"
                   ? "sRGB: what every screen and program expects, and the choice for anything shared"
-                  : "Written in the wider space with its profile. Keeps colors past sRGB from a wide-gamut photograph or a strong edit; a raw file has none yet"
+                  : "Written in the wider space with its profile. Keeps colors past sRGB from a wide-gamut or Rec. 2020 working-space photograph or a strong edit"
             }
             onChange={(space) => setSettings({ ...settings, space: exportSpace(space) })}
           />

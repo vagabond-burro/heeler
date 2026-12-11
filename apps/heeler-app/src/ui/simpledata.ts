@@ -473,7 +473,8 @@ export function navSections(state: State): SectionTargets[] {
     }
     // Curves has no rows, only its curve: the section's letter goes to
     // the curve's points, which take the keys themselves from there.
-    if (sec.title === "Curves") {
+    // When Curves is popped out its editor is not mounted in this window.
+    if (sec.title === "Curves" && !state.toolPopouts?.curves) {
       targets.push({ section: sec.title, label: "Points", param: NAV_POINTS, kind: "points", nodeId: node.id });
     }
     if (targets.length > 0) out.push({ section: sec.title, targets });
@@ -871,9 +872,16 @@ export function panelEntries(state: State): { entries: PanelEntry[]; others: Nod
   for (const id of chain) {
     const node = byId.get(id);
     if (!node || claimed.has(id) || panelLeavesAlone(node)) continue;
-    const stem = node.name || node.type.replace("heeler.", "");
-    let title = stem;
-    for (let n = 2; titles.has(title); n++) title = `${stem} ${n}`;
+    const raw = node.name || node.type.replace("heeler.", "");
+    let title = raw;
+    if (titles.has(title)) {
+      // A trailing number is a count only where the name without it is
+      // a title too ("Curves 2" beside "Curves"); otherwise it is part
+      // of the name (a film stock's) and stays.
+      const stem = raw.replace(/ \d+$/, "");
+      const base = stem !== raw && titles.has(stem) ? stem : raw;
+      for (let n = 2; titles.has(title); n++) title = `${base} ${n}`;
+    }
     titles.add(title);
     ranked.push({ entry: { kind: "node", title, node }, at: seat.get(id)!, order: SECTIONS.length });
   }
@@ -991,9 +999,12 @@ export function addChoices(state: State): AddChoice[] {
     const second = !onLayer && SECOND_ALLOWED.has(sec.title) && !!own && state.nodes.some((n) => n.id === own.id);
     out.push({ title: sec.title, group, blurb, state: second ? "second" : "held", command: second ? { type: "add_section_copy", of: lastOfKind(state, own!) } : null });
   }
-  if (!onLayer) {
+  const hasColorSets = state.nodes.some((n) => /^cset\d+_/.test(n.id));
+  if (onLayer) {
+    out.push({ title: COLOR_SETS_TITLE, group: "Color", blurb: SECTION_BLURBS[COLOR_SETS_TITLE] ?? "", state: hasColorSets ? "held" : "base", command: null });
+  } else {
     // Color Sets: each Add is another set, as its own button is.
-    out.push({ title: COLOR_SETS_TITLE, group: "Color", blurb: SECTION_BLURBS[COLOR_SETS_TITLE] ?? "", state: state.nodes.some((n) => /^cset\d+_/.test(n.id)) ? "second" : "add", command: { type: "add_section", title: COLOR_SETS_TITLE } });
+    out.push({ title: COLOR_SETS_TITLE, group: "Color", blurb: SECTION_BLURBS[COLOR_SETS_TITLE] ?? "", state: hasColorSets ? "second" : "add", command: { type: "add_section", title: COLOR_SETS_TITLE } });
   }
   return out.sort((a, b) => ADD_GROUPS.indexOf(a.group) - ADD_GROUPS.indexOf(b.group));
 }

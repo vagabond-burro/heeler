@@ -1645,6 +1645,7 @@ fn widen(img: Image, (num, den): (usize, usize), turned: bool) -> Result<Image, 
 }
 
 fn develop_plan(bytes: &[u8], p: &Plan, opts: &Opts, stop: Option<&AtomicBool>, t0: std::time::Instant) -> Result<(Image, Times), Error> {
+    stopped(stop)?;
     let _job = memory::Job::admit(p.bytes(opts.half_size)?, "RAW develop")?;
     let open = t0.elapsed().as_secs_f64();
     if p.three() {

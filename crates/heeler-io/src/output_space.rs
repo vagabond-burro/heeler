@@ -326,7 +326,7 @@ mod tests {
             // The print resolution goes on after, and keeps the profile.
             crate::set_webp_dpi(&mut file, 240, 8, 4);
             assert_eq!(&file[30..34], b"ICCP");
-            assert_ne!(file[20] & 0x28, 0);
+            assert_eq!(file[20] & 0x28, 0x28);
             assert!(file.windows(4).any(|w| w == b"EXIF"));
         }
     }

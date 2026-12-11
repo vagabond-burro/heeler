@@ -7,13 +7,14 @@
 import { describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { initialState } from "../data";
-import { SPECTRUM_KINDS } from "../spectrums";
+import { SPECTRUM_KINDS, chromaticity } from "../spectrums";
 import {
   RELIEF_EV_HI,
   RELIEF_EV_LO,
   RELIEF_WIDTH,
   axisOfEv,
   axisOfLevel,
+  evOfAxis,
   homeOrbit,
   levelOfAxis,
   orbitEye,
@@ -588,5 +589,156 @@ describe("in the Spectrums panel", () => {
     fireEvent.click(screen.getByTestId("spectrum-relief"));
     expect(screen.getByTestId("relief-numbers")).toBeInTheDocument();
     localStorage.clear();
+  });
+
+  it("Hue range strip right handle can be grabbed from default All hues state", () => {
+    localStorage.clear();
+    render(<Spectrums state={initialState()} dispatch={() => {}} frame={null} />);
+    fireEvent.click(screen.getByTestId("spectrum-relief"));
+    fireEvent.click(screen.getByTestId("relief-more"));
+    fireEvent.click(screen.getByTestId("relief-measure"));
+    fireEvent.click(screen.getByTestId("relief-measure-option-hue"));
+    const range = screen.getByTestId("relief-range");
+    range.getBoundingClientRect = () => ({ left: 0, width: 200, top: 0, bottom: 12, right: 200, height: 12, x: 0, y: 0, toJSON: () => ({}) });
+    // Click near the right handle (x = 180 -> 90%): must move hi to 90%, keeping lo at 0%.
+    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 180 });
+    act(() => {
+      range.dispatchEvent(down);
+    });
+    expect(screen.getByTestId("relief-lo")).toHaveAttribute("aria-valuenow", "0");
+    expect(Number(screen.getByTestId("relief-hi").getAttribute("aria-valuenow"))).toBeLessThan(100);
+    expect(Number(screen.getByTestId("relief-hi").getAttribute("aria-valuenow"))).toBeGreaterThan(80);
+    localStorage.clear();
+  });
+
+  it("Stops mode on Luminance linearizes RGB channels before weighting", () => {
+    const stopsLuma: ReliefShape = { measure: "luma", change: false, stops: true, smooth: 0, lo: 0, hi: 1 };
+    const blue = reliefField(flat(2, 2, [0, 0, 255]), stopsLuma);
+    const red = reliefField(flat(2, 2, [255, 0, 0]), stopsLuma);
+    expect(evOfAxis(blue.axis[0])).toBeCloseTo(Math.log2(0.0722 / 0.18), 2);
+    expect(evOfAxis(red.axis[0])).toBeCloseTo(Math.log2(0.2126 / 0.18), 2);
+  });
+
+  it("orthographic flat views never clip front geometry on tall portraits or close zoom and pick cleanly", () => {
+    const portrait = flat(20, 40, [128, 128, 128]);
+    const depth = reliefDepth(portrait);
+    expect(depth).toBe(4);
+    const front = orbitZoom(viewOrbit("front", 1.5, depth, 0.8), 0.2);
+    const m = orbitMatrix(front, 1.5);
+    // Front edge of the portrait sits at z = +depth/2 = +2, closer than eye.
+    const zNearClip = m[2] * 0 + m[6] * 0.4 + m[10] * (depth / 2) + m[14];
+    expect(Math.abs(zNearClip)).toBeLessThan(1);
+    const f = reliefField(portrait, { measure: "luma", change: false, stops: false, smooth: 0, lo: 0, hi: 1 });
+    const ray = orbitRay(front, 1.5, 0, 0);
+    const hit = reliefHit(f, 0.8, ray.origin, ray.dir);
+    expect(hit).not.toBeNull();
+  });
+
+  it("Hue Change wraps across the 0/360 seam and labels in degrees", () => {
+    const shape: ReliefShape = { measure: "hue", change: true, stops: false, smooth: 0, lo: 0, hi: 1 };
+    // 355° (255, 0, 21) -> 5° (255, 21, 0) is roughly +10°, not -97%.
+    const before = flat(2, 2, [255, 0, 21]);
+    const after = flat(2, 2, [255, 21, 0]);
+    const f = reliefField(after, shape, before);
+    const deltaDeg = (f.axis[0] - 0.5) * 360;
+    expect(deltaDeg).toBeGreaterThan(5);
+    expect(deltaDeg).toBeLessThan(15);
+    expect(reliefScaleText(0.5 + 10 / 360, shape)).toBe("+10°");
+    expect(reliefTickText(0.75, shape)).toBe("+90°");
+    expect(reliefRangeText(shape)).toBe("±180°");
+  });
+
+  it("Display P3 chromaticity and luma weights match Display P3 primaries", () => {
+    const srgbRed = chromaticity(255, 0, 0, "srgb")!;
+    const p3Red = chromaticity(255, 0, 0, "p3")!;
+    expect(srgbRed[0]).toBeCloseTo(0.64, 3);
+    expect(p3Red[0]).toBeCloseTo(0.68, 3);
+    expect(p3Red[1]).toBeCloseTo(0.32, 3);
+    expect(reliefMeasure("luma", 0, 1, 0, "p3")).toBeCloseTo(0.6917, 4);
+  });
+
+  it("closing popped-out Spectrums resets stuck relief on/before/probe state", () => {
+    let s = reduce(initialState(), { type: "set_spectrums_popped_out", out: true });
+    s = reduce(s, { type: "set_relief", patch: { on: true, before: true, probe: [0.5, 0.5] } });
+    expect(s.relief.on).toBe(true);
+    expect(s.relief.before).toBe(true);
+    const closed = reduce(s, { type: "set_spectrums_popped_out", out: false });
+    expect(closed.relief.on).toBe(false);
+    expect(closed.relief.before).toBe(false);
+    expect(closed.relief.probe).toBeNull();
+  });
+
+  it("wrapped Hue range lo === hi keeps all scale ticks in range with eps", () => {
+    for (const a of [0, 0.1, 0.4, 0.5, 0.9, 1]) {
+      expect(reliefInRange(a, 0.4, 0.4, 1e-6)).toBe(true);
+    }
+  });
+
+  it("enabling Band while Plane is off unlocks the first Plane level slider", () => {
+    localStorage.clear();
+    render(<Spectrums state={initialState()} dispatch={() => {}} frame={null} />);
+    fireEvent.click(screen.getByTestId("spectrum-relief"));
+    fireEvent.click(screen.getByTestId("relief-more"));
+    expect(screen.getByTestId("relief-level")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByTestId("relief-band"));
+    expect(screen.getByTestId("relief-level")).not.toHaveAttribute("aria-disabled", "true");
+    localStorage.clear();
+  });
+
+  it("circular Hue smoothing averages across the 0/360 seam without creating cyan artifacts", () => {
+    // Alternating 356° red (255, 0, 17) and 4° red (255, 17, 0) columns.
+    const w = 32;
+    const h = 4;
+    const pixels = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        pixels[i] = 255;
+        pixels[i + 1] = x % 2 === 0 ? 0 : 17;
+        pixels[i + 2] = x % 2 === 0 ? 17 : 0;
+        pixels[i + 3] = 255;
+      }
+    }
+    const smoothed = reliefField({ w, h, pixels }, { measure: "hue", change: false, stops: false, smooth: 0.5, lo: 0, hi: 1 });
+    const mid = smoothed.axis[Math.floor(h / 2) * w + Math.floor(w / 2)];
+    // Near 0° or 360° red (distance from 0/1 < 0.05), definitely NOT cyan (~0.5).
+    const distFromRed = Math.min(mid, 1 - mid);
+    expect(distFromRed).toBeLessThan(0.05);
+  });
+
+  it("toggling Change while Relief is shown never flickers relief.on to false", () => {
+    localStorage.clear();
+    const patches: Array<{ on?: boolean; before?: boolean }> = [];
+    render(
+      <Spectrums
+        state={initialState()}
+        dispatch={(c) => {
+          if (c.type === "set_relief") patches.push(c.patch);
+        }}
+        frame={null}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("spectrum-relief"));
+    fireEvent.click(screen.getByTestId("relief-more"));
+    patches.length = 0;
+    fireEvent.click(screen.getByTestId("relief-change"));
+    expect(patches.some((p) => p.before === true)).toBe(true);
+    expect(patches.some((p) => p.on === false)).toBe(false);
+    localStorage.clear();
+  });
+
+  it("Warm/Cool scale and tick text use signed percentages and select_image clears relief mark", () => {
+    const warm: ReliefShape = { measure: "warm", change: false, stops: false, smooth: 0, lo: 0, hi: 1 };
+    expect(reliefScaleText(0.5, warm)).toBe("+0.0%");
+    expect(reliefScaleText(1, warm)).toBe("+100.0%");
+    expect(reliefScaleText(0, warm)).toBe("−100.0%");
+    expect(reliefTickText(0.75, warm)).toBe("+50");
+    expect(reliefTickText(0.25, warm)).toBe("−50");
+
+    const s0 = reduce(initialState(), { type: "set_relief", patch: { mark: [0.3, 0.4], probe: [0.5, 0.5] } });
+    const other = s0.images.find((i) => i.id !== s0.activeImage)!.id;
+    const switched = reduce(s0, { type: "select_image", id: other });
+    expect(switched.relief.mark).toBeNull();
+    expect(switched.relief.probe).toBeNull();
   });
 });

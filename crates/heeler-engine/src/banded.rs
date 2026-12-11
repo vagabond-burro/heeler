@@ -1070,10 +1070,16 @@ pub fn render_banded(
     let band_rows = band_rows.max(1);
     let mut resident: HashMap<String, Value> = HashMap::new();
     let space = crate::Space::of_graph(graph);
+    // Deduplicate full-frame working-space copies when multiple source nodes
+    // share the same registered Arc<ImageBuf> with the same display encoding.
+    let mut entered: HashMap<(usize, bool), Arc<ImageBuf>> = HashMap::new();
     for (id, src) in sources {
         if let Some(n) = graph.node(id).filter(|n| is_source(&n.node_type) && row_source(id).is_none()) {
             // Registered in Rec. 709, held in the photograph's space.
-            resident.insert(id.clone(), Value::Image(space.entering(&src.image, crate::Space::display_held(n))));
+            let display = crate::Space::display_held(n);
+            let key = (Arc::as_ptr(&src.image) as usize, display);
+            let img = entered.entry(key).or_insert_with(|| space.entering(&src.image, display)).clone();
+            resident.insert(id.clone(), Value::Image(img));
         }
     }
     // In the graph's order: a node the bands do not follow is made whole
@@ -1485,12 +1491,17 @@ fn estimate_cut(
         return Err(EngineError::Band("terminals of different heights".into()));
     }
     let mut source_bytes = source_bytes(graph, terminals, sources)?;
-    // In a space other than Rec. 709 each resident source is held a
+    // In a space other than Rec. 709 each distinct resident source is held a
     // second time, converted, beside the registered picture.
     if crate::Space::of_graph(graph) != crate::Space::Rec709 {
+        let mut seen: HashSet<(usize, bool)> = HashSet::new();
         for (id, s) in sources {
-            if row_source(id).is_none() && graph.node(id).is_some_and(|n| is_source(&n.node_type)) {
-                source_bytes = sum([source_bytes, crate::memory::bytes(s.image.width, s.image.height, 4, 4)?])?;
+            if row_source(id).is_none() {
+                if let Some(n) = graph.node(id).filter(|n| is_source(&n.node_type)) {
+                    if seen.insert((Arc::as_ptr(&s.image) as usize, crate::Space::display_held(n))) {
+                        source_bytes = sum([source_bytes, crate::memory::bytes(s.image.width, s.image.height, 4, 4)?])?;
+                    }
+                }
             }
         }
     }
@@ -2273,8 +2284,20 @@ fn render_band(
         let v = match resident.get(*t) {
             Some(v) => slice_rows(v, 0, a, b),
             None => {
-                let s = &slabs[t];
-                slice_rows(&s.value, s.y0, a, b)
+                // Take ownership of the slab when no later terminal or next band
+                // needs it so leaving_value can convert the band in place via Arc::try_unwrap.
+                let reusable = !terminals[i + 1..].contains(t) && next.and_then(|n| n.need.get(*t)).is_none();
+                if reusable {
+                    let s = slabs.remove(*t).unwrap();
+                    if s.y0 == a && rows_of(&s.value) == b - a {
+                        s.value
+                    } else {
+                        slice_rows(&s.value, s.y0, a, b)
+                    }
+                } else {
+                    let s = &slabs[t];
+                    slice_rows(&s.value, s.y0, a, b)
+                }
             }
         };
         sink(i, a, v)?;

@@ -167,6 +167,20 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
             }
             (Coding::BigWords, 16, strips())
         }
+        // A High Efficiency (or High Efficiency star) frame: its strip one
+        // codestream (nef_he.rs), 14-bit once decoded. Checked before PackedLow
+        // so a compressed strip whose size happens to match a packed row stride
+        // is still recognized as High Efficiency.
+        Some(34713)
+            if offsets.len() == 1
+                && bits_tag == 14
+                && (offsets[0] as usize)
+                    .checked_add(count)
+                    .and_then(|end| bytes.get(offsets[0] as usize..end))
+                    .is_some_and(crate::nef_he::is_stream) =>
+        {
+            (Coding::NikonHe, 14, Pieces { width, height, spans: vec![(offsets[0] as usize, count)] })
+        }
         // Stored whole under Nikon's compression: one strip, each row's
         // samples least significant bits first, the row padded to 16
         // bytes in some files (each row then its own piece).
@@ -179,9 +193,6 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
             };
             (Coding::PackedLow, bits_tag as u32, pieces)
         }
-        // A High Efficiency (or High Efficiency star) frame: its strip one
-        // codestream (nef_he.rs), 14-bit once decoded.
-        Some(34713) if offsets.len() == 1 && bits_tag == 14 && crate::nef_he::is_stream(&bytes[offsets[0] as usize..]) => (Coding::NikonHe, 14, Pieces { width, height, spans: vec![(offsets[0] as usize, count)] }),
         Some(34713) if offsets.len() == 1 => {
             let (mt, e) = note(0x0096).ok_or(Error::Unsupported("no NEFLinearizationTable"))?;
             let (code, curve) = huffman_code(mt, e, bits_tag)?;

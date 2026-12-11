@@ -70,6 +70,64 @@ fn a_file_outside_the_module_is_declined() {
     assert_eq!(heeler_raw::linear_dng::declined_because(&dng, DevelopOpts { highlight: 5, ..DevelopOpts::default() }).unwrap(), Some("a highlight rebuild"));
 }
 
+/// Appends an OpcodeList2 tag (51009) to a little-endian single-IFD TIFF.
+fn with_opcode_list2(mut bytes: Vec<u8>, list: &[u8]) -> Vec<u8> {
+    let root = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(bytes[root..root + 2].try_into().unwrap()) as usize;
+    let mut entries: Vec<[u8; 12]> = bytes[root + 2..root + 2 + count * 12].chunks_exact(12).map(|e| e.try_into().unwrap()).collect();
+    let offset = bytes.len() as u32;
+    bytes.extend_from_slice(list);
+    if bytes.len() % 2 == 1 {
+        bytes.push(0);
+    }
+    let mut entry = [0u8; 12];
+    entry[..2].copy_from_slice(&51009u16.to_le_bytes());
+    entry[2..4].copy_from_slice(&7u16.to_le_bytes());
+    entry[4..8].copy_from_slice(&(list.len() as u32).to_le_bytes());
+    if list.len() <= 4 {
+        entry[8..8 + list.len()].copy_from_slice(list);
+    } else {
+        entry[8..].copy_from_slice(&offset.to_le_bytes());
+    }
+    entries.push(entry);
+    entries.sort_by_key(|e| u16::from_le_bytes(e[..2].try_into().unwrap()));
+    let new_root = bytes.len() as u32;
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for entry in entries {
+        bytes.extend_from_slice(&entry);
+    }
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&new_root.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn an_opcode_list2_gain_map_is_declined_while_other_opcodes_stay_accepted() {
+    let base = synthetic_dng(64, 48, 32, 24, 1, pixel);
+    // One GainMap (opcode 9) over the whole 64x48 three-plane frame.
+    let mut gain_map = Vec::new();
+    for value in [1u32, 9, 0x0103_0000, 0, 80, 0, 0, 48, 64, 0, 3, 1, 1, 1, 1] {
+        gain_map.extend_from_slice(&value.to_be_bytes());
+    }
+    for value in [1.0f64, 1.0, 0.0, 0.0] {
+        gain_map.extend_from_slice(&value.to_be_bytes());
+    }
+    gain_map.extend_from_slice(&1u32.to_be_bytes());
+    gain_map.extend_from_slice(&2.0f32.to_be_bytes());
+    let mapped = with_opcode_list2(base.clone(), &gain_map);
+    assert_eq!(
+        heeler_raw::linear_dng::declined_because(&mapped, DevelopOpts::default()).unwrap(),
+        Some("an OpcodeList2 GainMap")
+    );
+    assert!(LinearDng::open(mapped, DevelopOpts::default()).unwrap().is_none());
+
+    // An OpcodeList2 with no GainMap (an empty 0-opcode list) stays accepted.
+    let empty_list = 0u32.to_be_bytes();
+    let without_gain = with_opcode_list2(base, &empty_list);
+    assert_eq!(heeler_raw::linear_dng::declined_because(&without_gain, DevelopOpts::default()).unwrap(), None);
+    assert!(LinearDng::open(without_gain, DevelopOpts::default()).unwrap().is_some());
+}
+
 #[test]
 fn damaged_tile_headers_and_entropy_return_errors() {
     let original = synthetic_dng(150, 101, 64, 48, 1, pixel);

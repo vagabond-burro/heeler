@@ -31,13 +31,24 @@ export const RELIEF_STYLES: { id: ReliefStyle; label: string }[] = [
   { id: "points", label: "Points" },
 ];
 
+/** Luminance weights for the shown color space: Rec. 709 (sRGB) or Display P3. */
+export function reliefLumaWeights(space: "srgb" | "p3" = "srgb"): [number, number, number] {
+  return space === "p3" ? [0.2290, 0.6917, 0.0793] : [0.2126, 0.7152, 0.0722];
+}
+
 /** One measure of a displayed color, channels and result 0..1. The
- * luminance is the waveform's own (Rec. 709 weights over the displayed
- * values), so a height here and a level there are the same number. */
-export function reliefMeasure(m: ReliefMeasure, r: number, g: number, b: number): number {
+ * luminance is the waveform's own (weights for the shown space over the
+ * displayed values), so a height here and a level there are the same
+ * number. On the scale of stops the relief does not use it: there the
+ * channels are decoded before they are weighed (axisAt), which is what a
+ * stop means, and a saturated color stands higher than its waveform
+ * level decoded would put it. */
+export function reliefMeasure(m: ReliefMeasure, r: number, g: number, b: number, space: "srgb" | "p3" = "srgb"): number {
   switch (m) {
-    case "luma":
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    case "luma": {
+      const [wr, wg, wb] = reliefLumaWeights(space);
+      return wr * r + wg * g + wb * b;
+    }
     case "peak":
       return Math.max(r, g, b);
     case "sat":
@@ -180,8 +191,8 @@ export function orbitMatrix(o: Orbit, aspect: number): Float32Array {
     f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2],
     1,
   ];
-  const near = 0.01;
-  const far = 100;
+  const near = o.flat ? -50 : 0.01;
+  const far = o.flat ? 50 : 100;
   const t = 1 / Math.tan(RELIEF_FOV / 2);
   const a = Math.max(0.01, aspect);
   // Flat, the plot is as tall as the perspective view is at the target.
@@ -206,11 +217,20 @@ export function orbitRay(o: Orbit, aspect: number, nx: number, ny: number): { or
   const { forward: f, right: r, up: u } = orbitAxes(o);
   const t = Math.tan(RELIEF_FOV / 2);
   if (o.flat) {
-    // Every ray runs the way the camera looks, each from its own place.
+    // Every ray runs the way the camera looks, pulled back behind the
+    // mesh so close zooms and tall portraits never start inside it.
     const eye = orbitEye(o);
     const ax = nx * t * aspect * o.dist;
     const by = ny * t * o.dist;
-    return { origin: [eye[0] + r[0] * ax + u[0] * by, eye[1] + r[1] * ax + u[1] * by, eye[2] + r[2] * ax + u[2] * by], dir: f };
+    const back = 20;
+    return {
+      origin: [
+        eye[0] - f[0] * back + r[0] * ax + u[0] * by,
+        eye[1] - f[1] * back + r[1] * ax + u[1] * by,
+        eye[2] - f[2] * back + r[2] * ax + u[2] * by,
+      ],
+      dir: f,
+    };
   }
   const a = nx * t * aspect;
   const b = ny * t;
@@ -256,11 +276,15 @@ export function reliefInStops(m: ReliefMeasure): boolean {
   return m === "luma" || m === "peak" || m === "r" || m === "g" || m === "b";
 }
 
-/** Where a displayed level stands on the scale of stops, 0..1. */
-export function axisOfLevel(v: number): number {
-  const lin = decode(clamp(v, 0, 1));
+/** Where a linear light level stands on the scale of stops, 0..1. */
+function axisOfLinear(lin: number): number {
   if (lin <= 0) return 0;
   return clamp((Math.log2(lin / 0.18) - RELIEF_EV_LO) / (RELIEF_EV_HI - RELIEF_EV_LO), 0, 1);
+}
+
+/** Where a displayed level stands on the scale of stops, 0..1. */
+export function axisOfLevel(v: number): number {
+  return axisOfLinear(decode(clamp(v, 0, 1)));
 }
 
 /** The stop a place on that scale stands for, and back. */
@@ -306,8 +330,10 @@ export function reliefRangeKind(shape: Pick<ReliefShape, "measure" | "change">):
  * that way. */
 export const reliefSpan = (lo: number, hi: number) => (lo >= hi ? hi - lo + 1 : hi - lo);
 
-/** Whether a place on the scale lies inside a range. */
-export const reliefInRange = (a: number, lo: number, hi: number) => (lo >= hi ? a >= lo || a <= hi : a >= lo && a <= hi);
+/** Whether a place on the scale lies inside a range. Testing `lo >= hi`
+ * before applying `eps` preserves a full-circle wrap (`lo === hi`). */
+export const reliefInRange = (a: number, lo: number, hi: number, eps = 0) =>
+  lo >= hi ? a >= lo - eps || a <= hi + eps : a >= lo - eps && a <= hi + eps;
 
 /** A range after one of its ends is taken to `v`, or the range as it
  * was where that would leave less than `least` of the scale. */
@@ -360,6 +386,10 @@ export function reliefRangeText(shape: ReliefShape): string {
 export function reliefScaleText(a: number, shape: ReliefShape): string {
   const stops = shapeInStops(shape);
   if (shape.change) {
+    if (shape.measure === "hue") {
+      const deg = (a - 0.5) * 360;
+      return `${deg >= 0 ? "+" : "−"}${Math.round(Math.abs(deg))}°`;
+    }
     const d = (a - 0.5) * 2;
     const n = stops ? d * (RELIEF_EV_HI - RELIEF_EV_LO) : d * 100;
     return `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(stops ? 2 : 1)}${stops ? " EV" : "%"}`;
@@ -369,6 +399,10 @@ export function reliefScaleText(a: number, shape: ReliefShape): string {
     return `${ev >= 0 ? "+" : "−"}${Math.abs(ev).toFixed(2)} EV`;
   }
   if (shape.measure === "hue") return `${Math.round(a * 360)}°`;
+  if (shape.measure === "warm") {
+    const pct = (a - 0.5) * 200;
+    return `${pct >= 0 ? "+" : "−"}${Math.abs(pct).toFixed(1)}%`;
+  }
   return `${(a * 100).toFixed(1)}%`;
 }
 
@@ -377,9 +411,13 @@ export function reliefScaleText(a: number, shape: ReliefShape): string {
 export function reliefTickText(a: number, shape: ReliefShape): string {
   const stops = shapeInStops(shape);
   const signed = (n: number, digits: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toFixed(digits)}`;
-  if (shape.change) return stops ? signed((a - 0.5) * 2 * (RELIEF_EV_HI - RELIEF_EV_LO), 1) : signed(Math.round((a - 0.5) * 200), 0);
+  if (shape.change) {
+    if (shape.measure === "hue") return `${signed(Math.round((a - 0.5) * 360), 0)}°`;
+    return stops ? signed((a - 0.5) * 2 * (RELIEF_EV_HI - RELIEF_EV_LO), 1) : signed(Math.round((a - 0.5) * 200), 0);
+  }
   if (stops) return signed(Math.round(evOfAxis(a)), 0);
   if (shape.measure === "hue") return `${Math.round(a * 360)}°`;
+  if (shape.measure === "warm") return signed(Math.round((a - 0.5) * 200), 0);
   return `${Math.round(a * 100)}`;
 }
 
@@ -417,15 +455,25 @@ export interface ReliefField {
   hi: number;
 }
 
-function axisAt(pixels: Uint8ClampedArray, i: number, shape: ReliefShape): number {
-  const v = reliefMeasure(shape.measure, pixels[i] / 255, pixels[i + 1] / 255, pixels[i + 2] / 255);
+function axisAt(pixels: Uint8ClampedArray, i: number, shape: ReliefShape, space: "srgb" | "p3" = "srgb"): number {
+  const r = pixels[i] / 255;
+  const g = pixels[i + 1] / 255;
+  const b = pixels[i + 2] / 255;
+  if (shapeInStops(shape) && shape.measure === "luma") {
+    // Linearize each channel before weighting luminance so saturated
+    // colors report true scene-relative stops instead of gamma-bent luma.
+    const [wr, wg, wb] = reliefLumaWeights(space);
+    return axisOfLinear(wr * decode(r) + wg * decode(g) + wb * decode(b));
+  }
+  const v = reliefMeasure(shape.measure, r, g, b, space);
   return shapeInStops(shape) ? axisOfLevel(v) : v;
 }
 
 /** One pass of a box average along the rows or the columns, leaving out
- * the pixels that are not part of the picture. */
-function boxPass(src: Float32Array, w: number, h: number, radius: number, down: boolean): Float32Array {
-  const out = new Float32Array(src.length);
+ * the pixels that are not part of the picture. Writes into `out` when
+ * supplied so multi-pass smoothing ping-pongs two buffers instead of
+ * allocating per pass. */
+function boxPass(src: Float32Array, w: number, h: number, radius: number, down: boolean, out = new Float32Array(src.length)): Float32Array {
   const n = down ? h : w;
   const lines = down ? w : h;
   const step = down ? w : 1;
@@ -464,18 +512,118 @@ function boxPass(src: Float32Array, w: number, h: number, radius: number, down: 
   return out;
 }
 
+/** One pass of a box average along the rows or the columns, skipping
+ * pixels where `valid[i]` is 0. Used for circular cosine/sine smoothing
+ * where valid values may be negative. */
+function boxPassMasked(src: Float32Array, valid: Uint8Array, w: number, h: number, radius: number, down: boolean, out = new Float32Array(src.length)): Float32Array {
+  const n = down ? h : w;
+  const lines = down ? w : h;
+  const step = down ? w : 1;
+  for (let l = 0; l < lines; l++) {
+    const base = down ? l : l * w;
+    let sum = 0;
+    let count = 0;
+    for (let k = 0; k <= Math.min(n - 1, radius); k++) {
+      const idx = base + k * step;
+      if (valid[idx]) {
+        sum += src[idx];
+        count++;
+      }
+    }
+    for (let k = 0; k < n; k++) {
+      const idx = base + k * step;
+      out[idx] = !valid[idx] ? 0 : count > 0 ? sum / count : src[idx];
+      const add = k + radius + 1;
+      if (add < n) {
+        const aIdx = base + add * step;
+        if (valid[aIdx]) {
+          sum += src[aIdx];
+          count++;
+        }
+      }
+      const drop = k - radius;
+      if (drop >= 0) {
+        const dIdx = base + drop * step;
+        if (valid[dIdx]) {
+          sum -= src[dIdx];
+          count--;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** How many pixels each way the smoothing reaches in a frame `w` wide. */
 export function reliefSmoothRadius(smooth: number, w: number): number {
   return Math.round(clamp(smooth, 0, 1) * Math.max(1, w / 32));
+}
+
+/** Smooths an already-measured ReliefField without re-reading RGB pixels.
+ * Ping-pongs two Float32Arrays across passes. */
+export function reliefSmoothField(field: ReliefField, shape: Pick<ReliefShape, "measure" | "change" | "smooth">): ReliefField {
+  const { w, h } = field;
+  const radius = reliefSmoothRadius(shape.smooth, w);
+  if (radius <= 0) return field;
+  if (shape.measure === "hue" && !shape.change) {
+    // Smooth circular hue via cos/sin vectors so 356° and 4° average to 0° red, not 180° cyan.
+    const tau = Math.PI * 2;
+    const valid = new Uint8Array(w * h);
+    let cx = new Float32Array(w * h);
+    let cy = new Float32Array(w * h);
+    const scratch = new Float32Array(w * h);
+    const srcAxis = field.axis;
+    for (let p = 0; p < srcAxis.length; p++) {
+      if (srcAxis[p] >= 0) {
+        valid[p] = 1;
+        const rad = srcAxis[p] * tau;
+        cx[p] = Math.cos(rad);
+        cy[p] = Math.sin(rad);
+      }
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      boxPassMasked(cx, valid, w, h, radius, false, scratch);
+      boxPassMasked(scratch, valid, w, h, radius, true, cx);
+      boxPassMasked(cy, valid, w, h, radius, false, scratch);
+      boxPassMasked(scratch, valid, w, h, radius, true, cy);
+    }
+    const out = new Float32Array(srcAxis.length);
+    for (let p = 0; p < srcAxis.length; p++) {
+      if (!valid[p]) {
+        out[p] = -1;
+        continue;
+      }
+      if (cx[p] === 0 && cy[p] === 0) {
+        out[p] = srcAxis[p];
+        continue;
+      }
+      const ang = Math.atan2(cy[p], cx[p]);
+      out[p] = ang < 0 ? ang / tau + 1 : ang / tau;
+    }
+    return { ...field, axis: out };
+  }
+  const a = new Float32Array(field.axis);
+  const b = new Float32Array(field.axis.length);
+  // Twice over, which rounds the box's corners off.
+  for (let pass = 0; pass < 2; pass++) {
+    boxPass(a, w, h, radius, false, b);
+    boxPass(b, w, h, radius, true, a);
+  }
+  return { ...field, axis: a };
 }
 
 /** The heights of a frame. With Change on they are how far each pixel
  * moved from `before`, the picture as it was, which is read at the
  * frame's own places whatever size it comes in; without a before
  * picture nothing has moved and the field is level at the middle. */
-export function reliefField(frame: ReliefFrame, shape: ReliefShape, before?: ReliefFrame | null): ReliefField {
+export function reliefField(
+  frame: ReliefFrame,
+  shape: ReliefShape,
+  before?: ReliefFrame | null,
+  space: "srgb" | "p3" = "srgb",
+): ReliefField {
   const { w, h, pixels } = frame;
-  let axis: Float32Array = new Float32Array(w * h);
+  const axis = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
     const by = before ? Math.min(before.h - 1, Math.floor(((y + 0.5) / h) * before.h)) : 0;
     for (let x = 0; x < w; x++) {
@@ -485,7 +633,7 @@ export function reliefField(frame: ReliefFrame, shape: ReliefShape, before?: Rel
         axis[p] = -1;
         continue;
       }
-      const a = axisAt(pixels, i, shape);
+      const a = axisAt(pixels, i, shape, space);
       if (!shape.change) {
         axis[p] = a;
         continue;
@@ -495,15 +643,19 @@ export function reliefField(frame: ReliefFrame, shape: ReliefShape, before?: Rel
         continue;
       }
       const bx = Math.min(before.w - 1, Math.floor(((x + 0.5) / w) * before.w));
-      axis[p] = clamp(0.5 + (a - axisAt(before.pixels, (by * before.w + bx) * 4, shape)) / 2, 0, 1);
+      const beforeA = axisAt(before.pixels, (by * before.w + bx) * 4, shape, space);
+      if (shape.measure === "hue") {
+        // Shortest signed arc round the 0°/360° seam, mapped onto 0..1.
+        let d = a - beforeA;
+        if (d > 0.5) d -= 1;
+        if (d < -0.5) d += 1;
+        axis[p] = clamp(0.5 + d, 0, 1);
+      } else {
+        axis[p] = clamp(0.5 + (a - beforeA) / 2, 0, 1);
+      }
     }
   }
-  const radius = reliefSmoothRadius(shape.smooth, w);
-  if (radius > 0) {
-    // Twice over, which rounds the box's corners off.
-    for (let pass = 0; pass < 2; pass++) axis = boxPass(boxPass(axis, w, h, radius, false), w, h, radius, true);
-  }
-  return { w, h, axis, pixels, lo: shape.lo, hi: shape.hi };
+  return reliefSmoothField({ w, h, axis, pixels, lo: shape.lo, hi: shape.hi }, shape);
 }
 
 export interface ReliefSample {
@@ -538,19 +690,48 @@ export function reliefAt(field: ReliefField, scale: number, x: number, z: number
   return reliefAtFrame(field, scale, x / RELIEF_WIDTH + 0.5, z / reliefDepth(field) + 0.5);
 }
 
-/** Where a ray first meets the relief: walked in small steps, since a
- * field of heights has no formula to solve. Null where it misses. */
+/** Where a ray first meets the relief: clipped to the scene bounding box
+ * first so off-mesh rays exit immediately and backed-up orthographic rays
+ * reach any part of the mesh, then walked in small steps. Null where it misses. */
 export function reliefHit(field: ReliefField, scale: number, origin: Vec3, dir: Vec3): ReliefSample | null {
   const top = Math.max(0, scale) + 0.01;
-  for (let t = 0.02; t < 24; t += 0.006) {
+  const halfW = RELIEF_WIDTH / 2;
+  const halfD = reliefDepth(field) / 2;
+  const bounds: [number, number][] = [
+    [-halfW, halfW],
+    [-0.01, top],
+    [-halfD, halfD],
+  ];
+  let tMin = 0.02;
+  let tMax = 64;
+  for (let i = 0; i < 3; i++) {
+    const d = dir[i];
+    const [lo, hi] = bounds[i];
+    if (Math.abs(d) < 1e-8) {
+      if (origin[i] < lo || origin[i] > hi) return null;
+    } else {
+      let a = (lo - origin[i]) / d;
+      let b = (hi - origin[i]) / d;
+      if (a > b) [a, b] = [b, a];
+      tMin = Math.max(tMin, a);
+      tMax = Math.min(tMax, b);
+      if (tMin > tMax) return null;
+    }
+  }
+  const depth = reliefDepth(field);
+  for (let t = tMin; t <= tMax; t += 0.006) {
     const x = origin[0] + dir[0] * t;
     const y = origin[1] + dir[1] * t;
     const z = origin[2] + dir[2] * t;
-    // Above everything and climbing, or under the floor: nothing ahead.
-    if ((y > top && dir[1] >= 0) || y < -0.01) return null;
-    if (y > top) continue;
-    const s = reliefAt(field, scale, x, z);
-    if (s && y <= s.at[1]) return s;
+    const u = x / RELIEF_WIDTH + 0.5;
+    const v = z / depth + 0.5;
+    if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) continue;
+    const px = Math.min(field.w - 1, Math.floor(u * field.w));
+    const py = Math.min(field.h - 1, Math.floor(v * field.h));
+    const axis = field.axis[py * field.w + px];
+    if (axis >= 0 && y <= reliefLift(axis, field.lo, field.hi) * scale) {
+      return reliefAtFrame(field, scale, u, v);
+    }
   }
   return null;
 }
@@ -578,9 +759,13 @@ export function reliefReadout(s: ReliefSample, shape: ReliefShape): string {
   return `R ${n(s.rgb[0])} G ${n(s.rgb[1])} B ${n(s.rgb[2])} · ${label}${name} ${reliefScaleText(s.axis, shape)} · ${Math.round(s.u * 100)}% across, ${Math.round(s.v * 100)}% down`;
 }
 
-/** How many heights across and down the mesh takes for a frame: the
- * detail asked for, and never more than the frame has pixels. */
+/** How many heights across and down the mesh takes for a frame: bounded
+ * along the long edge by `detail`, and never more than the frame has pixels. */
 export function reliefGrid(frame: { w: number; h: number }, detail: number): [number, number] {
-  const gw = Math.max(2, Math.min(Math.round(detail), frame.w));
-  return [gw, Math.max(2, Math.round((gw * frame.h) / Math.max(1, frame.w)))];
+  const long = Math.max(frame.w, frame.h, 1);
+  const scale = Math.min(1, Math.max(2, Math.round(detail)) / long);
+  return [
+    Math.max(2, Math.min(frame.w, Math.round(frame.w * scale))),
+    Math.max(2, Math.min(frame.h, Math.round(frame.h * scale))),
+  ];
 }

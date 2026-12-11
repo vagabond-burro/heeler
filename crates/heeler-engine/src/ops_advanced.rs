@@ -956,6 +956,9 @@ pub(crate) fn color_transform(node: &Node, inputs: &[(String, Value)]) -> Result
     let working = crate::Space::of(node);
     let (g_from, t_from) = declared_space(&from, working);
     let (g_to, t_to) = declared_space(&to, working);
+    if std::ptr::eq(g_from, g_to) && t_from == t_to {
+        return Ok(Value::Image(src.clone()));
+    }
     let m = gamut_matrix(g_from, g_to);
     let mut out = (**src).clone();
     out.data.par_chunks_mut(4).for_each(|px| {

@@ -289,9 +289,11 @@ export interface Histogram {
   peak: number;
 }
 
-/** Rec. 709 luma, which is what the rest of the app uses. */
-export function luma8(r: number, g: number, b: number): number {
-  return Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+/** Luma for the shown color space: Rec. 709 (sRGB) or Display P3. */
+export function luma8(r: number, g: number, b: number, space: "srgb" | "p3" = "srgb"): number {
+  return space === "p3"
+    ? Math.round(0.2290 * r + 0.6917 * g + 0.0793 * b)
+    : Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
 }
 
 /** Counts levels across the frame.
@@ -301,7 +303,7 @@ export function luma8(r: number, g: number, b: number): number {
  * counting every pixel of a 2048px preview on every render is work
  * nobody can see the benefit of.
  */
-export function histogram(pixels: Uint8ClampedArray, stride = 1): Histogram {
+export function histogram(pixels: Uint8ClampedArray, stride = 1, space: "srgb" | "p3" = "srgb"): Histogram {
   const r = new Uint32Array(LEVELS);
   const g = new Uint32Array(LEVELS);
   const b = new Uint32Array(LEVELS);
@@ -318,7 +320,7 @@ export function histogram(pixels: Uint8ClampedArray, stride = 1): Histogram {
     r[pr]++;
     g[pg]++;
     b[pb]++;
-    luma[luma8(pr, pg, pb)]++;
+    luma[luma8(pr, pg, pb, space)]++;
   }
   let peak = 0;
   for (let i = 0; i < LEVELS; i++) {
@@ -384,6 +386,7 @@ export function waveform(
   columns: number,
   channel: "r" | "g" | "b" | "luma",
   rowStride = 1,
+  space: "srgb" | "p3" = "srgb",
 ): Waveform {
   const cols = Math.max(1, Math.min(columns, width));
   const data = new Uint32Array(cols * LEVELS);
@@ -394,7 +397,7 @@ export function waveform(
       if (pixels[i + 3] === 0) continue;
       const v =
         channel === "luma"
-          ? luma8(pixels[i], pixels[i + 1], pixels[i + 2])
+          ? luma8(pixels[i], pixels[i + 1], pixels[i + 2], space)
           : pixels[i + (channel === "r" ? 0 : channel === "g" ? 1 : 2)];
       // Columns are the frame squeezed sideways, so a scope of a wide
       // panorama still lines up with the picture above it.
@@ -453,10 +456,15 @@ export function skinLine(): VectorPoint {
 // CIE 1931 2° observer, and the Planckian locus through the standard
 // CCT fits.
 
-/** sRGB primaries and white in xy, the triangle a display can show. */
+/** sRGB and Display P3 primaries in xy, the triangles a display can show. */
 export const SRGB_TRIANGLE: [number, number][] = [
   [0.64, 0.33],
   [0.3, 0.6],
+  [0.15, 0.06],
+];
+export const P3_TRIANGLE: [number, number][] = [
+  [0.68, 0.32],
+  [0.265, 0.69],
   [0.15, 0.06],
 ];
 export const D65_XY: [number, number] = [0.3127, 0.329];
@@ -500,11 +508,10 @@ export function cctToXy(t: number): [number, number] {
   return [x, -3.0 * x * x + 2.87 * x - 0.275];
 }
 
-/** One 8-bit sRGB pixel's chromaticity: decode the transfer, through
- * the standard matrix to XYZ, project. Null for pixels too dark to
- * have a meaningful chromaticity (x = X/sum divides by almost zero and
- * sprays noise across the whole diagram). */
-export function chromaticity(r8: number, g8: number, b8: number): [number, number] | null {
+/** One 8-bit pixel's chromaticity in sRGB or Display P3: decode the
+ * sRGB transfer, through the space's matrix to XYZ (D65), project. Null
+ * for pixels too dark to have a meaningful chromaticity. */
+export function chromaticity(r8: number, g8: number, b8: number, space: "srgb" | "p3" = "srgb"): [number, number] | null {
   const lin = (v: number) => {
     const c = v / 255;
     return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -512,9 +519,15 @@ export function chromaticity(r8: number, g8: number, b8: number): [number, numbe
   const r = lin(r8);
   const g = lin(g8);
   const b = lin(b8);
-  const X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
-  const Y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b;
-  const Z = 0.0193339 * r + 0.119192 * g + 0.9503041 * b;
+  const X = space === "p3"
+    ? 0.4865709 * r + 0.2656677 * g + 0.1982173 * b
+    : 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
+  const Y = space === "p3"
+    ? 0.2289746 * r + 0.6917385 * g + 0.0792869 * b
+    : 0.2126729 * r + 0.7151522 * g + 0.072175 * b;
+  const Z = space === "p3"
+    ? 0.0451134 * g + 1.0439444 * b
+    : 0.0193339 * r + 0.119192 * g + 0.9503041 * b;
   const sum = X + Y + Z;
   if (sum < 1e-4) return null;
   return [X / sum, Y / sum];
@@ -527,6 +540,7 @@ export function chromaCloud(
   width: number,
   height: number,
   target = 20000,
+  space: "srgb" | "p3" = "srgb",
 ): [number, number][] {
   const total = width * height;
   const stride = Math.max(1, Math.floor(total / Math.max(1, target)));
@@ -534,7 +548,7 @@ export function chromaCloud(
   for (let p = 0; p < total; p += stride) {
     const i = p * 4;
     if (pixels[i + 3] === 0) continue;
-    const xy = chromaticity(pixels[i], pixels[i + 1], pixels[i + 2]);
+    const xy = chromaticity(pixels[i], pixels[i + 1], pixels[i + 2], space);
     if (xy) out.push(xy);
   }
   return out;

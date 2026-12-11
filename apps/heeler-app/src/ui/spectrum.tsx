@@ -12,13 +12,13 @@
 // had a fixed 296 pixel canvas scaled up with CSS, which in a 560 pixel
 // window is exactly as blurry as that sounds.
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePressedHere } from "./pointerguard";
 import type { Command, CurveChannel, State, ViewSpace } from "../state";
 import { PROFILE_RADIUS_MAX, activeSelectionMask, viewSpace } from "../state";
 import { useEngineMask } from "./selectionparts";
 import { FIELD, selectionField } from "./selectionfield";
-import { LEVELS, SPECTRUM_KINDS, clipPct, clipping, clippingHint, histogram, scopeToSelection, chromaCloud, cctToXy, D65_XY, HUE_BINS, hueHistogram, luma8, skinLine, SPECTRAL_LOCUS, SRGB_TRIANGLE, vectorCloud, waveform, type HistChannel, type SpectrumKind, lineProfile, pathLength, pathStops, type Profile } from "../spectrums";
+import { LEVELS, SPECTRUM_KINDS, clipPct, clipping, clippingHint, histogram, scopeToSelection, chromaCloud, cctToXy, D65_XY, HUE_BINS, hueHistogram, luma8, P3_TRIANGLE, skinLine, SPECTRAL_LOCUS, SRGB_TRIANGLE, vectorCloud, waveform, type HistChannel, type SpectrumKind, lineProfile, pathLength, pathStops, type Profile } from "../spectrums";
 import { HARMONY_MODES, HARMONY_REACH, harmonyHues, hueDelta, type Harmony } from "../harmony";
 import { TrackSlider, ValueField } from "./track";
 import { framePhotoSize } from "./profilelineparts";
@@ -27,7 +27,7 @@ import { HarmonyIcon, SpectrumIcon } from "./panelicons";
 import { ChannelChips } from "./channelchips";
 import { CHIP_METRICS, CHIP_METRICS_LARGE } from "./channelchipsparts";
 import { modLabel } from "../platform";
-import { useStatusReadout } from "./hints";
+import { releaseHint, setHint, useStatusReadout } from "./hints";
 import { ReliefControls, ReliefPlot } from "./relief";
 import { useRelief, useReliefBefore } from "./reliefparts";
 import { CHROMA_SPAN, type Frame, PARADE_INK_CHIP, drawEvScale, drawHistogram, framePixels, profileReadout, readout } from "./spectrumparts";
@@ -109,13 +109,14 @@ function drawWaveform(
   /** the parade's CMY face: each band is its channel as ink, 0% ink at
    * the bottom, which is the light band turned upside down */
   ink = false,
+  space: ViewSpace = "srgb",
 ) {
   const bandWidth = w / channels.length;
   channels.forEach((ch, band) => {
     // One column per device pixel of the band: the plot is as detailed
     // as the screen can show and no more.
     const cols = Math.max(1, Math.floor(bandWidth));
-    const wf = waveform(frame.pixels, frame.w, frame.h, cols, ch, 1);
+    const wf = waveform(frame.pixels, frame.w, frame.h, cols, ch, 1, space);
     if (wf.peak <= 0) return;
     const image = ctx.createImageData(wf.columns, LEVELS);
     const denom = Math.log1p(wf.peak);
@@ -388,6 +389,7 @@ function drawChroma(
   h: number,
   frame: Frame,
   dpr: number,
+  space: ViewSpace = "srgb",
 ) {
   const px = (x: number, y: number): [number, number] => [
     (x / CHROMA_SPAN[0]) * w,
@@ -407,16 +409,21 @@ function drawChroma(
   ctx.stroke();
 
   // The display's triangle: inside it, showable; between it and the
-  // horseshoe is what "out of gamut" means.
-  ctx.strokeStyle = "#4d5459";
-  ctx.beginPath();
-  SRGB_TRIANGLE.forEach(([x, y], i) => {
-    const [cx, cy] = px(x, y);
-    if (i === 0) ctx.moveTo(cx, cy);
-    else ctx.lineTo(cx, cy);
-  });
-  ctx.closePath();
-  ctx.stroke();
+  // horseshoe is what "out of gamut" means. On Display P3, draw sRGB
+  // faintly inside and Display P3 as the active gamut boundary.
+  const drawTriangle = (pts: [number, number][], stroke: string) => {
+    ctx.strokeStyle = stroke;
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => {
+      const [cx, cy] = px(x, y);
+      if (i === 0) ctx.moveTo(cx, cy);
+      else ctx.lineTo(cx, cy);
+    });
+    ctx.closePath();
+    ctx.stroke();
+  };
+  drawTriangle(SRGB_TRIANGLE, space === "p3" ? "#363b3f" : "#4d5459");
+  if (space === "p3") drawTriangle(P3_TRIANGLE, "#4d5459");
 
   // The Planckian locus: where white balance lives. Ticks at the
   // temperatures people actually name.
@@ -442,7 +449,7 @@ function drawChroma(
   // The photograph.
   ctx.fillStyle = "rgba(210,216,222,.45)";
   const dot = Math.max(1, Math.round(dpr));
-  for (const [x, y] of chromaCloud(frame.pixels, frame.w, frame.h, 40000)) {
+  for (const [x, y] of chromaCloud(frame.pixels, frame.w, frame.h, 40000, space)) {
     const [cx, cy] = px(x, y);
     ctx.fillRect(cx, cy, dot, dot);
   }
@@ -762,28 +769,56 @@ export function Spectrums({
       return !was;
     });
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
-  // The Relief scope's settings and what is under its cursor.
+  // The Relief scope's settings and hover readout (published directly to the
+  // status bar via setHint/releaseHint so hovering never re-renders Spectrums).
   const relief = useRelief();
-  const [reliefInfo, setReliefInfo] = useState<string | null>(null);
+  const reliefHintRef = useRef<string | null>(null);
+  const onReliefReadout = useCallback((text: string | null) => {
+    const prev = reliefHintRef.current;
+    if (text === prev) return;
+    reliefHintRef.current = text;
+    if (text !== null) setHint(text);
+    else if (prev !== null) releaseHint(prev);
+  }, []);
+  useEffect(() => {
+    if (kind !== "relief" && reliefHintRef.current !== null) {
+      releaseHint(reliefHintRef.current);
+      reliefHintRef.current = null;
+    }
+  }, [kind]);
+  useEffect(() => () => {
+    if (reliefHintRef.current !== null) {
+      releaseHint(reliefHintRef.current);
+      reliefHintRef.current = null;
+    }
+  }, []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const size = useCrispCanvas(canvasRef);
   // The Line Profile reads the frame at its own size, up to a limit: the
   // band it averages is measured in pixels, and a copy cut to the panel's
   // width would already have blended a dozen of the photograph's into one.
-  const raw = usePixels(frame, state.previewNonce ?? 0, kind === "profile" ? Math.max(sample, PROFILE_SAMPLE) : sample, viewSpace(state));
+  const space = viewSpace(state);
+  const raw = usePixels(frame, state.previewNonce ?? 0, kind === "profile" ? Math.max(sample, PROFILE_SAMPLE) : sample, space);
   // Relief tells the viewer it is the scope shown, so the two can mark
   // each other's pixels, and asks the app for the picture before the
-  // edit while Change is on. Both are let go when the scope is not.
+  // edit while Change is on. Kept in two effects so toggling Change never
+  // flickers relief.on to false.
   const reliefShown = kind === "relief";
   const wantsBefore = reliefShown && relief.settings.change;
   useEffect(() => {
     if (!dispatch || !reliefShown) return;
-    dispatch({ type: "set_relief", patch: { on: true, before: wantsBefore } });
     return () => dispatch({ type: "set_relief", patch: { on: false, before: false, probe: null } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reliefShown, !!dispatch]);
+  useEffect(() => {
+    if (!dispatch || !reliefShown) return;
+    dispatch({ type: "set_relief", patch: { on: true, before: wantsBefore } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reliefShown, wantsBefore, !!dispatch]);
   const beforeUrl = useReliefBefore();
-  const beforeRaw = usePixels(wantsBefore ? beforeUrl : null, state.previewNonce ?? 0, sample, viewSpace(state));
+  // The before-frame URL itself changes whenever the original changes, so
+  // pass nonce 0 rather than previewNonce to avoid re-decoding on every edit.
+  const beforeRaw = usePixels(wantsBefore ? beforeUrl : null, 0, sample, space);
   // The selection scope ("selection based spectrums... To
   // display histogram, RGB parade, waveform, etc data based on a
   // selected region only"). Everything outside the selection goes
@@ -824,8 +859,8 @@ export function Spectrums({
   // whole pass over the frame's pixels per pointer move (a tester,
   // 2026-09-30: "a bit of jitter/lag on the sliders").
   const hist = useMemo(
-    () => (data ? histogram(data.pixels, kind === "histogram" ? 1 : 4) : null),
-    [data, kind],
+    () => (data ? histogram(data.pixels, kind === "histogram" ? 1 : 4, space) : null),
+    [data, kind, space],
   );
 
   // The Line Profile's samples: one a pixel of the frame read along the
@@ -890,13 +925,13 @@ export function Spectrums({
         ctx.fillText("Draw a path on the photograph", w / 2, h / 2);
       }
     } else if (kind === "histogram") drawHistogram(ctx, w, h, hist, channel, dpr, histInk);
-    else if (kind === "parade") drawWaveform(ctx, w, h, data, ["r", "g", "b"], paradeInk);
-    else if (kind === "waveform") drawWaveform(ctx, w, h, data, ["luma"]);
-    else if (kind === "chroma") drawChroma(ctx, w, h, data, dpr);
+    else if (kind === "parade") drawWaveform(ctx, w, h, data, ["r", "g", "b"], paradeInk, space);
+    else if (kind === "waveform") drawWaveform(ctx, w, h, data, ["luma"], false, space);
+    else if (kind === "chroma") drawChroma(ctx, w, h, data, dpr, space);
     else if (kind === "harmony") drawHarmony(ctx, w, h, data, dpr, state.harmony);
     else drawVector(ctx, w, h, data, dpr);
     if (waveformish && evLines) drawEvScale(ctx, w, h, dpr, kind === "parade" && paradeInk);
-  }, [data, raw, hist, kind, channel, size, evLines, state.harmony, histInk, paradeInk, profile, state.profileHover]);
+  }, [data, raw, hist, kind, channel, size, evLines, state.harmony, histInk, paradeInk, profile, state.profileHover, space]);
 
   const clip = hist ? clipping(hist) : null;
   const pct = clipPct;
@@ -919,9 +954,7 @@ export function Spectrums({
   // width of the window, while the cursor is on its plot or its path:
   // beside its five tools in the panel it stood a word to a line.
   const profileInfo = kind === "profile" ? profileReadout(profile, state.profileHover) : null;
-  // So does the Relief's: under the plot it wrapped to three lines of
-  // small type and pushed the panel taller each time the pointer came on.
-  useStatusReadout(kind === "relief" ? reliefInfo : profileInfo);
+  useStatusReadout(profileInfo);
   const info = kind === "profile" || kind === "relief" ? null : readout(kind, channel, data, hist, at, { inkHist: histInk, inkParade: paradeInk });
   // The clipping figures keep meaning shadows (▼, level 0) and
   // highlights (▲, the top level) in every face. They sit in the order
@@ -1210,12 +1243,13 @@ the buttons got smaller.*/}
             settings={relief.settings}
             picking={relief.picking}
             onPicked={() => relief.setPicking(false)}
-            onReadout={setReliefInfo}
+            onReadout={onReliefReadout}
             mark={state.relief?.mark ?? null}
             probe={state.relief?.probe ?? null}
             onMark={(at) => dispatch?.({ type: "set_relief", patch: { mark: at } })}
             onTurned={() => relief.setLook("perspective")}
             numbered={fill}
+            space={space}
           />
         )}
       </div>

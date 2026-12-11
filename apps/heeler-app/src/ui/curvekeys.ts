@@ -82,15 +82,32 @@ export function useCurvePointKeys(handlers: CurveKeyHandlers) {
   };
 
   // A point added by key takes the focus once it is drawn, so the arrow
-  // keys go on to move it.
+  // keys go on to move it. Also reconcile `focused` when the focused
+  // point unmounts (Cmd+Z / Ctrl-click) without firing blur.
   useEffect(() => {
-    if (wanted.current === null) return;
-    const el = els.current[wanted.current];
-    if (!el) return;
-    wanted.current = null;
-    // Without a scroll: the point is under the pointer or beside the
-    // one that had the keys, and the panel must not jump mid-drag.
-    el.focus({ preventScroll: true });
+    if (wanted.current !== null) {
+      const idx = wanted.current;
+      wanted.current = null;
+      const el = els.current[idx];
+      if (el && el.isConnected) {
+        // Without a scroll: the point is under the pointer or beside the
+        // one that had the keys, and the panel must not jump mid-drag.
+        el.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (focused !== null) {
+      const el = els.current[focused];
+      const movedElsewhere =
+        typeof document !== "undefined" &&
+        document.activeElement !== null &&
+        document.activeElement !== document.body &&
+        document.activeElement !== el;
+      if (!el || !el.isConnected || movedElsewhere) {
+        close();
+        setFocused(null);
+      }
+    }
   });
   // An editor taken away mid-press closes its step.
   useEffect(() => () => {
@@ -137,10 +154,16 @@ export function useCurvePointKeys(handlers: CurveKeyHandlers) {
     },
   });
 
-  /** Gives point `i` the keyboard: one the pointer pressed, or one a
-   * click just added, which takes it once it is drawn. A press on a
-   * point is how the hand says which one the arrow keys should move. */
+  /** Gives point `i` the keyboard: focuses directly when already mounted
+   * (so popped-out windows don't wait for an async IPC re-render), or
+   * defers to the next commit for a newly added point. */
   const focus = (i: number) => {
+    const el = els.current[i];
+    if (el && el.isConnected) {
+      wanted.current = null;
+      el.focus({ preventScroll: true });
+      return;
+    }
     wanted.current = i;
   };
 

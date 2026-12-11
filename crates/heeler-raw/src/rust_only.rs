@@ -148,15 +148,17 @@ fn develop(bytes: &[u8], opts: DevelopOpts, stop: Option<&AtomicBool>, times: Op
     if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
         return Err(RawError::Cancelled);
     }
+    let t0 = std::time::Instant::now();
     let (mut p, o, halve) = route(bytes, opts)?;
-    // A wide develop by its own plan, widened; any other as it always was.
+    // Reuse the already-built Plan for both wide and non-wide develops.
     let wide = o.wide && p.widen_gamut();
-    let (img, t) = caught(|| if wide { heeler_rawdec::develop::develop_with(bytes, &p, &rust_path::opts(o), stop) } else { heeler_rawdec::develop(bytes, &rust_path::opts(o), stop) }).map_err(|e| match error(e) {
+    let open_t = t0.elapsed().as_secs_f64();
+    let (img, t) = caught(|| heeler_rawdec::develop::develop_with(bytes, &p, &rust_path::opts(o), stop)).map_err(|e| match error(e) {
         RawError::Unsupported(why) | RawError::Damaged(why) if gpr::is_gpr(bytes) => RawError::Gpr(why),
         e => e,
     })?;
     if let Some(times) = times {
-        *times = StageTimes { open: t.open, unpack: t.unpack, develop: t.develop };
+        *times = StageTimes { open: open_t + t.open, unpack: t.unpack, develop: t.develop };
     }
     let (rgb, width, height) = if halve { halved(&img.rgb, img.width, img.height) } else { (img.rgb, img.width, img.height) };
     // A frame of three samples a pixel (a linear DNG, a Canon sRAW) was

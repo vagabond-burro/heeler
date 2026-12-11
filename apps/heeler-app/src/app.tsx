@@ -169,10 +169,10 @@ import { focusCurvePoints, landFrame, noFramesIfAny, settleSignature } from "./a
  * frame fetch below must re-derive it from whatever state is current when
  * the async render lands, or a stale response can win the race against a
  * crop change. */
-function cropSigOf(s: State): string {
+function cropSigOf(s: State, openCrop = false): string {
   const n = s.nodes.find((nd) => nd.type === "heeler.crop_rotate");
   return n
-    ? `${n.enabled}|${n.params.angle ?? 0}|${n.params.crop_x ?? 0}|${n.params.crop_y ?? 0}|${n.params.crop_w ?? 1}|${n.params.crop_h ?? 1}|${n.params.flip_h ?? 0}|${n.params.flip_v ?? 0}|${n.params.turn ?? 0}`
+    ? `${n.enabled}|${n.params.angle ?? 0}|${openCrop ? 0 : (n.params.crop_x ?? 0)}|${openCrop ? 0 : (n.params.crop_y ?? 0)}|${openCrop ? 1 : (n.params.crop_w ?? 1)}|${openCrop ? 1 : (n.params.crop_h ?? 1)}|${n.params.flip_h ?? 0}|${n.params.flip_v ?? 0}|${n.params.turn ?? 0}`
     : "";
 }
 
@@ -879,15 +879,26 @@ export function App() {
               dispatch({ type: "toggle_section", title: action.section });
             }
           } else if (action.kind === "state") {
+            cancelCurveFocusRef.current?.();
+            cancelCurveFocusRef.current = null;
             dispatch({ type: "set_keynav", nav: action.nav });
             // A curve's points take the keys themselves: the section
             // opens (the dispatch above unfolds it), the first point is
             // given the keyboard once it is drawn, and the walk is over.
             if (action.nav?.target?.kind === "points") {
-              focusCurvePoints(action.nav.target.section, () => {
-                dispatch({ type: "set_keynav", nav: null });
-                flashStatus(POINTS_LEGEND, 8000);
-              });
+              cancelCurveFocusRef.current = focusCurvePoints(
+                action.nav.target.section,
+                () => {
+                  cancelCurveFocusRef.current = null;
+                  dispatch({ type: "set_keynav", nav: null });
+                  flashStatus(POINTS_LEGEND, 8000);
+                },
+                30,
+                () => {
+                  cancelCurveFocusRef.current = null;
+                  dispatch({ type: "set_keynav", nav: null });
+                },
+              );
             }
           } else {
             const { target, axis, delta } = action;
@@ -1128,6 +1139,17 @@ export function App() {
   // felt like no feedback until mouse-up.
   const stateRef = useRef(state);
   stateRef.current = state;
+  const cancelCurveFocusRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!state.keynav) {
+      cancelCurveFocusRef.current?.();
+      cancelCurveFocusRef.current = null;
+    }
+  }, [state.keynav]);
+  useEffect(() => () => {
+    cancelCurveFocusRef.current?.();
+    cancelCurveFocusRef.current = null;
+  }, []);
 
   // A guided tour walks here (src/tourwalk.ts): it reads the state and
   // may dispatch view commands only (a mode, a tab, a section opened),
@@ -1271,11 +1293,11 @@ export function App() {
     };
   }, []);
 
-  // The before-frame follows the crop: refetch when geometry changes so
-  // both comparison sides always share framing. cropSigOf is a function
-  // of STATE, not of this render, because the async guard below must
-  // re-derive it from the state that is current when the fetch lands.
-  const cropSig = cropSigOf(state);
+  // The before-frame follows the crop (and opens the crop while the Crop
+  // tool is active, matching the preview pump's uncropped frame so Change
+  // and Before/After stay aligned).
+  const cropOpen = state.tool === "crop";
+  const cropSig = cropSigOf(state, cropOpen);
   // What "before" means: the untouched original, or
   // ("switch up Before/After with take numbers") another take's
   // rendered graph. The take applies to SPLIT only; Before/After is
@@ -1283,30 +1305,33 @@ export function App() {
   // think we need the dropdown for takes for Before/After"). The
   // source rides the key, so switching it refetches.
   const beforeTake = state.splitOn ? state.compareTake : null;
-  const beforeKey = `${state.activeImage}|${cropSig}|${beforeTake ?? "original"}`;
+  const beforeSpace = viewSpace(state);
+  const beforeKey = `${state.activeImage}|${cropSig}|${beforeTake ?? "original"}|${beforeSpace}`;
   useEffect(() => {
     if (!isTauri()) return;
     if (!state.compare && !state.splitOn && !state.relief.before) return;
     const key = beforeKey;
     if (original?.for === key) return;
     if (!state.activeImage) return;
-    const take = beforeTake ? compareTakeOf(stateRef.current) : null;
+    const cur0 = stateRef.current;
+    const srcState = cur0.tool === "crop" ? { ...cur0, ...cropPreviewGraph(cur0) } : cur0;
+    const take = beforeTake ? compareTakeOf(srcState) : null;
     const fetch = take
-      ? renderPreview({ ...stateRef.current, nodes: take.nodes, wires: take.wires }).then(
+      ? renderPreview({ ...srcState, nodes: take.nodes, wires: take.wires }).then(
           (r) => (r.url ? { url: r.url } : null),
         )
-      : renderOriginal(stateRef.current);
+      : renderOriginal(srcState);
     void fetch.then((result) => {
       const cur = stateRef.current;
       // Re-derive from the state at land time, not the render-time cropSig:
       // using the closure here would compare a stale key against itself and
       // let a fetch issued before a crop change install its old frame.
-      const nowKey = `${cur.activeImage}|${cropSigOf(cur)}|${(cur.splitOn ? cur.compareTake : null) ?? "original"}`;
+      const nowKey = `${cur.activeImage}|${cropSigOf(cur, cur.tool === "crop")}|${(cur.splitOn ? cur.compareTake : null) ?? "original"}|${viewSpace(cur)}`;
       if (result && nowKey === key) {
         setOriginal({ url: result.url, for: key });
       }
     });
-  }, [state.compare, state.splitOn, state.relief.before, state.activeImage, cropSig, beforeTake]);
+  }, [state.compare, state.splitOn, state.relief.before, state.activeImage, cropSig, beforeTake, beforeSpace]);
 
   // The Relief scope's Change reads the same before-frame. The browser
   // build renders none, so there the photograph's own file stands in.

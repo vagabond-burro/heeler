@@ -1192,7 +1192,7 @@ impl heeler_engine::banded::SourceRows for KeptDevelop {
     fn rows(&self, y0: usize, y1: usize) -> Result<ImageBuf, heeler_engine::EngineError> {
         let mut img = self.sharpened_rows(y0, y1)?;
         if let Some(r) = &self.rendering {
-            dng_gain::render_rows(&mut img, r, self.h, y0);
+            dng_gain::render_rows_in(&mut img, r, self.h, y0, self.wide);
         }
         if self.gain != 1.0 {
             for px in img.data.chunks_exact_mut(4) {
@@ -1247,7 +1247,7 @@ fn keep_linear(bytes: &[u8], dev: heeler_raw::DevelopOpts) -> Result<Option<(Kep
 fn keep_develop(path: &Path, bytes: &[u8], opts: RawSourceOpts) -> Result<Option<std::sync::Arc<dyn heeler_engine::banded::SourceRows>>, IoError> {
     let _ = path;
     #[cfg(feature = "rawler")]
-    if rawler_selected() {
+    if !opts.wide && rawler_selected() {
         return Ok(None);
     }
     if is_jxl_dng(bytes) {
@@ -1368,9 +1368,9 @@ enum Pixels {
 }
 
 impl Pixels {
-    fn of(self, img: ImageBuf, bytes: &[u8]) -> ImageBuf {
+    fn of(self, img: ImageBuf, bytes: &[u8], wide: bool) -> ImageBuf {
         match self {
-            Pixels::AsTheFileRenders => as_the_file_renders(img, bytes),
+            Pixels::AsTheFileRenders => as_the_file_renders(img, bytes, wide),
             Pixels::SceneLinear => img,
         }
     }
@@ -1410,7 +1410,7 @@ fn decode_any_inner(path: &Path, opts: RawSourceOpts, pixels: Pixels) -> Result<
     if raw_file && !opts.wide && rawler_selected() {
         if let Some(img) = decode_rawler(path, &bytes) {
             if develop_looks_sane(&img) {
-                return Ok(unbake(pixels.of(img, &bytes), &bytes));
+                return Ok(unbake(pixels.of(img, &bytes, false), &bytes));
             }
         }
     }
@@ -1420,7 +1420,7 @@ fn decode_any_inner(path: &Path, opts: RawSourceOpts, pixels: Pixels) -> Result<
     // than swallowed, because at develop and export quality a wrong
     // picture is worse than an honest error.
     if raw_file && is_jxl_dng(&bytes) {
-        return decode_jxl_dng_with(&bytes, opts.wide).map(|img| pixels.of(img, &bytes));
+        return decode_jxl_dng_with(&bytes, opts.wide).map(|img| pixels.of(img, &bytes, opts.wide));
     }
     #[cfg(feature = "raw")]
     if raw_file {
@@ -1455,7 +1455,7 @@ fn decode_any_inner(path: &Path, opts: RawSourceOpts, pixels: Pixels) -> Result<
             // the photograph's name with raw color treatment on top (the
             // pink Capitol Reef sky of 2026-09-20, a RAW editor's HDR DNG).
             if develop_is_the_picture(&img, &bytes) && reduced_copy_of(&img, &bytes).is_none() {
-                return Ok(unbake(pixels.of(img, &bytes), &bytes));
+                return Ok(unbake(pixels.of(img, &bytes, opts.wide), &bytes));
             }
             if !develop_is_the_picture(&img, &bytes) {
                 rejected = Some((img.width, img.height));
@@ -1553,9 +1553,13 @@ fn unbake(mut img: ImageBuf, bytes: &[u8]) -> ImageBuf {
 /// the embedded preview a failed develop falls back to is the phone's
 /// finished picture and has had all three already. Anything without a
 /// gain table map passes through untouched.
-fn as_the_file_renders(mut img: ImageBuf, bytes: &[u8]) -> ImageBuf {
+fn as_the_file_renders(mut img: ImageBuf, bytes: &[u8], wide: bool) -> ImageBuf {
     if let Some(rendering) = dng_gain::file_rendering(bytes) {
-        dng_gain::render(&mut img, &rendering);
+        if wide {
+            dng_gain::render_wide(&mut img, &rendering);
+        } else {
+            dng_gain::render(&mut img, &rendering);
+        }
     }
     img
 }
@@ -1852,7 +1856,7 @@ fn decode_preview_inner(path: &Path, opts: RawSourceOpts, edge: Option<usize>, p
         // whole. Falling back is allowed here, unlike at develop
         // quality, because a preview's job is to show something.
         match decode_jxl_dng_with(&bytes, opts.wide) {
-            Ok(img) => return Ok(pixels.of(img, &bytes)),
+            Ok(img) => return Ok(pixels.of(img, &bytes, opts.wide)),
             Err(e) if memory::is_refusal(&e.to_string()) => return Err(e),
             Err(e) if pixels == Pixels::SceneLinear => return Err(e),
             Err(_) => {}
@@ -1890,6 +1894,7 @@ fn decode_preview_inner(path: &Path, opts: RawSourceOpts, edge: Option<usize>, p
         }
         if let Ok(sensor) = decoded {
             let sensor_data = sensor.sensor_data;
+            let sensor_wide = sensor.wide;
             let mut img = sensor_to_imagebuf(sensor);
             // The half-size develop is one pixel per two sensor pixels,
             // so the same sharpening reaches half as far in its pixels.
@@ -1897,7 +1902,7 @@ fn decode_preview_inner(path: &Path, opts: RawSourceOpts, edge: Option<usize>, p
                 capture_sharpen_develop(&mut img, opts, 0.5);
             }
             if develop_is_the_picture(&img, &bytes) && (sensor_data || reduced_copy_of(&img, &bytes).is_none()) {
-                return Ok(unbake(pixels.of(img, &bytes), &bytes));
+                return Ok(unbake(pixels.of(img, &bytes, sensor_wide), &bytes));
             }
         }
     }
@@ -2030,7 +2035,7 @@ fn decode_thumbnail_inner(path: &Path) -> Result<ImageBuf, IoError> {
         #[cfg(feature = "raw")]
         if heeler_raw::is_gpr(&bytes) {
             return match heeler_raw::decode_sensor_half(&bytes) {
-                Ok(sensor) => Ok(unbake(as_the_file_renders(sensor_to_imagebuf(sensor), &bytes), &bytes)),
+                Ok(sensor) => Ok(unbake(as_the_file_renders(sensor_to_imagebuf(sensor), &bytes, false), &bytes)),
                 Err(heeler_raw::RawError::Memory(e)) => Err(e.into()),
                 Err(e) => Err(gpr_error(&e)),
             };
@@ -2040,7 +2045,7 @@ fn decode_thumbnail_inner(path: &Path) -> Result<ImageBuf, IoError> {
         #[cfg(feature = "raw")]
         if is_tiff_extension(path) {
             match heeler_raw::decode_sensor_half(&bytes) {
-                Ok(sensor) => return Ok(unbake(as_the_file_renders(sensor_to_imagebuf(sensor), &bytes), &bytes)),
+                Ok(sensor) => return Ok(unbake(as_the_file_renders(sensor_to_imagebuf(sensor), &bytes, false), &bytes)),
                 Err(heeler_raw::RawError::Memory(e)) => return Err(e.into()),
                 Err(_) => {}
             }
@@ -2051,7 +2056,7 @@ fn decode_thumbnail_inner(path: &Path) -> Result<ImageBuf, IoError> {
             }
         }
         if is_jxl_dng(&bytes) {
-            return decode_jxl_dng(&bytes).map(|img| unbake(as_the_file_renders(img, &bytes), &bytes));
+            return decode_jxl_dng(&bytes).map(|img| unbake(as_the_file_renders(img, &bytes, false), &bytes));
         }
     }
     match decode_bytes_oriented(&bytes, media_orientation(&bytes)) {
@@ -2060,7 +2065,7 @@ fn decode_thumbnail_inner(path: &Path) -> Result<ImageBuf, IoError> {
             #[cfg(feature = "raw")]
             if raw_file {
                 if let Ok(sensor) = heeler_raw::decode_sensor(&bytes) {
-                    return Ok(unbake(as_the_file_renders(sensor_to_imagebuf(sensor), &bytes), &bytes));
+                    return Ok(unbake(as_the_file_renders(sensor_to_imagebuf(sensor), &bytes, false), &bytes));
                 }
             }
             Err(original)

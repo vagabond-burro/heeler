@@ -869,4 +869,209 @@ describe("a Develop layer starts with no sections", () => {
     const s = run(s0, { type: "set_enabled", id: seat.id, enabled: true });
     expect(sectionPresent(s, sec("Curves"))).toBe(true);
   });
+
+  it("changing the Default Graph never mirrors onto linked photographs", () => {
+    const raw = fresh();
+    const a = raw.activeImage;
+    const b = raw.images.find((i) => i.id !== a)!.id;
+    const fg = freshGraphFor(raw, a);
+    const base: State = {
+      ...raw,
+      nodes: fg.nodes,
+      wires: fg.wires,
+      images: raw.images.map((i) => (i.id === a ? { ...i, edited: false } : i)),
+    };
+    // Edit photo b and stash it, then link a (unedited) and b (edited).
+    const bEdited = run(base, { type: "select_image", id: b }, { type: "set_param", id: "exposure", param: "exposure", value: 1.2 });
+    const linked = run(
+      bEdited,
+      { type: "select_image", id: a },
+      { type: "set_link_group", ids: [a, b], group: "g1" },
+    );
+    expect(linked.images.find((i) => i.id === a)!.edited).toBe(false);
+    expect(linked.images.find((i) => i.id === b)!.edited).toBe(true);
+    const bExposureBefore = linked.graphs[b]!.nodes.find((n) => n.id === "exposure")!.params.exposure;
+
+    // Removing Exposure from the Default Graph updates unedited a, never linked b.
+    const changed = run(linked, { type: "toggle_default_section", title: "Exposure" });
+    expect(changed.nodes.find((n) => n.id === "exposure")).toBeUndefined();
+    expect(changed.graphs[b]!.nodes.find((n) => n.id === "exposure")!.params.exposure).toBe(bExposureBefore);
+    expect(changed.linkDirty).not.toContain(b);
+  });
+
+  it("applying a preset preserves Develop layers even when Exposure is deleted on target or preset", () => {
+    // Target has Exposure deleted and a Develop layer seated after stdcolor.
+    const target = run(
+      fresh(),
+      { type: "delete_section", title: "Exposure", ids: ["exposure"] },
+      { type: "add_layer", maskType: "brush" },
+    );
+    expect(layersOf(target)).toHaveLength(1);
+    // Preset also omits Exposure (e.g. saved from a graph without Exposure).
+    const presetSource = run(fresh(), { type: "delete_section", title: "Exposure", ids: ["exposure"] }, { type: "set_param", id: "stdcolor", param: "saturation", value: 25 });
+    const preset = {
+      schema: 1,
+      name: "No Exposure Look",
+      nodes: structuredClone(presetSource.nodes),
+      wires: structuredClone(presetSource.wires),
+    };
+    const applied = run(target, { type: "apply_preset", preset });
+    expect(layersOf(applied)).toHaveLength(1);
+    expect(chain(applied)).toContain("layer_1_adj");
+    expect(node(applied, "stdcolor")!.params.saturation).toBe(25);
+  });
+
+  it("set_prefs with defaultSections refreshes an open unedited photograph and keeps its history", () => {
+    const raw = fresh();
+    const a = raw.activeImage;
+    const fg = freshGraphFor(raw, a);
+    const base: State = {
+      ...raw,
+      nodes: fg.nodes,
+      wires: fg.wires,
+      images: raw.images.map((i) => (i.id === a ? { ...i, edited: false } : i)),
+    };
+    // An edit undone: the photograph is unedited again, with the edit to redo.
+    const editedThenUndone = run(
+      base,
+      { type: "set_param", id: "exposure", param: "exposure", value: 1.5 },
+      { type: "undo" },
+    );
+    expect(editedThenUndone.images.find((i) => i.id === a)!.edited).toBe(false);
+    expect(editedThenUndone.redoStack.length).toBeGreaterThan(0);
+
+    // The list changed through set_prefs: the unedited photograph takes
+    // the new default, and the edit it had undone can still be redone,
+    // on the graph it was made on.
+    const next = run(editedThenUndone, { type: "set_prefs", prefs: { defaultSections: ["Color", "Exposure", "Vignette"] } });
+    expect(next.nodes.some((n) => n.id === "vignette")).toBe(true);
+    expect(next.redoStack).toEqual(editedThenUndone.redoStack);
+    const redone = run(next, { type: "redo" });
+    expect(redone.nodes.find((n) => n.id === "exposure")!.params.exposure).toBe(1.5);
+    expect(redone.images.find((i) => i.id === a)!.edited).toBe(true);
+  });
+
+  it("Default Graph tracks depth prefs, wires Depth Map for depth consumers, and flash_control wires Depth Map", () => {
+    const base = fresh();
+    // Depth prefs affect cached defaultGraphOf.
+    const withSmall = run(base, { type: "set_prefs", prefs: { defaultSections: ["Color", "Exposure", "Depth Map"], depthModel: "v2_small" } });
+    const withLarge = run(withSmall, { type: "set_prefs", prefs: { depthModel: "da3_mono_large" } });
+    expect(defaultGraphOf(withSmall).nodes.find((n) => n.type === "heeler.depth_map")!.textParams?.model).toBe("v2_small");
+    expect(defaultGraphOf(withLarge).nodes.find((n) => n.type === "heeler.depth_map")!.textParams?.model).toBe("da3_mono_large");
+
+    // Fog in Default Graph creates and wires Depth Map automatically.
+    const withFog = run(base, { type: "set_prefs", prefs: { defaultSections: ["Color", "Exposure", "Fog"] } });
+    const fogGraph = defaultGraphOf(withFog);
+    const dm = fogGraph.nodes.find((n) => n.type === "heeler.depth_map");
+    const fog = fogGraph.nodes.find((n) => n.id === "fog");
+    expect(dm).toBeDefined();
+    expect(fog).toBeDefined();
+    expect(fogGraph.wires.some((w) => w.from === dm!.id && w.fromPort === "depth" && w.to === fog!.id && w.toPort === "depth")).toBe(true);
+
+    // Find a Control (flash_control with ensure: true) also wires Depth Map for Fog.
+    const flashed = run(base, { type: "flash_control", section: "Fog", param: "amount", ensure: true });
+    const flashedDm = flashed.nodes.find((n) => n.type === "heeler.depth_map");
+    expect(flashedDm).toBeDefined();
+    expect(flashed.wires.some((w) => w.from === flashedDm!.id && w.fromPort === "depth" && w.to === "fog" && w.toPort === "depth")).toBe(true);
+  });
+
+  it("Add popup activates Adjustments in a split pane and closes when leaving simple mode or Adjustments tab", () => {
+    // Move Adjustments into bottom split pane alongside History, with History active.
+    let s = run(fresh(), { type: "move_tab_down", tab: "adjust" }, { type: "move_tab_down", tab: "history" });
+    expect(s.panelBottom).toContain("adjust");
+    expect(s.panelTabBottom).toBe("history");
+
+    // develop.add_section must switch panelTabBottom to adjust and open sectionAdd.
+    runCommand("develop.add_section", s, (c) => {
+      s = reduce(s, c);
+    });
+    expect(s.panelTabBottom).toBe("adjust");
+    expect(s.sectionAdd).toBe(true);
+
+    // Switching the bottom pane away from adjust clears sectionAdd.
+    const switchedTab = run(s, { type: "set_panel_tab_bottom", tab: "history" });
+    expect(switchedTab.sectionAdd).toBe(false);
+
+    // Leaving simple mode also clears sectionAdd.
+    const leftMode = run(s, { type: "set_mode", mode: "advanced" });
+    expect(leftMode.sectionAdd).toBe(false);
+  });
+
+  it("add_section_copy splices into the main chain past side branches and never creates 'Curves 2 2'", () => {
+    let s = run(fresh(), { type: "add_section", title: "Curves" });
+    // Add an earlier side-branch wire from curves before the main-chain wire.
+    const expSpec = NODE_CATALOG.find((c) => c.type === "heeler.exposure")!;
+    const branchNode = { ...makeNode(expSpec, "side_branch", 0, 0), name: "Side Branch" };
+    s = {
+      ...s,
+      nodes: [...s.nodes, branchNode],
+      wires: [{ from: "curves", to: "side_branch", toPort: "in", kind: "image" }, ...s.wires],
+    };
+    const copied = run(s, { type: "add_section_copy", of: "curves" });
+    const copyNode = copied.nodes.find((n) => n.type === "heeler.curves" && n.id !== "curves")!;
+    expect(copyNode).toBeDefined();
+    expect(chain(copied)).toContain(copyNode.id);
+
+    // Graph-added duplicate named "Curves" on the main chain + add_section_copy must not collide as "Curves 2 2".
+    let dup = run(fresh(), { type: "add_section", title: "Curves" });
+    const curvesSpec = NODE_CATALOG.find((c) => c.type === "heeler.curves")!;
+    const graphDup = { ...makeNode(curvesSpec, "graph_curves", 0, 0), name: "Curves" };
+    const curvesOut = dup.wires.find((w) => w.from === "curves" && w.kind !== "mask")!;
+    dup = {
+      ...dup,
+      nodes: [...dup.nodes, graphDup],
+      wires: [
+        ...dup.wires.filter((w) => w !== curvesOut),
+        { from: "curves", to: "graph_curves", toPort: "in", kind: "image" },
+        { ...curvesOut, from: "graph_curves" },
+      ],
+    };
+    const withThird = run(dup, { type: "add_section_copy", of: "curves" });
+    const entryTitles = panelEntries(withThird).entries.map((e) => e.title);
+    expect(entryTitles).toContain("Curves");
+    expect(entryTitles).toContain("Curves 2");
+    expect(entryTitles).toContain("Curves 3");
+    expect(entryTitles.some((t) => t.includes("2 2"))).toBe(false);
+  });
+
+  it("AddSectionList wires aria-activedescendant, handles Escape from dialog body, and PlainSection switch toggles via keyboard", () => {
+    const s0 = run(fresh(), { type: "add_section", title: "Curves" }, { type: "add_section_copy", of: "curves" }, { type: "open_section_add" });
+    const sent: Command[] = [];
+    const { unmount } = render(<SimplePanel state={s0} dispatch={(c) => sent.push(c)} />);
+
+    // Combobox aria-activedescendant points at an existing option element.
+    const input = screen.getByTestId("section-add-search");
+    const activeId = input.getAttribute("aria-activedescendant");
+    expect(activeId).toBeTruthy();
+    expect(document.getElementById(activeId!)).not.toBeNull();
+
+    // Pressing Escape on the dialog container (e.g. after clicking a group header) still closes it.
+    const dialog = screen.getByTestId("section-add-list");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(sent.some((c) => c.type === "close_section_add")).toBe(true);
+
+    // PlainSection switch responds to Space and Enter.
+    const toggle = screen.getByTestId("toggle-curves-2");
+    fireEvent.keyDown(toggle, { key: " " });
+    fireEvent.keyDown(toggle, { key: "Enter" });
+    expect(sent.filter((c) => c.type === "set_enabled" && c.id === s0.nodes.find((n) => n.name === "Curves 2")!.id)).toHaveLength(2);
+
+    // Alt+Shift-click on an enabled section header filters plain-node sections by node.enabled.
+    const curves2Id = s0.nodes.find((n) => n.name === "Curves 2")!.id;
+    const sOff = run(s0, { type: "close_section_add" }, { type: "set_enabled", id: curves2Id, enabled: false });
+    unmount();
+    sent.length = 0;
+    render(<SimplePanel state={sOff} dispatch={(c) => sent.push(c)} />);
+    const expCollapse = screen.getByTestId("collapse-exposure");
+    fireEvent.click(expCollapse, { altKey: true, shiftKey: true });
+    const bulk = sent.find((c) => c.type === "close_sections" || c.type === "open_sections");
+    expect(bulk && "titles" in bulk ? bulk.titles : []).not.toContain("Curves 2");
+  });
+
+  it("delete_section ignores stale non-existent layer-adj IDs without pushing a no-op undo step", () => {
+    const base = fresh();
+    const next = run(base, { type: "delete_section", title: "Exposure", ids: ["layer_99_adj"] });
+    expect(next).toBe(base);
+    expect(next.undoStack).toHaveLength(base.undoStack.length);
+  });
 });

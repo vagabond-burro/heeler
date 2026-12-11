@@ -151,6 +151,9 @@ fn header(cs: &[u8]) -> Result<Header, Error> {
                 levels.extend(body.chunks_exact(3).map(|c| ((c[2] >> 4) as usize, (c[2] & 15) as usize)));
             }
             WGT => {
+                if body.len() % 2 != 0 {
+                    return Err(DECLINED);
+                }
                 gains.extend(body.chunks_exact(2).map(|p| p[0]));
                 priorities.extend(body.chunks_exact(2).map(|p| p[1]));
             }
@@ -177,7 +180,7 @@ fn header(cs: &[u8]) -> Result<Header, Error> {
         && width % 2 == 0
         && height >= 4
         && height % 4 == 0
-        && levels.iter().all(|&(x, y)| y == 1 || (x == 0 && y == 0))
+        && levels.iter().all(|&(x, y)| (x >= 1 && y == 1) || (x == 0 && y == 0))
         && pih[17] >= 1
         && pih[17] <= 16
         && pih[18] >= 1
@@ -306,6 +309,9 @@ impl Bits<'_> {
                 self.at += ones + 1;
                 return if self.at > self.data.len() * 8 { Err(SHORT) } else { Ok(u) };
             }
+            if u > 62 {
+                return Err(Error::Corrupt("a Nikon High Efficiency unary code past its bound"));
+            }
             self.at += 32;
             if self.at >= self.data.len() * 8 {
                 return Err(SHORT);
@@ -318,13 +324,43 @@ impl Bits<'_> {
     }
 }
 
+/// Precomputed `(1u64 << (17 + n)) / ((1u64 << (n + 1)) - 1)` for `n in 1..=15`.
+const DEQUANT_SCALE: [u64; 16] = [
+    0,
+    (1u64 << 18) / ((1u64 << 2) - 1),
+    (1u64 << 19) / ((1u64 << 3) - 1),
+    (1u64 << 20) / ((1u64 << 4) - 1),
+    (1u64 << 21) / ((1u64 << 5) - 1),
+    (1u64 << 22) / ((1u64 << 6) - 1),
+    (1u64 << 23) / ((1u64 << 7) - 1),
+    (1u64 << 24) / ((1u64 << 8) - 1),
+    (1u64 << 25) / ((1u64 << 9) - 1),
+    (1u64 << 26) / ((1u64 << 10) - 1),
+    (1u64 << 27) / ((1u64 << 11) - 1),
+    (1u64 << 28) / ((1u64 << 12) - 1),
+    (1u64 << 29) / ((1u64 << 13) - 1),
+    (1u64 << 30) / ((1u64 << 14) - 1),
+    (1u64 << 31) / ((1u64 << 15) - 1),
+    (1u64 << 32) / ((1u64 << 16) - 1),
+];
+
 /// A magnitude of `planes` bit planes above the truncation `t`, as the
 /// value it stands for.
 #[inline]
 fn dequantize(mag: u32, planes: u32, t: u32) -> i32 {
-    let n = planes.min(15);
-    let scale = (1u64 << (17 + n)) / ((1u64 << (n + 1)) - 1);
-    ((mag as u64 * scale) >> (16 - t)) as i32
+    if t == 0 {
+        return mag as i32;
+    }
+    if planes <= 15 && planes + t <= 16 {
+        return ((mag as u64 * DEQUANT_SCALE[planes as usize]) >> (16 - t)) as i32;
+    }
+    let (mut d, mut sum) = ((mag as u64).wrapping_shl(t), 0u64);
+    let shift = planes + 1;
+    while d > 0 {
+        sum = sum.wrapping_add(d);
+        d = if shift >= 64 { 0 } else { d >> shift };
+    }
+    sum as i32
 }
 
 /// A packet's buffers, kept from one to the next.
@@ -437,7 +473,7 @@ fn packet(cs: &[u8], at: usize, packet: &Packet, h: &Header, truncations: &[u8; 
             if n != 0 {
                 for x in &mut work.coeffs[gi * ng..(gi + 1) * ng] {
                     if *x != 0 {
-                        let v = dequantize(*x as u32, n, t) << h.fractional;
+                        let v = dequantize(*x as u32, n, t).wrapping_shl(h.fractional as u32);
                         *x = if signs.take(1)? == 1 { v.wrapping_neg() } else { v };
                     }
                 }
@@ -458,10 +494,10 @@ fn inverse_53(low: &[i32], high: &[i32], out: &mut [i32]) {
         return;
     }
     for k in 0..nl {
-        out[2 * k] = low[k] - ((high[k.saturating_sub(1)] + high[k.min(nh - 1)] + 2) >> 2);
+        out[2 * k] = low[k].wrapping_sub(high[k.saturating_sub(1)].wrapping_add(high[k.min(nh - 1)]).wrapping_add(2) >> 2);
     }
     for k in 0..nh {
-        out[2 * k + 1] = high[k] + ((out[2 * k] + out[if k + 1 < nl { 2 * k + 2 } else { 2 * k }]) >> 1);
+        out[2 * k + 1] = high[k].wrapping_add(out[2 * k].wrapping_add(out[if k + 1 < nl { 2 * k + 2 } else { 2 * k }]) >> 1);
     }
 }
 
@@ -479,6 +515,9 @@ fn slices(cs: &[u8], h: &Header) -> Result<Vec<Slice>, Error> {
         match be16(cs, at)? {
             EOC => break,
             SLH => {
+                if be16(cs, at + 2)? != 4 {
+                    return Err(DECLINED);
+                }
                 if be16(cs, at + 4)? as usize != slices.len() {
                     return Err(Error::Corrupt("a Nikon High Efficiency slice out of its order"));
                 }
@@ -493,7 +532,8 @@ fn slices(cs: &[u8], h: &Header) -> Result<Vec<Slice>, Error> {
                 }
                 slice.precincts += 1;
                 found += 1;
-                at += 12 + ((head[0] as usize) << 16 | (head[1] as usize) << 8 | head[2] as usize);
+                let body_len = (head[0] as usize) << 16 | (head[1] as usize) << 8 | head[2] as usize;
+                at = at.checked_add(12).and_then(|v| v.checked_add(body_len)).filter(|&end| end <= cs.len()).ok_or(SHORT)?;
             }
         }
     }
@@ -584,49 +624,49 @@ mod sums {
     /// For the green beside red: the other green's four, on its diagonals.
     #[inline]
     pub fn second_green(g2: Grid, r: isize, c: isize) -> i32 {
-        g2.at(r, c) + g2.at(r, c + 1) + g2.at(r - 1, c) + g2.at(r - 1, c + 1)
+        g2.at(r, c).wrapping_add(g2.at(r, c + 1)).wrapping_add(g2.at(r - 1, c)).wrapping_add(g2.at(r - 1, c + 1))
     }
 
     /// For the other green: the first green's four, on its diagonals.
     #[inline]
     pub fn first_green(g1: Grid, r: isize, c: isize) -> i32 {
-        g1.at(r, c - 1) + g1.at(r, c) + g1.at(r + 1, c - 1) + g1.at(r + 1, c)
+        g1.at(r, c - 1).wrapping_add(g1.at(r, c)).wrapping_add(g1.at(r + 1, c - 1)).wrapping_add(g1.at(r + 1, c))
     }
 
     /// For the green beside red: red left and right, blue above and below.
     #[inline]
     pub fn beside_first(red: Grid, blue: Grid, r: isize, c: isize) -> i32 {
-        red.at(r, c) + red.at(r, c + 1) + blue.at(r - 1, c) + blue.at(r, c)
+        red.at(r, c).wrapping_add(red.at(r, c + 1)).wrapping_add(blue.at(r - 1, c)).wrapping_add(blue.at(r, c))
     }
 
     /// For the other green: red above and below, blue left and right.
     #[inline]
     pub fn beside_second(red: Grid, blue: Grid, r: isize, c: isize) -> i32 {
-        red.at(r, c) + red.at(r + 1, c) + blue.at(r, c - 1) + blue.at(r, c)
+        red.at(r, c).wrapping_add(red.at(r + 1, c)).wrapping_add(blue.at(r, c - 1)).wrapping_add(blue.at(r, c))
     }
 
     /// For red: its four greens.
     #[inline]
     pub fn around_red(g1: Grid, g2: Grid, r: isize, c: isize) -> i32 {
-        g1.at(r, c - 1) + g1.at(r, c) + g2.at(r - 1, c) + g2.at(r, c)
+        g1.at(r, c - 1).wrapping_add(g1.at(r, c)).wrapping_add(g2.at(r - 1, c)).wrapping_add(g2.at(r, c))
     }
 
     /// For blue: its four greens.
     #[inline]
     pub fn around_blue(g1: Grid, g2: Grid, r: isize, c: isize) -> i32 {
-        g2.at(r, c) + g2.at(r, c + 1) + g1.at(r, c) + g1.at(r + 1, c)
+        g2.at(r, c).wrapping_add(g2.at(r, c + 1)).wrapping_add(g1.at(r, c)).wrapping_add(g1.at(r + 1, c))
     }
 }
 
 /// The frame's coded values before the table: for each row `r` of the
 /// planes, the sensor's rows 2r and 2r + 1 handed to `put`; rows from
 /// `rows` on are left out.
-fn coded(cs: &[u8], h: &Header, rows: usize, stop: Option<&AtomicBool>, put: impl Fn(usize, &[i32], &[i32]) + Sync) -> Result<(), Error> {
+fn coded(cs: &[u8], h: &Header, rows: usize, stop: Option<&AtomicBool>, put: impl Fn(usize, &[i32], &[i32], &mut [u16]) + Sync) -> Result<(), Error> {
     let layout = layout(h)?;
     let (wc, hc) = (h.width / 2, h.height / 2);
     let slices = slices(cs, h)?;
     // Every precinct's eight rows, the slices side by side.
-    let mut bands = vec![0i32; hc / 2 * 8 * wc];
+    let mut bands = heeler_engine::memory::vector(hc / 2 * 8 * wc, 0i32, "Nikon High Efficiency bands")?;
     let mut parts = Vec::with_capacity(slices.len());
     let mut rest = &mut bands[..];
     for s in &slices {
@@ -643,20 +683,20 @@ fn coded(cs: &[u8], h: &Header, rows: usize, stop: Option<&AtomicBool>, put: imp
     // row of a component the low band's, its second the high's.
     let planes: Vec<Vec<i32>> = (0..4)
         .into_par_iter()
-        .map(|ci| {
+        .map(|ci| -> Result<Vec<i32>, Error> {
             let row = |k: usize, line: usize| &bands[(8 * k + 2 * ci + line) * wc..][..wc];
-            let mut out = vec![0i32; wc * hc];
+            let mut out = heeler_engine::memory::vector(wc * hc, 0i32, "Nikon High Efficiency plane")?;
             let n = hc / 2;
             if h.levels[ci].1 == 0 {
                 for (r, o) in out.chunks_exact_mut(wc).enumerate() {
                     o.copy_from_slice(row(r / 2, r % 2));
                 }
-                return out;
+                return Ok(out);
             }
             for k in 0..n {
                 let (low, up, down) = (row(k, 0), row(k.saturating_sub(1), 1), row(k, 1));
                 for (x, o) in out[2 * k * wc..][..wc].iter_mut().enumerate() {
-                    *o = low[x] - ((up[x] + down[x] + 2) >> 2);
+                    *o = low[x].wrapping_sub(up[x].wrapping_add(down[x]).wrapping_add(2) >> 2);
                 }
             }
             for k in 0..n {
@@ -664,12 +704,12 @@ fn coded(cs: &[u8], h: &Header, rows: usize, stop: Option<&AtomicBool>, put: imp
                 let (odd, rest) = rest.split_at_mut(wc);
                 let below = if k + 1 < n { &rest[..wc] } else { &above[..] };
                 for (x, o) in odd.iter_mut().enumerate() {
-                    *o = row(k, 1)[x] + ((above[x] + below[x]) >> 1);
+                    *o = row(k, 1)[x].wrapping_add(above[x].wrapping_add(below[x]) >> 1);
                 }
             }
-            out
+            Ok(out)
         })
-        .collect();
+        .collect::<Result<Vec<_>, Error>>()?;
     drop(bands);
     stopped(stop)?;
     let [mut luma, red, mut green, blue]: [Vec<i32>; 4] = planes.try_into().map_err(|_| DECLINED)?;
@@ -679,17 +719,17 @@ fn coded(cs: &[u8], h: &Header, rows: usize, stop: Option<&AtomicBool>, put: imp
     let grid = |d| Grid::new(d, wc, hc);
     let (g1, g2, cr, cb) = (grid(&luma), grid(&green), grid(&red), grid(&blue));
     (0..hc.min(rows.div_ceil(2))).into_par_iter().for_each_init(
-        || (vec![0i32; 2 * wc], vec![0i32; 2 * wc]),
-        |(top, bottom), r| {
+        || (vec![0i32; 2 * wc], vec![0i32; 2 * wc], vec![0u16; 2 * wc]),
+        |(top, bottom, out), r| {
             let ri = r as isize;
             for c in 0..wc {
                 let ci = c as isize;
-                top[2 * c] = cr.at(ri, ci) + (sums::around_red(g1, g2, ri, ci) >> 2);
+                top[2 * c] = cr.at(ri, ci).wrapping_add(sums::around_red(g1, g2, ri, ci) >> 2);
                 top[2 * c + 1] = g1.at(ri, ci);
                 bottom[2 * c] = g2.at(ri, ci);
-                bottom[2 * c + 1] = cb.at(ri, ci) + (sums::around_blue(g1, g2, ri, ci) >> 2);
+                bottom[2 * c + 1] = cb.at(ri, ci).wrapping_add(sums::around_blue(g1, g2, ri, ci) >> 2);
             }
-            put(r, top, bottom);
+            put(r, top, bottom, out);
         },
     );
     Ok(())
@@ -703,17 +743,17 @@ fn sites(luma: &mut [i32], red: &[i32], green: &mut [i32], blue: &[i32], w: usiz
     let rows = |plane: &mut [i32], f: &(dyn Fn(isize, isize) -> i32 + Sync)| {
         plane.par_chunks_exact_mut(w).enumerate().for_each(|(r, row)| {
             for (c, v) in row.iter_mut().enumerate() {
-                *v += f(r as isize, c as isize);
+                *v = v.wrapping_add(f(r as isize, c as isize));
             }
         });
     };
     let dg = Grid::new(green, w, h);
-    rows(luma, &|r, c| -(sums::second_green(dg, r, c) >> 3));
+    rows(luma, &|r, c| (sums::second_green(dg, r, c) >> 3).wrapping_neg());
     let g1 = Grid::new(luma, w, h);
     rows(green, &|r, c| sums::first_green(g1, r, c) >> 2);
     let (cr, cb) = (Grid::new(red, w, h), Grid::new(blue, w, h));
-    rows(luma, &|r, c| -(sums::beside_first(cr, cb, r, c) >> 3));
-    rows(green, &|r, c| -(sums::beside_second(cr, cb, r, c) >> 3));
+    rows(luma, &|r, c| (sums::beside_first(cr, cb, r, c) >> 3).wrapping_neg());
+    rows(green, &|r, c| (sums::beside_second(cr, cb, r, c) >> 3).wrapping_neg());
 }
 
 /// The frame's first `rows` rows, the slices across the cores, handed row
@@ -731,13 +771,12 @@ pub fn decode(strip: &[u8], width: usize, height: usize, rows: usize, stop: Opti
             *o = u16::from_le_bytes([CURVE[2 * i], CURVE[2 * i + 1]]);
         }
     };
-    let line = |r: usize, top: &[i32], bottom: &[i32]| {
-        let mut out = vec![0u16; width];
-        table(top, &mut out);
-        put(2 * r, &out);
+    let line = |r: usize, top: &[i32], bottom: &[i32], out: &mut [u16]| {
+        table(top, out);
+        put(2 * r, out);
         if 2 * r + 1 < rows {
-            table(bottom, &mut out);
-            put(2 * r + 1, &out);
+            table(bottom, out);
+            put(2 * r + 1, out);
         }
     };
     coded(strip, &h, rows, stop, line)
@@ -937,7 +976,7 @@ mod tests {
             let h = header(&cs).unwrap();
             assert_eq!(slices(&cs, &h).unwrap().len(), (hc / 2).div_ceil(16));
             let got = std::sync::Mutex::new(vec![(Vec::new(), Vec::new()); hc]);
-            coded(&cs, &h, height, None, |r, top, bottom| got.lock().unwrap()[r] = (top.to_vec(), bottom.to_vec())).unwrap();
+            coded(&cs, &h, height, None, |r, top, bottom, _| got.lock().unwrap()[r] = (top.to_vec(), bottom.to_vec())).unwrap();
             for (r, (top, bottom)) in got.into_inner().unwrap().iter().enumerate() {
                 for c in 0..wc {
                     let i = r * wc + c;
@@ -1044,6 +1083,24 @@ mod tests {
                 }
             }
         }
+        // Past 15 bit planes (possible after 5/3 lifting): exact for every
+        // planes in 16..=31 and truncation t with n + t <= 31.
+        for n in 16..=31u32 {
+            let max_m = (1u64 << n) - 1;
+            let samples = [1u32, (1u32 << (n - 1)), (max_m as u32).min(u32::MAX)];
+            for t in 0..=31 - n {
+                for m in samples {
+                    let (mut d, mut sum) = ((m as u64) << t, 0u64);
+                    while d > 0 {
+                        sum += d;
+                        d >>= n + 1;
+                    }
+                    assert_eq!(dequantize(m, n, t) as u64, sum, "{m} of {n} planes above {t}");
+                }
+            }
+        }
+        assert_eq!(dequantize(65536, 17, 0), 65536);
+        assert_eq!(dequantize(65535, 16, 1), 131070);
     }
 
     #[test]

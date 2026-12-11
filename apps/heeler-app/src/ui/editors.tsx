@@ -342,6 +342,7 @@ export function CurveEditor({
     placePoint(idx, rawX, y);
   };
   /** The point put at a place on the plot, by the pointer or the keys. */
+  const hundredth = (v: number) => Math.round(v * 1e4) / 1e4;
   const placePoint = (idx: number, rawX: number, y: number) => {
     // Through the ref, never the render: the first move after an add
     // outruns the re-render, and the render-time list is one point
@@ -356,7 +357,7 @@ export function CurveEditor({
       ? 0
       : isLast
         ? 1
-        : Math.min(cur[idx + 1][0] - 0.01, Math.max(cur[idx - 1][0] + 0.01, rawX));
+        : hundredth(Math.min(cur[idx + 1][0] - 0.01, Math.max(cur[idx - 1][0] + 0.01, rawX)));
     // A key press against a neighbor or an edge moves nothing, and
     // writes nothing.
     if (x === cur[idx][0] && y === cur[idx][1]) return;
@@ -543,7 +544,6 @@ export function CurveEditor({
   // The keys of a focused point (curvekeys.ts), in what is shown, as
   // the pointer's gestures are: a hundredth of the plot a step.
   const KEY_STEP = 0.01;
-  const hundredth = (v: number) => Math.round(v * 1e4) / 1e4;
   const keys = useCurvePointKeys({
     begin: () => dispatch({ type: "begin_gesture", key: `${node.id}.${channel}` }),
     end: () => dispatch({ type: "end_gesture" }),

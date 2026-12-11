@@ -26,8 +26,8 @@
 // layer until the release render lands.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { shownContext } from "./picturecanvas";
-import { layerQuad, previewEdgeFor, type Box, type State } from "../state";
+import { shownContext, shownSpace } from "./picturecanvas";
+import { layerQuad, previewEdgeFor, type Box, type State, type ViewSpace } from "../state";
 import { isTauri, renderTransformSources } from "../bridge";
 import type { LiveQuad } from "./overlays";
 import { PREFETCH_SETTLE_MS, type TransformPreviewPlan, affineForQuad, affineFromTriangles, drawTriangle, homographyForward, previewSourceBox, project, quadGestureBlendId, transformPreviewPlan, transformSourcesKey } from "./transformpreviewparts";
@@ -224,11 +224,12 @@ export function TransformPreview({
    *  task instead of waiting out a React commit */
   live: MutableRefObject<LiveQuad>;
 }) {
+  const space = shownSpace();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const warpRef = useRef<HTMLCanvasElement | null>(null);
-  // The backdrop, rasterized once per gesture and stage size: the per-
+  const warpRef = useRef<{ c: HTMLCanvasElement; space: ViewSpace } | null>(null);
+  // The backdrop, rasterized once per gesture, stage size and color space: the per-
   // frame draw is then a texture blit instead of an image decode.
-  const backRef = useRef<{ c: HTMLCanvasElement; for: CanvasImageSource; w: number; h: number } | null>(null);
+  const backRef = useRef<{ c: HTMLCanvasElement; for: CanvasImageSource; w: number; h: number; space: ViewSpace } | null>(null);
   // One set of halves, the newest landed: what one drag needs, no more.
   const [held, setHeld] = useState<{ key: string; blendId: string; sources: Sources } | null>(null);
   const heldRef = useRef(held);
@@ -399,15 +400,16 @@ export function TransformPreview({
     const quad = override ?? layerQuad(state, blendId);
     const backSrc: CanvasImageSource | null = sources ? sources.backdrop : (standIn?.img ?? null);
     if (!backSrc) return;
+    const curSpace = shownSpace();
     let back = backRef.current;
-    if (!back || back.for !== backSrc || back.w !== cw || back.h !== ch) {
-      const c = back?.c ?? document.createElement("canvas");
+    if (!back || back.for !== backSrc || back.w !== cw || back.h !== ch || back.space !== curSpace) {
+      const c = back && back.space === curSpace ? back.c : document.createElement("canvas");
       if (c.width !== cw) c.width = cw;
       if (c.height !== ch) c.height = ch;
       const bctx = shownContext(c);
       if (!bctx) return;
       bctx.drawImage(backSrc, 0, 0, cw, ch);
-      back = { c, for: backSrc, w: cw, h: ch };
+      back = { c, for: backSrc, w: cw, h: ch, space: curSpace };
       backRef.current = back;
     }
     // Opaque and full-frame: any hairline the layer's seams leave shows
@@ -444,8 +446,10 @@ export function TransformPreview({
     // A blend mode or a partial opacity composites ONCE over the
     // backdrop: blended per cell, every shared edge of the grid would
     // blend twice and print through.
-    const off = warpRef.current ?? document.createElement("canvas");
-    warpRef.current = off;
+    if (!warpRef.current || warpRef.current.space !== curSpace) {
+      warpRef.current = { c: document.createElement("canvas"), space: curSpace };
+    }
+    const off = warpRef.current.c;
     if (off.width !== cw) off.width = cw;
     if (off.height !== ch) off.height = ch;
     const octx = shownContext(off);
@@ -474,6 +478,7 @@ export function TransformPreview({
   if (!drawing) return null;
   return (
     <canvas
+      key={space}
       ref={canvasRef}
       data-testid="transform-preview"
       data-source={sources ? "halves" : "stand-in"}
