@@ -24216,6 +24216,22 @@ mod test_binary_manifest {
             "the Common Controls dependency is not version 6:\n{manifest}"
         );
     }
+
+    /// DirectML.dll is delay-loaded (build.rs, windows_manifest), so a
+    /// process that has registered no DirectML provider, and Heeler
+    /// registers none, never has it mapped. Imported the ordinary way
+    /// it is mapped before main, and on a Windows 10 whose copy is
+    /// DirectML 1.0 the process does not start at all (#109).
+    #[test]
+    fn directml_is_not_loaded_at_startup() {
+        // SAFETY: a lookup among the modules already loaded; it loads
+        // nothing and the handle is not kept.
+        let loaded = unsafe { GetModuleHandleW(windows::core::w!("DirectML.dll")) };
+        assert!(
+            loaded.is_err(),
+            "DirectML.dll is mapped in the test executable: build.rs no longer delay-loads it"
+        );
+    }
 }
 
 #[cfg(test)]

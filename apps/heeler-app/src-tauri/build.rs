@@ -92,6 +92,23 @@ fn windows_manifest() {
     // No requestedExecutionLevel fragment from the linker: the manifest
     // is exactly the text below, as Tauri's was.
     println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
+    // DirectML.dll is bound when it is first called, not when the
+    // process starts, and Heeler never calls it: every model runs on
+    // the CPU. The import is the ONNX Runtime's. The prebuilt library
+    // heeler-vision links is always compiled with the DirectML provider
+    // on Windows, so every executable that reaches it imports
+    // DMLCreateDevice1, which DirectML 1.0 does not have. That is the
+    // copy in System32 on a Windows 10 older than version 2004, and
+    // there the loader refused the whole process, "The procedure entry
+    // point DMLCreateDevice1 could not be located", before any of
+    // Heeler ran (#109, 2026-12-13). delayimp.lib is the helper a
+    // delay-loaded import calls. A target that imports nothing from
+    // the DLL gets a linker warning (LNK4199) and no more.
+    // scripts/windows-directml-check.ps1 starts the built app beside a
+    // DirectML.dll with no such entry point, and the lib test
+    // directml_is_not_loaded_at_startup watches the test executable.
+    println!("cargo:rustc-link-arg=/DELAYLOAD:DirectML.dll");
+    println!("cargo:rustc-link-arg=delayimp.lib");
 }
 
 /// Tauri's default Windows application manifest, verbatim.
