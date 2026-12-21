@@ -633,7 +633,12 @@ export const SECTION_RECIPES: Record<string, Recipe> = {
 /** Heeler's own Default Graph, beyond the Source and its tone profile:
  * what Preferences > Interface > Default Graph starts as, so a new
  * user does not meet an almost empty panel. */
-export const SHIPPED_DEFAULT_SECTIONS: readonly string[] = ["Exposure", "Color"];
+export const SHIPPED_DEFAULT_SECTIONS: readonly string[] = ["Exposure", "Color", "Tone Profile"];
+
+/** The tone profile's row in the Default Graph's list. Every graph has
+ * the tone profile, so the row cannot leave the list; where it sits is
+ * where the profile runs among the sections. */
+export const TONE_PROFILE_ROW = "Tone Profile";
 
 /** Every id that comes and goes: the category pieces and the tool
  * pieces. A fresh graph carries none of them. */

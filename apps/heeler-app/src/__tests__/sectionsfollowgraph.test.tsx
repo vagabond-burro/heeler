@@ -462,7 +462,7 @@ describe("the Default Graph", () => {
   it("ships as Source, Exposure and Color with the tone profile, and that is the neutral template untouched", () => {
     const s = initialState();
     expect(DEFAULT_PREFS.defaultSections).toEqual([...SHIPPED_DEFAULT_SECTIONS]);
-    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Tone Profile"]);
     // Bit for bit the template: a photograph opened before this renders as it did.
     expect(defaultGraphOf(s)).toBe(s.defaultGraph);
     const g = freshGraphFor(s, s.images[1].id);
@@ -472,7 +472,7 @@ describe("the Default Graph", () => {
 
   it("Preferences sets it: a section on the list is in every new photograph's graph, switched on, at its place", () => {
     let s = run(initialState(), { type: "toggle_default_section", title: "Recolor" }, { type: "toggle_default_section", title: "Tone Equalizer" });
-    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Recolor", "Tone Equalizer"]);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Recolor", "Tone Equalizer", "Tone Profile"]);
     const g = freshGraphFor(s, s.images[1].id);
     const at = (id: string) => mainChain(g.nodes, g.wires).indexOf(id);
     for (const id of ["recolor", "toneeq"]) {
@@ -590,7 +590,7 @@ describe("the Default Graph", () => {
   it("the list's order is the chain's order and the panel's, once it is not Heeler's own", () => {
     let s = initialState();
     const id = s.images.find((i) => !i.edited && i.id !== s.activeImage)!.id;
-    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Tone Profile"]);
     // Heeler's own list reads Exposure, Color, and its graph is the template as it always was.
     let g = freshGraphFor(s, id);
     expect(defaultGraphOf(s)).toBe(s.defaultGraph);
@@ -598,9 +598,9 @@ describe("the Default Graph", () => {
     // The owner's four, in the order they put them.
     s = run(s, { type: "toggle_default_section", title: "Color" }, { type: "toggle_default_section", title: "Curves" });
     s = run(s, { type: "move_default_section", title: "Tone Equalizer", to: 0 }, { type: "move_default_section", title: "Color Tune", to: 1 });
-    expect(s.prefs.defaultSections).toEqual(["Tone Equalizer", "Color Tune", "Exposure", "Curves"]);
+    expect(s.prefs.defaultSections).toEqual(["Tone Equalizer", "Color Tune", "Exposure", "Tone Profile", "Curves"]);
     g = freshGraphFor(s, id);
-    // The tone profile sits just ahead of Curves, which reads the finished picture.
+    // Curves, which reads the finished picture, went in below the tone profile's row.
     expect(mainChain(g.nodes, g.wires)).toEqual(["src", "toneeq", "colorconsole", "exposure", "profile", "curves", "output"]);
     expect(titles({ ...s, nodes: g.nodes, wires: g.wires })).toEqual(["Source", "Tone Equalizer", "Color Tune", "Exposure", "Curves"]);
     // The cards run left to right in that order.
@@ -612,15 +612,34 @@ describe("the Default Graph", () => {
     expect(chain(opened)).toEqual(["src", "toneeq", "colorconsole", "exposure", "profile", "curves", "output"]);
   });
 
-  it("a section that reads the finished picture brings the profile ahead of it, wherever it is put", () => {
+  it("the tone profile has a row of its own: it runs where the row is, and the row cannot leave", () => {
     let s = run(initialState(), { type: "move_default_section", title: "Curves", to: 0 });
     const id = s.images[1].id;
-    let g = freshGraphFor(s, id);
-    expect(mainChain(g.nodes, g.wires)).toEqual(["src", "profile", "curves", "exposure", "stdcolor", "output"]);
-    // With none of them on, the profile is last, as it always was.
-    s = run(s, { type: "toggle_default_section", title: "Curves" });
-    g = freshGraphFor(s, id);
-    expect(mainChain(g.nodes, g.wires)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
+    const ran = (st: typeof s) => {
+      const g = freshGraphFor(st, id);
+      return mainChain(g.nodes, g.wires);
+    };
+    // The order shown is the order run, the profile included.
+    expect(s.prefs.defaultSections).toEqual(["Curves", "Exposure", "Color", "Tone Profile"]);
+    expect(ran(s)).toEqual(["src", "curves", "exposure", "stdcolor", "profile", "output"]);
+    s = run(s, { type: "move_default_section", title: "Tone Profile", to: 1 });
+    expect(s.prefs.defaultSections).toEqual(["Curves", "Tone Profile", "Exposure", "Color"]);
+    expect(ran(s)).toEqual(["src", "curves", "profile", "exposure", "stdcolor", "output"]);
+    // The row is not a section to take out.
+    expect(run(s, { type: "toggle_default_section", title: "Tone Profile" })).toBe(s);
+    // A section put in goes last; while the profile's row is last, ahead of it, unless it reads the finished picture.
+    const grown = run(initialState(), { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Levels" }, { type: "toggle_default_section", title: "Fog" });
+    expect(grown.prefs.defaultSections).toEqual(["Exposure", "Color", "Grain", "Tone Profile", "Levels", "Fog"]);
+    // A list kept before the row existed gets it where the profile ran then.
+    const old = (list: string[]) => run(initialState(), { type: "set_prefs", prefs: { defaultSections: list } }).prefs.defaultSections;
+    expect(old(["Exposure", "Curves", "Color"])).toEqual(["Exposure", "Tone Profile", "Curves", "Color"]);
+    expect(old(["Color", "Grain"])).toEqual(["Color", "Grain", "Tone Profile"]);
+    // An unedited open photograph follows the row alone being moved.
+    const open0 = initialState();
+    const oid = open0.images.find((i) => !i.edited && i.id !== open0.activeImage)!.id;
+    const open = run(open0, { type: "select_image", id: oid }, { type: "graph_settled", id: oid }, { type: "move_default_section", title: "Tone Profile", to: 0 });
+    expect(chain(open)).toEqual(["src", "profile", "exposure", "stdcolor", "output"]);
+    expect(titles(open)).toEqual(["Source", "Exposure", "Color"]);
   });
 
   it("a recipe's block, a tool group and the Depth Map move whole, and the Depth Map keeps ahead of what reads it", () => {
@@ -631,7 +650,7 @@ describe("the Default Graph", () => {
     for (const title of ["Sharpening", "Sky Rescue"]) s = run(s, { type: "toggle_default_section", title });
     s = run(s, { type: "move_default_section", title: "Exposure", to: 99 });
     // The Depth Map put below Fog settles above it.
-    expect(s.prefs.defaultSections).toEqual(["Noise Reduction", "Depth Map", "Fog", "Color", "Sharpening", "Sky Rescue", "Exposure"]);
+    expect(s.prefs.defaultSections).toEqual(["Noise Reduction", "Depth Map", "Fog", "Color", "Sharpening", "Tone Profile", "Sky Rescue", "Exposure"]);
     const g = freshGraphFor(s, id);
     expect(mainChain(g.nodes, g.wires)).toEqual(["src", "dn_luma", "dn_luma_nr", "dn_join", "depthmap", "fog", "stdcolor", "sharpening", "profile", "sky_if", "exposure", "output"]);
     // The block's side branch reads the step now ahead of it, and Fog still reads the map's plane.
@@ -656,7 +675,7 @@ describe("the Default Graph", () => {
     const open = run(s0, { type: "select_image", id }, { type: "graph_settled", id });
     expect(chain(open)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
     const swapped = run(open, { type: "move_default_section", title: "Grain", to: 0 });
-    expect(swapped.prefs.defaultSections).toEqual(["Grain", "Exposure", "Color"]);
+    expect(swapped.prefs.defaultSections).toEqual(["Grain", "Exposure", "Color", "Tone Profile"]);
     expect(chain(swapped)).toEqual(["src", "grain", "exposure", "stdcolor", "profile", "output"]);
     expect(titles(swapped)).toEqual(["Source", "Grain", "Exposure", "Color"]);
     expect(swapped.images.find((i) => i.id === id)!.edited).toBeFalsy();
@@ -664,14 +683,14 @@ describe("the Default Graph", () => {
     expect(run(swapped, { type: "move_default_section", title: "Grain", to: 0 })).toBe(swapped);
     // Reset puts Heeler's own back, and the photograph follows.
     const back = run(swapped, { type: "reset_default_sections" });
-    expect(back.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(back.prefs.defaultSections).toEqual(["Exposure", "Color", "Tone Profile"]);
     expect(chain(back)).toEqual(["src", "stdcolor", "exposure", "profile", "output"]);
     // Add on a photograph whose chain runs in another order still seats geometry ahead of both.
     const cropped = run(swapped, { type: "add_section", title: "Geometry" });
     expect(chain(cropped).slice(0, 2)).toEqual(["src", "crop"]);
     // Junk in a hand-edited list is dropped, and a key this build does not keep is not carried.
     const loaded = run(s0, { type: "set_prefs", prefs: { defaultSections: ["Color", "Nope", "Exposure", "Color"], defaultSectionOrder: ["Lens"] } as never });
-    expect(loaded.prefs.defaultSections).toEqual(["Color", "Exposure"]);
+    expect(loaded.prefs.defaultSections).toEqual(["Color", "Exposure", "Tone Profile"]);
     expect("defaultSectionOrder" in loaded.prefs).toBe(false);
   });
 
@@ -688,7 +707,7 @@ describe("the Default Graph", () => {
     render(<Harness />);
     const col = (id: string) => Array.from(screen.getByTestId(id).querySelectorAll("[data-row]")).map((el) => el.getAttribute("data-row")!);
     const slug = (t: string) => t.toLowerCase().replace(/[^a-z]+/g, "-");
-    expect(col("prefs-default-in")).toEqual(["Exposure", "Color"]);
+    expect(col("prefs-default-in")).toEqual(["Exposure", "Color", "Tone Profile"]);
     expect(screen.getByTestId("prefs-default-in").textContent).toContain("Source");
     // Every other section is on the right, by name, and none is in both.
     const others = SECTIONS.filter((x) => !x.hideToggle && !["Exposure", "Color"].includes(x.title)).map((x) => x.title);
@@ -703,17 +722,21 @@ describe("the Default Graph", () => {
       expect(a.style.borderBottom).toMatch(/1px solid/);
     }
     expect(screen.getByTestId("prefs-default-graph-reset")).toBeDisabled();
-    // Its button brings a section across, to the end of the left column.
+    // Its button brings a section across, to the end of the sections, ahead of the tone profile's row.
     fireEvent.click(screen.getByTestId("prefs-default-add-recolor"));
-    expect(col("prefs-default-in")).toEqual(["Exposure", "Color", "Recolor"]);
+    expect(col("prefs-default-in")).toEqual(["Exposure", "Color", "Recolor", "Tone Profile"]);
     expect(col("prefs-default-out")).not.toContain("Recolor");
     // The arrows move it; the ends are disabled.
     expect(screen.getByTestId("prefs-default-up-exposure")).toBeDisabled();
-    expect(screen.getByTestId("prefs-default-down-recolor")).toBeDisabled();
+    expect(screen.getByTestId("prefs-default-down-tone-profile")).toBeDisabled();
+    // The tone profile's row moves like the others and has nothing to take it out or fold it.
+    expect(screen.queryByTestId("prefs-default-remove-tone-profile")).toBeNull();
+    expect(screen.queryByTestId("prefs-default-fold-tone-profile")).toBeNull();
+    expect(screen.getByTestId("prefs-default-tone-profile").textContent).toContain("Always included");
     fireEvent.click(screen.getByTestId("prefs-default-up-recolor"));
-    expect(col("prefs-default-in")).toEqual(["Exposure", "Recolor", "Color"]);
+    expect(col("prefs-default-in")).toEqual(["Exposure", "Recolor", "Color", "Tone Profile"]);
     fireEvent.click(screen.getByTestId("prefs-default-down-exposure"));
-    expect(col("prefs-default-in")).toEqual(["Recolor", "Exposure", "Color"]);
+    expect(col("prefs-default-in")).toEqual(["Recolor", "Exposure", "Color", "Tone Profile"]);
     // The handle drags: within the left column to a place, from the right in, and from the left out.
     const place = () => {
       screen.getByTestId("prefs-default-in").querySelectorAll("[data-row]").forEach((el, i) => ((el as HTMLElement).getBoundingClientRect = () => ({ top: i * 30, height: 30, bottom: i * 30 + 30, left: 0, right: 300, width: 300, x: 0, y: i * 30, toJSON: () => ({}) })));
@@ -729,11 +752,14 @@ describe("the Default Graph", () => {
       at("pointerup", clientX, clientY);
     };
     dragTo("Color", 10, 2);
-    expect(col("prefs-default-in")).toEqual(["Color", "Recolor", "Exposure"]);
+    expect(col("prefs-default-in")).toEqual(["Color", "Recolor", "Exposure", "Tone Profile"]);
     dragTo("Grain", 10, 40);
-    expect(col("prefs-default-in")).toEqual(["Color", "Grain", "Recolor", "Exposure"]);
+    expect(col("prefs-default-in")).toEqual(["Color", "Grain", "Recolor", "Exposure", "Tone Profile"]);
     dragTo("Recolor", 400, 200);
-    expect(col("prefs-default-in")).toEqual(["Color", "Grain", "Exposure"]);
+    expect(col("prefs-default-in")).toEqual(["Color", "Grain", "Exposure", "Tone Profile"]);
+    // Dragged across, the tone profile's row stays where it was.
+    dragTo("Tone Profile", 400, 200);
+    expect(col("prefs-default-in")).toEqual(["Color", "Grain", "Exposure", "Tone Profile"]);
     expect(col("prefs-default-out")).toContain("Recolor");
     // Each row on the left says how it starts, and its button turns that over.
     const fold = screen.getByTestId("prefs-default-fold-grain");
@@ -745,9 +771,9 @@ describe("the Default Graph", () => {
     expect(screen.queryByTestId("prefs-default-fold-recolor")).toBeNull();
     // Its button takes one out, and Reset puts Heeler's own back.
     fireEvent.click(screen.getByTestId("prefs-default-remove-grain"));
-    expect(screen.getByTestId("chosen").textContent).toBe("Color,Exposure");
+    expect(screen.getByTestId("chosen").textContent).toBe("Color,Exposure,Tone Profile");
     fireEvent.click(screen.getByTestId("prefs-default-graph-reset"));
-    expect(screen.getByTestId("chosen").textContent).toBe("Exposure,Color");
+    expect(screen.getByTestId("chosen").textContent).toBe("Exposure,Color,Tone Profile");
     expect(screen.getByTestId("prefs-default-graph-reset")).toBeDisabled();
     // The pinned and hidden toggles are gone with the old list.
     expect(screen.queryByTestId("prefs-sections")).toBeNull();
@@ -765,7 +791,7 @@ describe("the Default Graph", () => {
     expect(JSON.stringify(s.nodes.find((n) => n.id === "profile"))).not.toBe(JSON.stringify(freshGraphFor(s, id).nodes.find((n) => n.id === "profile")));
     // The owner's change with that photograph open: Exposure, Curves, Color.
     const live = run(s, { type: "move_default_section", title: "Curves", to: 1 });
-    expect(live.prefs.defaultSections).toEqual(["Exposure", "Curves", "Color"]);
+    expect(live.prefs.defaultSections).toEqual(["Exposure", "Curves", "Color", "Tone Profile"]);
     expect(titles(live)).toEqual(["Source", "Exposure", "Curves", "Color"]);
     expect(live.images.find((i) => i.id === id)!.edited).toBeFalsy();
     // The frame it held is kept, not rebuilt.
@@ -773,7 +799,7 @@ describe("the Default Graph", () => {
     // And the same file read when the list had already changed.
     const later = { ...s, prefs: live.prefs };
     const now = defaultGraphRefresh(later, id, saved.nodes, saved.wires)!;
-    expect(mainChain(now.nodes, now.wires)).toEqual(["src", "exposure", "profile", "curves", "stdcolor", "output"]);
+    expect(mainChain(now.nodes, now.wires)).toEqual(["src", "exposure", "curves", "stdcolor", "profile", "output"]);
     // A section's own setting moved is work, and stays.
     const worked = saved.nodes.map((n: { id: string; params: Record<string, number> }) => (n.id === "exposure" ? { ...n, params: { ...n.params, exposure: 1 } } : n));
     expect(defaultGraphRefresh(later, id, worked, saved.wires)).toBeNull();
@@ -810,7 +836,7 @@ describe("the Default Graph", () => {
 
   it("Reset in Preferences puts Heeler's own back", () => {
     const s = run(initialState(), { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Color" }, { type: "reset_default_sections" });
-    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Tone Profile"]);
     expect(defaultGraphOf(s)).toBe(s.defaultGraph);
   });
 });
@@ -822,7 +848,7 @@ describe("pinned and hidden sections are gone", () => {
     expect(s.prefs.expandSectionOnEnable).toBe(true);
     expect("pinnedSections" in s.prefs).toBe(false);
     expect("hiddenSections" in s.prefs).toBe(false);
-    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(s.prefs.defaultSections).toEqual(["Exposure", "Color", "Tone Profile"]);
     // A section that was hidden is listed when the photograph holds it.
     const withHalation = run({ ...s, nodes: structuredClone(NEUTRAL_NODES), wires: structuredClone(NEUTRAL_WIRES) }, { type: "add_section", title: "Halation" });
     expect(titles(withHalation)).toContain("Halation");
@@ -830,9 +856,9 @@ describe("pinned and hidden sections are gone", () => {
 
   it("a hand-edited Default Graph is kept to titles, once each", () => {
     const s = run(initialState(), { type: "set_prefs", prefs: { defaultSections: ["Grain", 7, "Grain", "Color"] as never } });
-    expect(s.prefs.defaultSections).toEqual(["Grain", "Color"]);
+    expect(s.prefs.defaultSections).toEqual(["Grain", "Color", "Tone Profile"]);
     const broken = run(initialState(), { type: "set_prefs", prefs: { defaultSections: "all" as never } });
-    expect(broken.prefs.defaultSections).toEqual(["Exposure", "Color"]);
+    expect(broken.prefs.defaultSections).toEqual(["Exposure", "Color", "Tone Profile"]);
   });
 
   it("a saved layout that carries the old filter restores without it", () => {

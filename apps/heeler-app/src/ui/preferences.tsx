@@ -3,7 +3,7 @@ import { NAVIGATOR_SIZE_RANGE, clampNavigatorSize } from "./viewaidsparts";
 import { useDialogFocus } from "./dialogfocus";
 import { InstallIcon, RemoveIcon } from "./panelicons";
 import { SECTIONS } from "./simpledata";
-import { SHIPPED_DEFAULT_SECTIONS } from "../recipes";
+import { SHIPPED_DEFAULT_SECTIONS, TONE_PROFILE_ROW } from "../recipes";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, State } from "../state";
 import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace } from "../state";
@@ -101,10 +101,12 @@ function categoryLabel(category: Category): string {
  * section, by name. A section crosses by its button or by being
  * dragged across; one on the left moves by its arrows or its handle.
  * Source is not offered: a photograph is its source, and it is first.
- * Reset puts Heeler's own back, Exposure then Color. */
+ * The tone profile has a row on the left that moves like the others
+ * and cannot leave: where it sits is where the profile runs.
+ * Reset puts Heeler's own back: Exposure, Color, Tone Profile. */
 function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D }) {
   const listed = SECTIONS.filter((sec) => !sec.hideToggle).map((sec) => sec.title);
-  const chosen = state.prefs.defaultSections.filter((t) => listed.includes(t));
+  const chosen = state.prefs.defaultSections.filter((t) => t === TONE_PROFILE_ROW || listed.includes(t));
   const rest = listed.filter((t) => !chosen.includes(t)).sort((x, y) => x.localeCompare(y));
   const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t, i) => chosen[i] === t) && (state.prefs.defaultSectionsFolded ?? []).length === 0;
   const slug = (title: string) => title.toLowerCase().replace(/[^a-z]+/g, "-");
@@ -137,7 +139,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
   const drop = (title: string, to: number | "out") => {
     const has = chosen.includes(title);
     if (to === "out") {
-      if (has) dispatch({ type: "toggle_default_section", title });
+      if (has && title !== TONE_PROFILE_ROW) dispatch({ type: "toggle_default_section", title });
     } else if (!has || chosen.indexOf(title) !== to) put(title, to);
   };
   const handle = (title: string) => {
@@ -145,7 +147,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
     return (
       <span
         data-testid={`prefs-default-handle-${slug(title)}`}
-        data-hint={chosen.includes(title) ? `Drag ${title} to another place, or across to take it out of the Default Graph` : `Drag ${title} across to put it in the Default Graph`}
+        data-hint={title === TONE_PROFILE_ROW ? "Drag the Tone Profile to another place: it runs there in a new photograph's graph" : chosen.includes(title) ? `Drag ${title} to another place, or across to take it out of the Default Graph` : `Drag ${title} across to put it in the Default Graph`}
         aria-hidden
         style={{ width: 16, height: 20, flex: "none", display: "grid", placeItems: "center", cursor: dragging ? "grabbing" : "grab", color: "var(--text-faint)", touchAction: "none" }}
         onPointerDown={(e) => {
@@ -230,7 +232,8 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                   </button>
                 </span>
                 <span style={{ flex: 1, marginLeft: 2, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
-                {(() => {
+                {title === TONE_PROFILE_ROW && <span data-hint="Every graph has the tone profile. Sections above it work on the scene's light; sections below it work on the finished picture" style={{ fontSize: 11, color: "var(--text-faint)", padding: "0 6px" }}>Always included</span>}
+                {title !== TONE_PROFILE_ROW && (() => {
                   const folded = (state.prefs.defaultSectionsFolded ?? []).includes(title);
                   return (
                     <button
@@ -247,7 +250,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                     </button>
                   );
                 })()}
-                <button
+                {title !== TONE_PROFILE_ROW && <button
                   type="button"
                   data-testid={`prefs-default-remove-${slug(title)}`}
                   aria-label={`Take ${title} out of the Default Graph`}
@@ -256,13 +259,13 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                   onClick={() => dispatch({ type: "toggle_default_section", title })}
                 >
                   <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M1.5 5h7M6 2.5L8.5 5 6 7.5" /></svg>
-                </button>
+                </button>}
               </div>
             );
           })}
-          {chosen.length === 0 && (
+          {chosen.every((t) => t === TONE_PROFILE_ROW) && (
             <div data-testid="prefs-default-in-empty" style={{ padding: "10px 6px", fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", boxShadow: drag && typeof drag.to === "number" ? "inset 0 2px 0 var(--accent)" : undefined }}>
-              Nothing but the source. A new photograph starts with no sections; bring one across from the right.
+              Nothing but the source and its tone profile. A new photograph starts with no sections; bring one across from the right.
             </div>
           )}
         </div>
@@ -283,7 +286,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                 type="button"
                 data-testid={`prefs-default-add-${slug(title)}`}
                 aria-label={`Put ${title} in the Default Graph`}
-                data-hint={`Put ${title} in: every new photograph starts with it, after the last section on the left`}
+                data-hint={`Put ${title} in: every new photograph starts with it`}
                 style={icon}
                 onClick={() => dispatch({ type: "toggle_default_section", title })}
               >
@@ -296,13 +299,13 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
         </div>
       </div>
       <div data-testid="prefs-default-graph-note" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", marginTop: 10 }}>
-        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The tone profile runs just ahead of the first of Levels, Curves, Print and Sky Rescue, so they read the finished picture; Depth Map stays above the sections that read it. Heeler's own default, Exposure and Color alone, keeps the graph it has always had. Expanded or Collapsed is how a section starts in an unedited photograph's panel; once you edit a photograph, its folds are yours.
+        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The Tone Profile row is where the tone profile runs: sections above it work on the scene's light, sections below it on the finished picture, which is what Levels, Curves, Print and Sky Rescue are made for. Depth Map stays above the sections that read it. Heeler's own default, Exposure, Color, Tone Profile, keeps the graph it has always had. Expanded or Collapsed is how a section starts in an unedited photograph's panel; once you edit a photograph, its folds are yours.
       </div>
       {/* The hint rides the wrapper: a disabled button takes no hover,
           and Reset is disabled while the list is Heeler's own. */}
       <div
         style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}
-        data-hint={shipped ? "This is Heeler's own Default Graph; Reset has nothing to do" : "Reset puts Heeler's own Default Graph back: Source, Exposure, Color"}
+        data-hint={shipped ? "This is Heeler's own Default Graph; Reset has nothing to do" : "Reset puts Heeler's own Default Graph back: Source, Exposure, Color, Tone Profile"}
       >
         <button
           className="chip"

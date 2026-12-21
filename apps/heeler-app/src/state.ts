@@ -38,6 +38,7 @@ import {
   CATEGORY_PIECES,
   SECTION_RECIPES,
   SHIPPED_DEFAULT_SECTIONS,
+  TONE_PROFILE_ROW,
   CHAIN_ORDER,
   isRecipeNode,
   ON_DEMAND_IDS,
@@ -1352,6 +1353,7 @@ export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { node
     changed = true;
   }
   for (const title of titles) {
+    if (title === TONE_PROFILE_ROW) continue;
     const before = nodes;
     ({ nodes, wires } = buildSectionGraph(nodes, wires, title, s.prefs));
     if (nodes !== before) changed = true;
@@ -1365,8 +1367,9 @@ export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { node
     wires = wired.wires;
   }
   // The chain runs the sections in the order the list gives them.
-  // Heeler's own list is the exception: it reads Exposure, Color, and
-  // its graph is the template as it has always been, Color first.
+  // Heeler's own list is the exception: it reads Exposure, Color, Tone
+  // Profile, and its graph is the template as it has always been, Color
+  // first.
   const own = titles.length === SHIPPED_DEFAULT_SECTIONS.length && titles.every((t, i) => t === SHIPPED_DEFAULT_SECTIONS[i]);
   const threaded = own ? wires : chainInOrder(nodes, wires, titles);
   if (threaded !== wires) {
@@ -1511,10 +1514,19 @@ const DEPTH_READERS = ["Depth Lighting", "Fog", "Depth of Field"];
 
 /** The Default Graph's list as it is kept: titles Heeler lists, once
  * each, in the order given, with the Depth Map ahead of the sections
- * that read it when it is on the list with them. */
+ * that read it when it is on the list with them. The tone profile's row
+ * is always on it: a list written without one (every list was, before
+ * the row could be moved) gets it where the profile ran then, just
+ * ahead of the first section that works on the finished picture, or
+ * last with none of them. */
 export function orderedDefaultSections(list: readonly unknown[]): string[] {
   const known = DEFAULT_LISTABLE();
-  const out = list.filter((t, i, a): t is string => typeof t === "string" && known.has(t) && a.indexOf(t) === i);
+  const out = list.filter((t, i, a): t is string => typeof t === "string" && (known.has(t) || t === TONE_PROFILE_ROW) && a.indexOf(t) === i);
+  if (!out.includes(TONE_PROFILE_ROW)) {
+    const finished = finishedSections();
+    const at = out.findIndex((t) => finished.has(t));
+    out.splice(at < 0 ? out.length : at, 0, TONE_PROFILE_ROW);
+  }
   const map = out.indexOf("Depth Map");
   const readers = DEPTH_READERS.map((t) => out.indexOf(t)).filter((i) => i >= 0);
   if (map >= 0 && readers.length > 0 && map > Math.min(...readers)) {
@@ -1525,10 +1537,8 @@ export function orderedDefaultSections(list: readonly unknown[]): string[] {
 }
 
 /** The chain's wires with its sections run in the order given, each
- * section's nodes kept together. The tone profile sits just ahead of
- * the first section that works on the finished picture (Levels, Curves,
- * Print, Sky Rescue), so those always read the picture as shown; with
- * none of them, it is last. Only the picture's own feed from step to
+ * section's nodes kept together. The tone profile runs where its own
+ * row is in the list (last, when the list has no row for it). Only the picture's own feed from step to
  * step is moved: a section's inside, its masks and the depth plane's
  * wires stay as they were built. The same wires come back when the
  * chain already runs in that order, and when the new order would not
@@ -1537,7 +1547,6 @@ function chainInOrder(nodes: NodeCard[], wires: Wire[], titles: string[]): Wire[
   const chain = mainChainIds(nodes, wires);
   if (chain.length < 3) return wires;
   const owner = new Map(chain.map((id) => [id, sectionOfNode(id)]));
-  const finished = finishedSections();
   const profile = chain.find((id) => nodes.find((n) => n.id === id)?.type === "heeler.tone_profile");
   const firstOwned = chain.findIndex((id) => owner.get(id) !== null || id === profile);
   if (firstOwned < 1) return wires;
@@ -1552,13 +1561,12 @@ function chainInOrder(nodes: NodeCard[], wires: Wire[], titles: string[]): Wire[
   const came = chain.map((id) => owner.get(id)).filter((t): t is string => !!t && !titles.includes(t)).sort((a, b) => natural.indexOf(a) - natural.indexOf(b));
   const named = [...came, ...titles];
   for (const title of named.filter((t, i, a) => a.indexOf(t) === i)) {
-    const ids = chain.filter((id) => owner.get(id) === title);
-    if (ids.length === 0) continue;
-    if (!placed && finished.has(title)) {
-      middle.push(profile!);
+    if (title === TONE_PROFILE_ROW) {
+      if (!placed) middle.push(profile!);
       placed = true;
+      continue;
     }
-    middle.push(...ids);
+    middle.push(...chain.filter((id) => owner.get(id) === title));
   }
   if (!placed) middle.push(profile!);
   const next = [...head, ...middle, ...tail];
@@ -1627,11 +1635,12 @@ const DEFAULT_LISTABLE = () => new Set([...Object.keys(BASE_PIECES), ...Object.k
  * changes; the caller has seen that the catalog calls the photograph
  * unedited. */
 export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[], wires: Wire[]): { nodes: NodeCard[]; wires: Wire[] } | null {
-  const want = new Set(s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS);
+  const want = new Set((s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS).filter((t) => t !== TONE_PROFILE_ROW));
   const probe = { nodes, activeLayer: null } as State;
   const held = [...DEFAULT_LISTABLE()].filter((title) => sectionHeld(probe, title));
-  // The sections it runs, in the order its chain runs them.
-  const ran = (ns: NodeCard[], ws: Wire[]) => mainChainIds(ns, ws).map((id) => sectionOfNode(id)).filter((t, i, a): t is string => !!t && a.indexOf(t) === i);
+  // The sections it runs, in the order its chain runs them, the tone
+  // profile among them.
+  const ran = (ns: NodeCard[], ws: Wire[]) => mainChainIds(ns, ws).map((id) => sectionOfNode(id) ?? (ns.find((n) => n.id === id)?.type === "heeler.tone_profile" ? TONE_PROFILE_ROW : null)).filter((t, i, a): t is string => !!t && a.indexOf(t) === i);
   const order = ran(nodes, wires);
   const target = freshGraphFor(s, imageId);
   const wanted = ran(target.nodes, target.wires);
@@ -20827,11 +20836,18 @@ function reduceInner(s: State, cmd: Command): State {
     case "set_console_window":
       return s.consoleWindowOpen === cmd.open ? s : { ...s, consoleWindowOpen: cmd.open };
     // The Default Graph's list rides the preferences, in the order the
-    // sections were added to it.
+    // sections were added to it. A section put on it goes last; while
+    // the tone profile's row is last, it goes just ahead of that row,
+    // unless it works on the finished picture (Levels, Curves, Print,
+    // Sky Rescue). The tone profile's own row stays.
     case "toggle_default_section": {
-      const list = s.prefs.defaultSections.includes(cmd.title)
-        ? s.prefs.defaultSections.filter((t) => t !== cmd.title)
-        : [...s.prefs.defaultSections, cmd.title];
+      if (cmd.title === TONE_PROFILE_ROW) return s;
+      const had = orderedDefaultSections(s.prefs.defaultSections);
+      const profile = had.indexOf(TONE_PROFILE_ROW);
+      const at = profile === had.length - 1 && !finishedSections().has(cmd.title) ? profile : had.length;
+      const list = had.includes(cmd.title)
+        ? had.filter((t) => t !== cmd.title)
+        : [...had.slice(0, at), cmd.title, ...had.slice(at)];
       return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: orderedDefaultSections(list) } });
     }
     case "reset_default_sections":

@@ -22,7 +22,7 @@ describe("Relight is Tone Equalizer", () => {
 
   it("a Default Graph that names Relight holds it under its new name, once", () => {
     const s = reduce(initialState(), { type: "set_prefs", prefs: { defaultSections: ["Relight", "Curves", "Tone Equalizer"] } });
-    expect(s.prefs.defaultSections).toEqual(["Tone Equalizer", "Curves"]);
+    expect(s.prefs.defaultSections).toEqual(["Tone Equalizer", "Tone Profile", "Curves"]);
   });
 
   it("keeps the section's export id, so a photograph exporting it stays linked", () => {
