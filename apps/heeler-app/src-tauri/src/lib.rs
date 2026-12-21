@@ -24221,7 +24221,7 @@ mod test_binary_manifest {
     /// process that has registered no DirectML provider, and Heeler
     /// registers none, never has it mapped. Imported the ordinary way
     /// it is mapped before main, and on a Windows 10 whose copy is
-    /// DirectML 1.0 the process does not start at all (#109).
+    /// DirectML 1.0 the process does not start at all.
     #[test]
     fn directml_is_not_loaded_at_startup() {
         // SAFETY: a lookup among the modules already loaded; it loads

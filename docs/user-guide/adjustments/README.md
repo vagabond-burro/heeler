@@ -77,6 +77,8 @@ The left column is also the order. Read top to bottom, it is the order a new pho
 - Depth Map stays above Depth Lighting, Fog and Depth of Field, which read its plane. Put it below one of them and it moves back above.
 - Heeler's own default is the exception to the order: with Exposure and Color alone in the left column, in that order, a new photograph keeps the graph Heeler has always given it, which runs Color before Exposure. Any other list runs in the order it shows.
 
+Each row in the left column also says **Expanded** or **Collapsed**: how that section starts in Adjustments. Click it to change it. It holds while a photograph is unedited, so opening an unedited photograph, or resetting one, folds the Default Graph's sections this way; once you edit a photograph its folds are your own. **Reset** puts every section back to Expanded.
+
 The order sets where a section starts in a new photograph. **+ Add** on a photograph puts a section at Heeler's own place for it.
 
 The Default Graph applies to photographs opened for the first time and never to one that already has edits. An unedited photograph you have opened before takes the current Default Graph the next time you open it. **Edit > Reset all edits** puts a photograph back to it.

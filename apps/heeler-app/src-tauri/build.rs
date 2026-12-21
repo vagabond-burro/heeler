@@ -101,7 +101,7 @@ fn windows_manifest() {
     // copy in System32 on a Windows 10 older than version 2004, and
     // there the loader refused the whole process, "The procedure entry
     // point DMLCreateDevice1 could not be located", before any of
-    // Heeler ran (#109, 2026-12-13). delayimp.lib is the helper a
+    // Heeler ran (2026-12-13). delayimp.lib is the helper a
     // delay-loaded import calls. A target that imports nothing from
     // the DLL gets a linker warning (LNK4199) and no more.
     // scripts/windows-directml-check.ps1 starts the built app beside a

@@ -175,6 +175,11 @@ export interface Prefs {
    * order, so this is a new photograph's panel, top to bottom. Never
    * applied to a photograph that already has edits. */
   defaultSections: string[];
+  /** The Default Graph's sections that start collapsed in Adjustments,
+   * by title; the rest start expanded. It holds while a photograph is
+   * unedited: opening one, or resetting one, folds its sections this
+   * way, and after that the folds are the user's own. */
+  defaultSectionsFolded: string[];
   /** crop ratios of the person's own, saved from the crop bar's aspect
    * ratio calculator and offered after the shipped ones wherever a
    * ratio is offered (cropRatioList) */
@@ -315,6 +320,7 @@ export const DEFAULT_PREFS: Prefs = {
   confirmDeleteTake: true,
   expandSectionOnEnable: false,
   defaultSections: [...SHIPPED_DEFAULT_SECTIONS],
+  defaultSectionsFolded: [],
   cropRatios: [],
   cropStayInside: true,
   navigatorOn: false,
@@ -1631,13 +1637,24 @@ export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[]
   const wanted = ran(target.nodes, target.wires);
   if (held.length === want.size && held.every((title) => want.has(title)) && order.length === wanted.length && order.every((t, i) => t === wanted[i])) return null;
   // The catalog's word that a photograph is unedited is not taken alone:
-  // the graph must be what its own sections are born as, in the order
-  // it runs them, setting for setting, or it is someone's work and stays.
+  // the graph must hold the nodes its own sections are born with and no
+  // others, each section's node setting for setting as born, or it is
+  // someone's work and stays. The photograph's frame (its source, tone
+  // profile and output) is not compared: reading a saved graph brings
+  // those up to date in ways a newly built one is not, which is no edit.
   const born = freshGraphFor({ ...s, prefs: { ...s.prefs, defaultSections: order } }, imageId);
-  const currentShape = graphShape(nodes, wires);
-  if (graphShape(born.nodes, born.wires) !== currentShape) return null;
-  if (graphShape(target.nodes, target.wires) === currentShape) return null;
-  return target;
+  const sections = (ns: NodeCard[]) => graphShape(migrateNodes(structuredClone(ns.filter((n) => sectionOfNode(n.id) !== null))), []);
+  const ids = (ns: NodeCard[]) => ns.map((n) => n.id).sort().join("\n");
+  if (ids(born.nodes) !== ids(nodes) || sections(born.nodes) !== sections(nodes)) return null;
+  // The frame it holds goes on to the new graph, at the new graph's places.
+  const frame = new Map(nodes.filter((n) => sectionOfNode(n.id) === null).map((n) => [n.id, n]));
+  return {
+    nodes: target.nodes.map((n) => {
+      const kept = frame.get(n.id);
+      return kept ? { ...kept, x: n.x, y: n.y } : n;
+    }),
+    wires: target.wires,
+  };
 }
 
 /** After the Default Graph's list changed: the open photograph, when
@@ -1647,7 +1664,19 @@ export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[]
 function followDefaultGraph(next: State): State {
   if (next.graphLoading === next.activeImage || next.images.find((i) => i.id === next.activeImage)?.edited) return next;
   const g = defaultGraphRefresh(next, next.activeImage, next.nodes, next.wires);
-  return g ? { ...next, nodes: g.nodes, wires: g.wires, selection: [], activeLayer: null } : next;
+  const folded = { ...next, sectionsClosed: defaultFolds(next) };
+  return g ? { ...folded, nodes: g.nodes, wires: g.wires, selection: [], activeLayer: null } : folded;
+}
+
+/** The panel's folds for an unedited photograph: each of the Default
+ * Graph's sections expanded or collapsed as Preferences has it, every
+ * other section's fold as it stands. The same list comes back when
+ * nothing differs. */
+function defaultFolds(s: State): string[] {
+  const listed = new Set(s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS);
+  const folded = (s.prefs.defaultSectionsFolded ?? []).filter((t) => listed.has(t));
+  const out = [...s.sectionsClosed.filter((t) => !listed.has(t)), ...folded];
+  return out.length === s.sectionsClosed.length && out.every((t) => s.sectionsClosed.includes(t)) ? s.sectionsClosed : out;
 }
 
 /** Whether a node of this id is in the graph, inside a group included:
@@ -5485,6 +5514,9 @@ export type Command =
   /** Preferences > Interface > Default Graph: a section joins or leaves
    * what a new photograph starts with. */
   | { type: "toggle_default_section"; title: string }
+  /** Whether a section of the Default Graph starts collapsed in an
+   * unedited photograph's panel. */
+  | { type: "toggle_default_section_fold"; title: string }
   /** Puts a section at place `to` of the Default Graph's list, counted
    * without it: one already on the list moves, one that is not is
    * added there. */
@@ -7667,7 +7699,8 @@ function resetOneImage(s: State, id: string): State {
           // The panel folds back to how a fresh photo opens: the
           // sections that start folded fold again, and anything the
           // user folded stays folded.
-          sectionsClosed: Array.from(new Set([...s.sectionsClosed, ...DEFAULT_SECTIONS_CLOSED])),
+          // The Default Graph's own sections fold as Preferences has them.
+          sectionsClosed: defaultFolds({ ...s, sectionsClosed: Array.from(new Set([...s.sectionsClosed, ...DEFAULT_SECTIONS_CLOSED])) }),
           // A reset photo has no warp, so no warp handles.
           ...droppedGridWarpTool(s),
           // The depth eye goes off with the edits (2026-09-13: it stayed on
@@ -15604,6 +15637,9 @@ function reduceInner(s: State, cmd: Command): State {
         linkOverrides: incomingOverrides ?? [],
         graphs,
         activeImage: cmd.id,
+        // An unedited photograph opens with the Default Graph's sections
+        // expanded or collapsed as Preferences has them.
+        sectionsClosed: s.images.find((i) => i.id === cmd.id)?.edited ? s.sectionsClosed : defaultFolds(s),
         // A photo seen this session renders from its stash at once; a
         // first visit waits for the disk read rather than rendering
         // the template. A stash flagged preRead is the template too,
@@ -20799,7 +20835,12 @@ function reduceInner(s: State, cmd: Command): State {
       return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: orderedDefaultSections(list) } });
     }
     case "reset_default_sections":
-      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS] } });
+      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS], defaultSectionsFolded: [] } });
+    case "toggle_default_section_fold": {
+      const was = s.prefs.defaultSectionsFolded ?? [];
+      const folded = was.includes(cmd.title) ? was.filter((t) => t !== cmd.title) : [...was, cmd.title];
+      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSectionsFolded: folded } });
+    }
     // A section put at a place in the list: the chain of every new
     // photograph runs in the list's order. The Depth Map keeps ahead of
     // the sections that read it, so it may settle a place off where it
@@ -21367,6 +21408,9 @@ function reduceInner(s: State, cmd: Command): State {
         defaultSections: Array.isArray(merged.defaultSections)
           ? orderedDefaultSections(merged.defaultSections.map((t) => RENAMED_SECTIONS[t as string] ?? t))
           : [...DEFAULT_PREFS.defaultSections],
+        defaultSectionsFolded: Array.isArray(merged.defaultSectionsFolded)
+          ? merged.defaultSectionsFolded.filter((t, i, a): t is string => typeof t === "string" && a.indexOf(t) === i)
+          : [],
         cropRatios: savedCropRatios(merged.cropRatios),
         cropStayInside: typeof merged.cropStayInside === "boolean" ? merged.cropStayInside : true,
         navigatorOn: merged.navigatorOn === true,
@@ -21438,7 +21482,7 @@ function reduceInner(s: State, cmd: Command): State {
           ribbon: Math.min(hi, Math.max(lo, s.panelSizes.ribbon)),
         },
       };
-      return cmd.prefs.defaultSections !== undefined ? followDefaultGraph(next) : next;
+      return cmd.prefs.defaultSections !== undefined || cmd.prefs.defaultSectionsFolded !== undefined ? followDefaultGraph(next) : next;
     }
     case "open_palette":
       return { ...s, palette: { ...(cmd.x !== undefined && cmd.y !== undefined ? { x: cmd.x, y: cmd.y } : {}), ...(cmd.cat ? { cat: cmd.cat } : {}) } };

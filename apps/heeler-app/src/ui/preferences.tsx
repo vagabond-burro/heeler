@@ -106,7 +106,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
   const listed = SECTIONS.filter((sec) => !sec.hideToggle).map((sec) => sec.title);
   const chosen = state.prefs.defaultSections.filter((t) => listed.includes(t));
   const rest = listed.filter((t) => !chosen.includes(t)).sort((x, y) => x.localeCompare(y));
-  const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t, i) => chosen[i] === t);
+  const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t, i) => chosen[i] === t) && (state.prefs.defaultSectionsFolded ?? []).length === 0;
   const slug = (title: string) => title.toLowerCase().replace(/[^a-z]+/g, "-");
   const inBox = useRef<HTMLDivElement>(null);
   const outBox = useRef<HTMLDivElement>(null);
@@ -230,6 +230,23 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                   </button>
                 </span>
                 <span style={{ flex: 1, marginLeft: 2, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
+                {(() => {
+                  const folded = (state.prefs.defaultSectionsFolded ?? []).includes(title);
+                  return (
+                    <button
+                      type="button"
+                      data-testid={`prefs-default-fold-${slug(title)}`}
+                      aria-label={`${title} starts expanded`}
+                      aria-pressed={!folded}
+                      data-hint={folded ? `${title} starts collapsed in an unedited photograph. Click to have it start expanded` : `${title} starts expanded in an unedited photograph. Click to have it start collapsed`}
+                      style={{ ...icon, width: "auto", padding: "0 6px", gap: 4, display: "flex", alignItems: "center", fontSize: 11, color: folded ? "var(--text-faint)" : "var(--text-dim)" }}
+                      onClick={() => dispatch({ type: "toggle_default_section_fold", title })}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d={folded ? "M3.5 2l3 3-3 3" : "M2 3.5l3 3 3-3"} /></svg>
+                      {folded ? "Collapsed" : "Expanded"}
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   data-testid={`prefs-default-remove-${slug(title)}`}
@@ -279,7 +296,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
         </div>
       </div>
       <div data-testid="prefs-default-graph-note" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", marginTop: 10 }}>
-        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The tone profile runs just ahead of the first of Levels, Curves, Print and Sky Rescue, so they read the finished picture; Depth Map stays above the sections that read it. Heeler's own default, Exposure and Color alone, keeps the graph it has always had.
+        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The tone profile runs just ahead of the first of Levels, Curves, Print and Sky Rescue, so they read the finished picture; Depth Map stays above the sections that read it. Heeler's own default, Exposure and Color alone, keeps the graph it has always had. Expanded or Collapsed is how a section starts in an unedited photograph's panel; once you edit a photograph, its folds are yours.
       </div>
       {/* The hint rides the wrapper: a disabled button takes no hover,
           and Reset is disabled while the list is Heeler's own. */}

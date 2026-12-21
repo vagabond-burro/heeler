@@ -1800,10 +1800,10 @@ describe("graph state semantics", () => {
     expect(ancestorsBetween("F:\\A", "D:\\B\\C")).toEqual([]);
   });
 
-  it("reset_image_edits folds the sections that start folded, and keeps the user's folds", () => {
+  it("reset_image_edits folds the sections that start folded, and the Default Graph's as Preferences has them", () => {
     // "Reset all edits should also collapse on sections
     // that are collapsed by default." The panel reads as it does for a
-    // fresh photo; a section the user folded by hand stays folded too.
+    // fresh photo.
     let s = initialState();
     const userFolded = "Color";
     expect(DEFAULT_SECTIONS_CLOSED).toContain("Lens Character");
@@ -1815,7 +1815,12 @@ describe("graph state semantics", () => {
     expect(s.sectionsClosed).toContain(userFolded);
     s = reduce(s, { type: "reset_image_edits", id: s.activeImage! });
     for (const title of DEFAULT_SECTIONS_CLOSED) expect(s.sectionsClosed).toContain(title);
-    expect(s.sectionsClosed).toContain(userFolded);
+    // A section of the Default Graph is the exception: a reset photograph
+    // is unedited, and it starts expanded or collapsed as Preferences has
+    // it (Color starts expanded), whatever fold it had.
+    expect(s.sectionsClosed).not.toContain(userFolded);
+    const folded = reduce(reduce(s, { type: "toggle_default_section_fold", title: userFolded }), { type: "reset_image_edits", id: s.activeImage! });
+    expect(folded.sectionsClosed).toContain(userFolded);
     expect(new Set(s.sectionsClosed).size).toBe(s.sectionsClosed.length);
   });
 

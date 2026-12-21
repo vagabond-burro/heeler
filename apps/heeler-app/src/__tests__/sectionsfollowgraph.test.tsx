@@ -735,6 +735,14 @@ describe("the Default Graph", () => {
     dragTo("Recolor", 400, 200);
     expect(col("prefs-default-in")).toEqual(["Color", "Grain", "Exposure"]);
     expect(col("prefs-default-out")).toContain("Recolor");
+    // Each row on the left says how it starts, and its button turns that over.
+    const fold = screen.getByTestId("prefs-default-fold-grain");
+    expect(fold.textContent).toBe("Expanded");
+    expect(fold.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(fold);
+    expect(screen.getByTestId("prefs-default-fold-grain").textContent).toBe("Collapsed");
+    expect(screen.getByTestId("prefs-default-fold-grain").getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("prefs-default-fold-recolor")).toBeNull();
     // Its button takes one out, and Reset puts Heeler's own back.
     fireEvent.click(screen.getByTestId("prefs-default-remove-grain"));
     expect(screen.getByTestId("chosen").textContent).toBe("Color,Exposure");
@@ -744,6 +752,60 @@ describe("the Default Graph", () => {
     // The pinned and hidden toggles are gone with the old list.
     expect(screen.queryByTestId("prefs-sections")).toBeNull();
     expect(screen.queryByTestId("prefs-section-pin-curves")).toBeNull();
+  });
+
+  it("an unedited RAW that has been through a save and a load still follows the list, by the open photograph and on opening", () => {
+    let s = initialState();
+    const id = s.images.find((i) => !i.edited && i.id !== s.activeImage)!.id;
+    s = { ...s, images: s.images.map((i) => (i.id === id ? { ...i, name: "P1286322.RW2" } : i)) };
+    s = run(s, { type: "select_image", id }, { type: "graph_settled", id });
+    // What the desktop wrote for it, read back: the load brings the frame's nodes up to date.
+    const saved = JSON.parse(JSON.stringify({ nodes: s.nodes, wires: s.wires }));
+    s = run(s, { type: "replace_graph", nodes: saved.nodes, wires: saved.wires } as never);
+    expect(JSON.stringify(s.nodes.find((n) => n.id === "profile"))).not.toBe(JSON.stringify(freshGraphFor(s, id).nodes.find((n) => n.id === "profile")));
+    // The owner's change with that photograph open: Exposure, Curves, Color.
+    const live = run(s, { type: "move_default_section", title: "Curves", to: 1 });
+    expect(live.prefs.defaultSections).toEqual(["Exposure", "Curves", "Color"]);
+    expect(titles(live)).toEqual(["Source", "Exposure", "Curves", "Color"]);
+    expect(live.images.find((i) => i.id === id)!.edited).toBeFalsy();
+    // The frame it held is kept, not rebuilt.
+    expect(live.nodes.find((n) => n.id === "profile")).toMatchObject({ ...s.nodes.find((n) => n.id === "profile")!, x: expect.any(Number), y: expect.any(Number) });
+    // And the same file read when the list had already changed.
+    const later = { ...s, prefs: live.prefs };
+    const now = defaultGraphRefresh(later, id, saved.nodes, saved.wires)!;
+    expect(mainChain(now.nodes, now.wires)).toEqual(["src", "exposure", "profile", "curves", "stdcolor", "output"]);
+    // A section's own setting moved is work, and stays.
+    const worked = saved.nodes.map((n: { id: string; params: Record<string, number> }) => (n.id === "exposure" ? { ...n, params: { ...n.params, exposure: 1 } } : n));
+    expect(defaultGraphRefresh(later, id, worked, saved.wires)).toBeNull();
+  });
+
+  it("a section of the Default Graph starts expanded or collapsed as Preferences has it, while the photograph is unedited", () => {
+    const s0 = initialState();
+    const [id, other] = s0.images.filter((i) => !i.edited && i.id !== s0.activeImage).map((i) => i.id);
+    // Curves is one the panel folds by default; in the Default Graph it starts expanded.
+    let s = run(s0, { type: "move_default_section", title: "Curves", to: 1 });
+    expect(s0.sectionsClosed).toContain("Curves");
+    s = run(s, { type: "select_image", id }, { type: "graph_settled", id });
+    expect(s.sectionsClosed).not.toContain("Curves");
+    expect(s.sectionsClosed).toContain("Source");
+    // Set to start collapsed: the open unedited photograph folds it at once, and the next one opens so.
+    s = run(s, { type: "toggle_default_section_fold", title: "Curves" });
+    expect(s.prefs.defaultSectionsFolded).toEqual(["Curves"]);
+    expect(s.sectionsClosed).toContain("Curves");
+    expect(s.sectionsClosed).not.toContain("Exposure");
+    s = run(s, { type: "toggle_section", title: "Curves" } as never, { type: "select_image", id: other }, { type: "graph_settled", id: other });
+    expect(s.sectionsClosed).toContain("Curves");
+    // Once the photograph is edited, its folds are the user's: opening it changes none.
+    s = run(s, { type: "set_param", id: "exposure", param: "exposure", value: 0.5 });
+    expect(s.images.find((i) => i.id === other)!.edited).toBe(true);
+    const mine = { ...s, sectionsClosed: ["Exposure"] };
+    const away = run(mine, { type: "select_image", id: s0.activeImage }, { type: "select_image", id: other });
+    expect(away.sectionsClosed).toEqual(["Exposure"]);
+    // Reset Edits folds it the default's way again; Reset in Preferences clears the setting.
+    const reset = run(mine, { type: "reset_image_edits", id: other });
+    expect(reset.sectionsClosed).toContain("Curves");
+    expect(reset.sectionsClosed).not.toContain("Exposure");
+    expect(run(s, { type: "reset_default_sections" }).prefs.defaultSectionsFolded).toEqual([]);
   });
 
   it("Reset in Preferences puts Heeler's own back", () => {

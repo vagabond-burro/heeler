@@ -1,5 +1,5 @@
 # Checks that Heeler starts on a Windows whose DirectML.dll has no
-# DMLCreateDevice1, the Windows 10 before version 2004 of issue 109,
+# DMLCreateDevice1, the Windows 10 before version 2004,
 # without needing such a machine. It builds a DirectML.dll that exports
 # nothing of DirectML's, puts it beside the built executable, where the
 # loader looks before System32, and starts the app.
