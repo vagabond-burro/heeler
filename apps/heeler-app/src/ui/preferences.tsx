@@ -4,7 +4,7 @@ import { useDialogFocus } from "./dialogfocus";
 import { InstallIcon, RemoveIcon } from "./panelicons";
 import { SECTIONS } from "./simpledata";
 import { SHIPPED_DEFAULT_SECTIONS } from "../recipes";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, State } from "../state";
 import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace } from "../state";
 import { BACKUP_CADENCES, RAW_SHARPENING, tetherShown, DEFAULT_PREFS, MASK_OVERLAY_COLORS, clampMaskOverlayOpacity, SHAPE_LINE_WIDTH_RANGE, clampAutosaveDelay, clampGesturePreviewEdge, clampGrainStep, clampPreviewEdge, clampShapeLineWidth, clampTetherPoll, clampThumbnailEdge, clampViewerRotationStep, clampViewerZoomRate, ribbonBounds, clampDepthSetting, DEPTH_SIZES, DA3_DEPTH_SIZES, DEPTH_MODELS, depthSizesFor, isDepthModelId, snapDepthSize } from "../state";
@@ -94,58 +94,198 @@ function categoryLabel(category: Category): string {
 }
 
 /** Preferences > Interface > Default Graph: the sections a
- * photograph opened for the first time starts with. The Adjustments
- * panel lists what a photograph's graph holds, so this list is what a
- * new photograph's panel shows; Add puts anything else in. Source is
- * not offered: a photograph is its source. Reset puts Heeler's own
- * default back (Exposure and Color). */
+ * photograph opened for the first time starts with, and the order its
+ * chain runs them in. Two columns: on the left the sections in the
+ * Default Graph, top to bottom in the order a new photograph's graph
+ * runs them and Adjustments lists them; on the right every other
+ * section, by name. A section crosses by its button or by being
+ * dragged across; one on the left moves by its arrows or its handle.
+ * Source is not offered: a photograph is its source, and it is first.
+ * Reset puts Heeler's own back, Exposure then Color. */
 function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D }) {
-  const listed = SECTIONS.filter((sec) => !sec.hideToggle);
-  const chosen = state.prefs.defaultSections;
-  const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t) => chosen.includes(t));
+  const listed = SECTIONS.filter((sec) => !sec.hideToggle).map((sec) => sec.title);
+  const chosen = state.prefs.defaultSections.filter((t) => listed.includes(t));
+  const rest = listed.filter((t) => !chosen.includes(t)).sort((x, y) => x.localeCompare(y));
+  const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t, i) => chosen[i] === t);
   const slug = (title: string) => title.toLowerCase().replace(/[^a-z]+/g, "-");
+  const inBox = useRef<HTMLDivElement>(null);
+  const outBox = useRef<HTMLDivElement>(null);
+  // The section being dragged, and where it would land: a place in the
+  // left column, or the right column (out of the Default Graph).
+  const [drag, setDrag] = useState<{ title: string; to: number | "out" } | null>(null);
+  // Place `to` of the left column counted without the section, said to
+  // the reducer in its own list's count.
+  const put = (title: string, to: number) => {
+    const others = chosen.filter((t) => t !== title);
+    const before = others[to];
+    const list = state.prefs.defaultSections.filter((t) => t !== title);
+    dispatch({ type: "move_default_section", title, to: before === undefined ? list.length : list.indexOf(before) });
+  };
+  // Where the pointer is: over the right column, or the place among the
+  // left column's other rows (how many have their middle above it).
+  const landing = (title: string, x: number, y: number): number | "out" => {
+    const out = outBox.current?.getBoundingClientRect();
+    if (out && x >= out.left) return "out";
+    let n = 0;
+    for (const el of Array.from(inBox.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])) {
+      if (el.dataset.row === title) continue;
+      const r = el.getBoundingClientRect();
+      if (y > r.top + r.height / 2) n++;
+    }
+    return n;
+  };
+  const drop = (title: string, to: number | "out") => {
+    const has = chosen.includes(title);
+    if (to === "out") {
+      if (has) dispatch({ type: "toggle_default_section", title });
+    } else if (!has || chosen.indexOf(title) !== to) put(title, to);
+  };
+  const handle = (title: string) => {
+    const dragging = drag?.title === title;
+    return (
+      <span
+        data-testid={`prefs-default-handle-${slug(title)}`}
+        data-hint={chosen.includes(title) ? `Drag ${title} to another place, or across to take it out of the Default Graph` : `Drag ${title} across to put it in the Default Graph`}
+        aria-hidden
+        style={{ width: 16, height: 20, flex: "none", display: "grid", placeItems: "center", cursor: dragging ? "grabbing" : "grab", color: "var(--text-faint)", touchAction: "none" }}
+        onPointerDown={(e) => {
+          if (e.button > 0) return;
+          e.preventDefault();
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+          setDrag({ title, to: chosen.includes(title) ? chosen.indexOf(title) : "out" });
+        }}
+        onPointerMove={(e) => {
+          if (!dragging) return;
+          const to = landing(title, e.clientX, e.clientY);
+          if (to !== drag!.to) setDrag({ title, to });
+        }}
+        onPointerUp={(e) => {
+          if (!dragging) return;
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+          const to = landing(title, e.clientX, e.clientY);
+          setDrag(null);
+          drop(title, to);
+        }}
+        onPointerCancel={() => setDrag(null)}
+      >
+        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+          {[2, 7, 12].map((y) => [1.5, 6.5].map((x) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.2" />))}
+        </svg>
+      </span>
+    );
+  };
+  const icon: React.CSSProperties = { width: 20, height: 20, flex: "none", padding: 0, display: "grid", placeItems: "center", background: "none", border: "none", color: "var(--text-dim)", cursor: "pointer", borderRadius: 3 };
+  const stroke = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  const rowStyle = (i: number, title: string): React.CSSProperties => ({
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 30,
+    padding: "4px 6px 4px 4px",
+    fontSize: 12,
+    boxSizing: "border-box",
+    background: drag?.title === title ? "color-mix(in srgb, var(--accent) 18%, transparent)" : i % 2 === 0 ? "rgba(255, 255, 255, 0.035)" : "transparent",
+    borderBottom: "1px solid var(--line-1)",
+    opacity: drag?.title === title ? 0.75 : 1,
+  });
+  const head: React.CSSProperties = { fontSize: 11, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--text-faint)", padding: "0 6px 6px" };
+  // The place a dragged section would land in the left column, as a
+  // line on the row it would sit above (or under the last row).
+  const others = drag ? chosen.filter((t) => t !== drag.title) : chosen;
+  const lineOn = (title: string): "above" | "below" | null => {
+    if (!drag || typeof drag.to !== "number" || drag.title === title) return null;
+    if (chosen.indexOf(drag.title) === drag.to) return null;
+    const at = others.indexOf(title);
+    if (at === drag.to) return "above";
+    return at === others.length - 1 && drag.to >= others.length ? "below" : null;
+  };
   return (
-    <div data-testid="prefs-default-graph" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12, color: "var(--text-faint)" }}>
-        <span style={{ flex: 1 }}>Source</span>
-        <span style={{ fontSize: 11 }}>Always</span>
-      </div>
-      {listed.map((sec) => {
-        const on = chosen.includes(sec.title);
-        return (
-          <div
-            key={sec.title}
-            data-testid={`prefs-default-${slug(sec.title)}`}
-            style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12, color: on ? "var(--text-body)" : "var(--text-faint)" }}
-          >
-            <span style={{ flex: 1 }}>{sec.title}</span>
-            <div
-              className="toggle"
-              role="switch"
-              tabIndex={0}
-              data-on={on}
-              aria-checked={on}
-              aria-label={`${sec.title} in the Default Graph`}
-              data-testid={`prefs-default-toggle-${slug(sec.title)}`}
-              data-hint={on ? `A new photograph starts with ${sec.title}. Click to leave it out; Add still puts it in` : `A new photograph starts without ${sec.title}. Click to have every new photograph start with it`}
-              onClick={() => dispatch({ type: "toggle_default_section", title: sec.title })}
-              onKeyDown={(e) => {
-                if (e.key === " " || e.key === "Enter") {
-                  e.preventDefault();
-                  dispatch({ type: "toggle_default_section", title: sec.title });
-                }
-              }}
-            >
-              <div className="dot" />
-            </div>
+    <div data-testid="prefs-default-graph" style={{ display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 20, alignItems: "start" }}>
+        <div ref={inBox} data-testid="prefs-default-in" style={{ display: "flex", flexDirection: "column" }}>
+          <div style={head}>In the Default Graph</div>
+          <div style={{ ...rowStyle(1, ""), paddingLeft: 26, color: "var(--text-faint)", borderTop: "1px solid var(--line-1)" }}>
+            <span style={{ flex: 1 }}>Source</span>
+            <span style={{ fontSize: 11 }}>Always first</span>
           </div>
-        );
-      })}
+          {chosen.map((title, i) => {
+            const mark = lineOn(title);
+            return (
+              <div
+                key={title}
+                data-row={title}
+                data-testid={`prefs-default-${slug(title)}`}
+                style={{ ...rowStyle(i, title), color: "var(--text-body)", boxShadow: mark === "above" ? "inset 0 2px 0 var(--accent)" : mark === "below" ? "inset 0 -2px 0 var(--accent)" : undefined }}
+              >
+                {handle(title)}
+                {/* The hint rides the wrapper: a disabled button takes no hover. */}
+                <span style={{ display: "grid" }} data-hint={i === 0 ? `${title} is first` : `Move ${title} up: it runs earlier in a new photograph's graph`}>
+                  <button type="button" data-testid={`prefs-default-up-${slug(title)}`} aria-label={`Move ${title} up`} disabled={i === 0} style={{ ...icon, opacity: i === 0 ? 0.25 : 1 }} onClick={() => put(title, i - 1)}>
+                    <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M2 6.5l3-3 3 3" /></svg>
+                  </button>
+                </span>
+                <span style={{ display: "grid" }} data-hint={i === chosen.length - 1 ? `${title} is last` : `Move ${title} down: it runs later in a new photograph's graph`}>
+                  <button type="button" data-testid={`prefs-default-down-${slug(title)}`} aria-label={`Move ${title} down`} disabled={i === chosen.length - 1} style={{ ...icon, opacity: i === chosen.length - 1 ? 0.25 : 1 }} onClick={() => put(title, i + 1)}>
+                    <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M2 3.5l3 3 3-3" /></svg>
+                  </button>
+                </span>
+                <span style={{ flex: 1, marginLeft: 2, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
+                <button
+                  type="button"
+                  data-testid={`prefs-default-remove-${slug(title)}`}
+                  aria-label={`Take ${title} out of the Default Graph`}
+                  data-hint={`Take ${title} out: a new photograph starts without it, and Add still puts it in`}
+                  style={icon}
+                  onClick={() => dispatch({ type: "toggle_default_section", title })}
+                >
+                  <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M1.5 5h7M6 2.5L8.5 5 6 7.5" /></svg>
+                </button>
+              </div>
+            );
+          })}
+          {chosen.length === 0 && (
+            <div data-testid="prefs-default-in-empty" style={{ padding: "10px 6px", fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", boxShadow: drag && typeof drag.to === "number" ? "inset 0 2px 0 var(--accent)" : undefined }}>
+              Nothing but the source. A new photograph starts with no sections; bring one across from the right.
+            </div>
+          )}
+        </div>
+        <div
+          ref={outBox}
+          data-testid="prefs-default-out"
+          style={{ display: "flex", flexDirection: "column", outline: drag && drag.to === "out" && chosen.includes(drag.title) ? "1px solid var(--accent)" : undefined, outlineOffset: 2 }}
+        >
+          <div style={head}>Not included</div>
+          {rest.map((title, i) => (
+            <div
+              key={title}
+              data-row={title}
+              data-testid={`prefs-default-${slug(title)}`}
+              style={{ ...rowStyle(i, title), color: "var(--text-dim)", borderTop: i === 0 ? "1px solid var(--line-1)" : undefined }}
+            >
+              <button
+                type="button"
+                data-testid={`prefs-default-add-${slug(title)}`}
+                aria-label={`Put ${title} in the Default Graph`}
+                data-hint={`Put ${title} in: every new photograph starts with it, after the last section on the left`}
+                style={icon}
+                onClick={() => dispatch({ type: "toggle_default_section", title })}
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M8.5 5h-7M4 2.5L1.5 5 4 7.5" /></svg>
+              </button>
+              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
+              {handle(title)}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div data-testid="prefs-default-graph-note" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", marginTop: 10 }}>
+        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The tone profile runs just ahead of the first of Levels, Curves, Print and Sky Rescue, so they read the finished picture; Depth Map stays above the sections that read it. Heeler's own default, Exposure and Color alone, keeps the graph it has always had.
+      </div>
       {/* The hint rides the wrapper: a disabled button takes no hover,
           and Reset is disabled while the list is Heeler's own. */}
       <div
         style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}
-        data-hint={shipped ? "This is Heeler's own Default Graph; Reset has nothing to do" : "Reset puts Heeler's own Default Graph back: Source, Exposure and Color"}
+        data-hint={shipped ? "This is Heeler's own Default Graph; Reset has nothing to do" : "Reset puts Heeler's own Default Graph back: Source, Exposure, Color"}
       >
         <button
           className="chip"

@@ -4,7 +4,7 @@
 // photograph's graph, is it on, what it exports). No components live here, so the panel's file,
 // simple.tsx, exports components alone and Vite can refresh it in place
 // as it is edited instead of reloading the window.
-import { gridWarpNode, shapeWarpNode, colorCheckerNode, MODEL_DENOISE_ID, denoiseMethodIsModel, chainFeed, layerExposureListed, DOC_SEL_ID } from "../state";
+import { mainChainIds, gridWarpNode, shapeWarpNode, colorCheckerNode, MODEL_DENOISE_ID, denoiseMethodIsModel, layerExposureListed, DOC_SEL_ID } from "../state";
 import type { Command, NodeCard, State } from "../state";
 import { NEUTRAL_PARAMS, REGISTRY_DEFAULTS, PARAM_TEXT_DEFAULT, migrateNodes, categoryPieceNode, BEND_FALLOFF_DEFAULT, PROFILE_DEFAULTS, toolNode, reduce } from "../state";
 import type { LayerMaskType, LayerToolKey } from "../state";
@@ -788,16 +788,7 @@ export function sectionPresent(state: State, sec: SectionSpec): boolean {
  * A node on a branch (a second picture into a Merge, a mask, a plane)
  * is not on it. */
 export function mainChain(nodes: NodeCard[], wires: { from: string; to: string; toPort?: string; kind?: string }[]): string[] {
-  const output = nodes.find((n) => n.type === "heeler.output");
-  const out: string[] = [];
-  const seen = new Set<string>();
-  let at: string | undefined = output?.id;
-  while (at && !seen.has(at)) {
-    seen.add(at);
-    out.push(at);
-    at = chainFeed(wires as never, at)?.from;
-  }
-  return out.reverse();
+  return mainChainIds(nodes, wires as never);
 }
 
 /** One row of the Adjustments panel: a section Heeler knows by name, a

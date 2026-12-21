@@ -69,9 +69,17 @@ Anything that reaches for a section the photograph does not have adds it: a pres
 
 ## The Default Graph
 
-What a photograph opened for the first time starts with is your **Default Graph**, set in **Preferences > Interface > Default Graph**: the list of every section, each with a switch. Switch on the ones you always use, such as Recolor and Tone Equalizer, and every new photograph starts with them in its graph, switched on at their neutral settings. Heeler's own Default Graph is Source, Exposure and Color with the tone profile; **Reset** at the foot of the list puts it back. Source is always there.
+What a photograph opened for the first time starts with is your **Default Graph**, set in **Preferences > Interface > Default Graph**. It has two columns. The left column, **In the Default Graph**, is what every new photograph starts with, switched on at neutral settings. The right column, **Not included**, is every other section, by name. Bring a section across with the arrow button on its row, or drag it by its handle; a section brought across by its button goes to the end of the left column. Heeler's own Default Graph is Source, Exposure and Color with the tone profile; **Reset** below the columns puts it back. Source is always there, and always first.
 
-The Default Graph applies to photographs opened for the first time and never to one that already has edits. **Edit > Reset all edits** puts a photograph back to it.
+The left column is also the order. Read top to bottom, it is the order a new photograph's graph runs its sections in and the order Adjustments lists them. Move a row with its up and down arrows, or drag it by its handle to another place. Three things hold wherever you put a row:
+
+- The tone profile runs just ahead of the first of Levels, Curves, Print and Sky Rescue, because those work on the finished picture. A section you place below one of them therefore runs after the tone profile as well. With none of the four in the left column, the tone profile is last.
+- Depth Map stays above Depth Lighting, Fog and Depth of Field, which read its plane. Put it below one of them and it moves back above.
+- Heeler's own default is the exception to the order: with Exposure and Color alone in the left column, in that order, a new photograph keeps the graph Heeler has always given it, which runs Color before Exposure. Any other list runs in the order it shows.
+
+The order sets where a section starts in a new photograph. **+ Add** on a photograph puts a section at Heeler's own place for it.
+
+The Default Graph applies to photographs opened for the first time and never to one that already has edits. An unedited photograph you have opened before takes the current Default Graph the next time you open it. **Edit > Reset all edits** puts a photograph back to it.
 
 ## Section gestures
 

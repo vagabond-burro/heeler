@@ -45,6 +45,7 @@ import {
   type CategoryPiece,
   type Recipe,
   LEGACY_RECIPE_PREFIX,
+  RECIPE_PREFIX,
   sharpeningGroup,
   skinGroup,
   pushToolGroup,
@@ -169,8 +170,9 @@ export interface Prefs {
   expandSectionOnEnable: boolean;
   /** The Default Graph: the Adjustments sections a photograph opened
    * for the first time starts with, by title, beyond its Source
-   * (Preferences > Interface > Default Graph). The panel lists what the
-   * graph holds, so this is what a new photograph's panel shows. Never
+   * (Preferences > Interface > Default Graph), in the order its chain
+   * runs them. The panel lists what the graph holds in the graph's
+   * order, so this is a new photograph's panel, top to bottom. Never
    * applied to a photograph that already has edits. */
   defaultSections: string[];
   /** crop ratios of the person's own, saved from the crop bar's aspect
@@ -1328,7 +1330,7 @@ export function sharpensAtBirth(name: string, rendered = false): boolean {
  * thumbnail and reset reads it. */
 const DEFAULT_GRAPHS = new WeakMap<object, Map<string, { nodes: NodeCard[]; wires: Wire[] }>>();
 export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { nodes: NodeCard[]; wires: Wire[] } {
-  const titles = s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
+  const titles = orderedDefaultSections(s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS);
   const key = `${titles.join("\n")}\0${s.prefs.depthModel}\0${s.prefs.depthSize}\0${s.prefs.depthEdges}\0${s.prefs.depthFlatten}`;
   let byList = DEFAULT_GRAPHS.get(s.defaultGraph);
   if (!byList) DEFAULT_GRAPHS.set(s.defaultGraph, (byList = new Map()));
@@ -1355,6 +1357,17 @@ export function defaultGraphOf(s: Pick<State, "defaultGraph" | "prefs">): { node
     );
     nodes = wired.nodes;
     wires = wired.wires;
+  }
+  // The chain runs the sections in the order the list gives them.
+  // Heeler's own list is the exception: it reads Exposure, Color, and
+  // its graph is the template as it has always been, Color first.
+  const own = titles.length === SHIPPED_DEFAULT_SECTIONS.length && titles.every((t, i) => t === SHIPPED_DEFAULT_SECTIONS[i]);
+  const threaded = own ? wires : chainInOrder(nodes, wires, titles);
+  if (threaded !== wires) {
+    wires = threaded;
+    changed = true;
+  }
+  if (changed) {
     // One row, one column per step, the layout the template itself has.
     const at = arrange(nodes, wires, NODE_W, NODE_H);
     nodes = nodes.map((n) => {
@@ -1433,6 +1446,148 @@ export function freshGraphFor(s: State, imageId: string): { nodes: NodeCard[]; w
   return { nodes: freshNodesFor(s, imageId), wires: structuredClone(defaultGraphOf(s).wires) };
 }
 
+/** The ids on the picture's main chain, Source to Output: the walk back
+ * from Output along each node's picture feed. */
+export function mainChainIds(nodes: NodeCard[], wires: Wire[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let at: string | undefined = nodes.find((n) => n.type === "heeler.output")?.id;
+  while (at && !seen.has(at)) {
+    seen.add(at);
+    out.push(at);
+    at = chainFeed(wires, at)?.from;
+  }
+  return out.reverse();
+}
+
+/** The section a node belongs to, of the ones a Default Graph lists. */
+function sectionOfNode(id: string): string | null {
+  for (const [title, piece] of Object.entries(BASE_PIECES)) if (piece.id === id) return title;
+  for (const [title, pieces] of Object.entries(CATEGORY_PIECES)) if (pieces.some((p) => p.id === id)) return title;
+  for (const [title, ids] of Object.entries(HOSTED_PIECES)) if (ids.includes(id)) return title;
+  for (const [title, recipe] of Object.entries(SECTION_RECIPES)) if (id.startsWith(RECIPE_PREFIX[recipe as Recipe])) return title;
+  return null;
+}
+
+/** The order the chain's own seats run the sections in (CHAIN_ORDER),
+ * which is where Add puts a section on a photograph.
+ * A recipe sits at its own slot: Noise Reduction at the chain's noise
+ * seat, Sky Rescue over the finished picture. */
+let NATURAL_ORDER: string[] | null = null;
+function naturalSectionOrder(): string[] {
+  if (NATURAL_ORDER) return NATURAL_ORDER;
+  const seat = new Map<string, number>();
+  CHAIN_ORDER.forEach((id, i) => {
+    const title = sectionOfNode(id);
+    if (title && !seat.has(title)) seat.set(title, i);
+  });
+  seat.set("Noise Reduction", CHAIN_ORDER.indexOf("denoise") + 0.5);
+  seat.set("Sky Rescue", CHAIN_ORDER.indexOf("art") - 0.5);
+  const titles = [...DEFAULT_LISTABLE()];
+  NATURAL_ORDER = titles.sort((a, b) => (seat.get(a) ?? 1e6) - (seat.get(b) ?? 1e6));
+  return NATURAL_ORDER;
+}
+
+/** The sections that work on the finished picture: the ones Heeler's
+ * own order runs after the tone profile. */
+export function finishedSections(): Set<string> {
+  const profile = CHAIN_ORDER.indexOf("profile");
+  const out = new Set<string>(["Sky Rescue"]);
+  for (const [title, pieces] of Object.entries(CATEGORY_PIECES)) {
+    if (pieces.some((p) => CHAIN_ORDER.indexOf(p.id) > profile)) out.add(title);
+  }
+  return out;
+}
+
+/** The sections that read the Depth Map's plane by wire: the map runs
+ * ahead of them wherever the rows are put, or the graph would loop. */
+const DEPTH_READERS = ["Depth Lighting", "Fog", "Depth of Field"];
+
+/** The Default Graph's list as it is kept: titles Heeler lists, once
+ * each, in the order given, with the Depth Map ahead of the sections
+ * that read it when it is on the list with them. */
+export function orderedDefaultSections(list: readonly unknown[]): string[] {
+  const known = DEFAULT_LISTABLE();
+  const out = list.filter((t, i, a): t is string => typeof t === "string" && known.has(t) && a.indexOf(t) === i);
+  const map = out.indexOf("Depth Map");
+  const readers = DEPTH_READERS.map((t) => out.indexOf(t)).filter((i) => i >= 0);
+  if (map >= 0 && readers.length > 0 && map > Math.min(...readers)) {
+    out.splice(map, 1);
+    out.splice(Math.min(...readers), 0, "Depth Map");
+  }
+  return out;
+}
+
+/** The chain's wires with its sections run in the order given, each
+ * section's nodes kept together. The tone profile sits just ahead of
+ * the first section that works on the finished picture (Levels, Curves,
+ * Print, Sky Rescue), so those always read the picture as shown; with
+ * none of them, it is last. Only the picture's own feed from step to
+ * step is moved: a section's inside, its masks and the depth plane's
+ * wires stay as they were built. The same wires come back when the
+ * chain already runs in that order, and when the new order would not
+ * hold together. */
+function chainInOrder(nodes: NodeCard[], wires: Wire[], titles: string[]): Wire[] {
+  const chain = mainChainIds(nodes, wires);
+  if (chain.length < 3) return wires;
+  const owner = new Map(chain.map((id) => [id, sectionOfNode(id)]));
+  const finished = finishedSections();
+  const profile = chain.find((id) => nodes.find((n) => n.id === id)?.type === "heeler.tone_profile");
+  const firstOwned = chain.findIndex((id) => owner.get(id) !== null || id === profile);
+  if (firstOwned < 1) return wires;
+  const head = chain.slice(0, firstOwned);
+  const tail = chain.slice(firstOwned).filter((id) => owner.get(id) === null && id !== profile);
+  const middle: string[] = [];
+  let placed = !profile;
+  // A section the list does not name came with another (the Depth Map
+  // a reader brings): it runs first, in Heeler's own order, so what
+  // reads it finds it upstream.
+  const natural = naturalSectionOrder();
+  const came = chain.map((id) => owner.get(id)).filter((t): t is string => !!t && !titles.includes(t)).sort((a, b) => natural.indexOf(a) - natural.indexOf(b));
+  const named = [...came, ...titles];
+  for (const title of named.filter((t, i, a) => a.indexOf(t) === i)) {
+    const ids = chain.filter((id) => owner.get(id) === title);
+    if (ids.length === 0) continue;
+    if (!placed && finished.has(title)) {
+      middle.push(profile!);
+      placed = true;
+    }
+    middle.push(...ids);
+  }
+  if (!placed) middle.push(profile!);
+  const next = [...head, ...middle, ...tail];
+  if (next.length !== chain.length || next.every((id, i) => id === chain[i])) return wires;
+  const before = new Map(chain.map((id, i) => [id, chain[i - 1]]));
+  const after = new Map(next.map((id, i) => [id, next[i - 1]]));
+  // Each step's picture feed, and the feed of anything else in its
+  // section that read the same step (a recipe's branches), moves to
+  // the step now ahead of it.
+  const onChain = new Set(chain);
+  const out = wires.map((w) => {
+    if (w.kind === "mask" || w.fromPort) return w;
+    let step: string | undefined;
+    if (onChain.has(w.to)) {
+      if (chainFeed(wires, w.to) === w) step = w.to;
+    } else {
+      const title = sectionOfNode(w.to);
+      step = title ? chain.find((id) => owner.get(id) === title && before.get(id) === w.from) : undefined;
+    }
+    if (!step || before.get(step) !== w.from || after.get(step) === w.from) return w;
+    return { ...w, from: after.get(step)! };
+  });
+  // It must walk as asked, and nothing may read a step that now runs
+  // after it.
+  const walked = mainChainIds(nodes, out);
+  if (walked.length !== next.length || walked.some((id, i) => id !== next[i])) return wires;
+  const seat = new Map(next.map((id, i) => [id, i]));
+  for (const w of out) {
+    const from = seat.get(w.from);
+    const to = seat.get(w.to);
+    if (from !== undefined && to !== undefined && from >= to) return wires;
+  }
+  return out;
+}
+
 /** A value with its keys in one order, whatever order it was written
  * in: a graph read back from disk does not keep the order it was saved
  * with. */
@@ -1469,16 +1624,18 @@ export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[]
   const want = new Set(s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS);
   const probe = { nodes, activeLayer: null } as State;
   const held = [...DEFAULT_LISTABLE()].filter((title) => sectionHeld(probe, title));
-  if (held.length === want.size && held.every((title) => want.has(title))) return null;
+  // The sections it runs, in the order its chain runs them.
+  const ran = (ns: NodeCard[], ws: Wire[]) => mainChainIds(ns, ws).map((id) => sectionOfNode(id)).filter((t, i, a): t is string => !!t && a.indexOf(t) === i);
+  const order = ran(nodes, wires);
+  const target = freshGraphFor(s, imageId);
+  const wanted = ran(target.nodes, target.wires);
+  if (held.length === want.size && held.every((title) => want.has(title)) && order.length === wanted.length && order.every((t, i) => t === wanted[i])) return null;
   // The catalog's word that a photograph is unedited is not taken alone:
-  // the graph must be what its own sections are born as, setting for
-  // setting, or it is someone's work and stays.
-  const order = s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS;
-  const list = [...order.filter((t) => held.includes(t)), ...held.filter((t) => !order.includes(t))];
-  const born = freshGraphFor({ ...s, prefs: { ...s.prefs, defaultSections: list } }, imageId);
+  // the graph must be what its own sections are born as, in the order
+  // it runs them, setting for setting, or it is someone's work and stays.
+  const born = freshGraphFor({ ...s, prefs: { ...s.prefs, defaultSections: order } }, imageId);
   const currentShape = graphShape(nodes, wires);
   if (graphShape(born.nodes, born.wires) !== currentShape) return null;
-  const target = freshGraphFor(s, imageId);
   if (graphShape(target.nodes, target.wires) === currentShape) return null;
   return target;
 }
@@ -2026,9 +2183,18 @@ export function spliceIn(wires: Wire[], id: string, order = CHAIN_ORDER): Wire[]
   // has a picture feed to take over: one wired into the graph but
   // hanging loose (a Depth Map left feedless by a load that dropped its
   // neighbor) is no anchor, and the seat falls through to the next.
-  const next = order
+  const later = order
     .slice(at + 1)
-    .find((c) => have.has(c) && wires.some((w) => w.to === c && w.kind !== "mask"));
+    .filter((c) => have.has(c) && wires.some((w) => w.to === c && w.kind !== "mask"));
+  // Of the nodes whose seats are downstream, the one the chain reaches
+  // first: in a chain that runs in Heeler's own order that is the next
+  // seat, and in one the Default Graph's list has put in another order
+  // it keeps a node ahead of everything its seat is ahead of (a crop
+  // still lands before Exposure and Color, whichever runs first).
+  const walk: string[] = [];
+  for (let id: string | undefined = order[order.length - 1]; id && !walk.includes(id); id = chainFeed(wires, id)?.from) walk.push(id);
+  const reached = later.filter((c) => walk.includes(c)).sort((a, b) => walk.indexOf(b) - walk.indexOf(a))[0];
+  const next = reached ?? later[0];
   const feed = next && wires.find((w) => w.to === next && w.kind !== "mask");
   if (!next || !feed) return wires;
   return [
@@ -5319,6 +5485,10 @@ export type Command =
   /** Preferences > Interface > Default Graph: a section joins or leaves
    * what a new photograph starts with. */
   | { type: "toggle_default_section"; title: string }
+  /** Puts a section at place `to` of the Default Graph's list, counted
+   * without it: one already on the list moves, one that is not is
+   * added there. */
+  | { type: "move_default_section"; title: string; to: number }
   /** The Reset beside that list: Heeler's own Default Graph again. */
   | { type: "reset_default_sections" }
   /** link the photographs into one group, or unlink them (group null) */
@@ -20626,10 +20796,21 @@ function reduceInner(s: State, cmd: Command): State {
       const list = s.prefs.defaultSections.includes(cmd.title)
         ? s.prefs.defaultSections.filter((t) => t !== cmd.title)
         : [...s.prefs.defaultSections, cmd.title];
-      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: list } });
+      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: orderedDefaultSections(list) } });
     }
     case "reset_default_sections":
       return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS] } });
+    // A section put at a place in the list: the chain of every new
+    // photograph runs in the list's order. The Depth Map keeps ahead of
+    // the sections that read it, so it may settle a place off where it
+    // was dropped.
+    case "move_default_section": {
+      const rest = s.prefs.defaultSections.filter((t) => t !== cmd.title);
+      const to = Math.max(0, Math.min(rest.length, Math.round(cmd.to)));
+      const list = orderedDefaultSections([...rest.slice(0, to), cmd.title, ...rest.slice(to)]);
+      if (list.length === s.prefs.defaultSections.length && list.every((t, i) => t === s.prefs.defaultSections[i])) return s;
+      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: list } });
+    }
     // Add: the section goes into the graph switched on, and
     // the panel opens it and brings it into view (the flash is the
     // scroll: app.tsx). One undo step, the builder's own.
@@ -21159,7 +21340,7 @@ function reduceInner(s: State, cmd: Command): State {
       // The pinned and hidden sections went with the fixed panel 
       // : a settings file from before still names them, and they
       // are dropped here rather than carried along and written back.
-      const { pinnedSections: _pinned, hiddenSections: _hidden, ...current } = { ...s.prefs, ...cmd.prefs } as Prefs & { pinnedSections?: unknown; hiddenSections?: unknown };
+      const { pinnedSections: _pinned, hiddenSections: _hidden, defaultSectionOrder: _order, ...current } = { ...s.prefs, ...cmd.prefs } as Prefs & { pinnedSections?: unknown; hiddenSections?: unknown; defaultSectionOrder?: unknown };
       const merged: Prefs = current;
       const [lo, hi] = ribbonBounds(merged);
       const previewEdge = clampPreviewEdge(merged.previewEdge);
@@ -21184,7 +21365,7 @@ function reduceInner(s: State, cmd: Command): State {
         // Titles only, once each: the settings file is hand editable.
         // Under their names now (a renamed section keeps its seat).
         defaultSections: Array.isArray(merged.defaultSections)
-          ? merged.defaultSections.map((t) => RENAMED_SECTIONS[t as string] ?? t).filter((t, i, a): t is string => typeof t === "string" && a.indexOf(t) === i)
+          ? orderedDefaultSections(merged.defaultSections.map((t) => RENAMED_SECTIONS[t as string] ?? t))
           : [...DEFAULT_PREFS.defaultSections],
         cropRatios: savedCropRatios(merged.cropRatios),
         cropStayInside: typeof merged.cropStayInside === "boolean" ? merged.cropStayInside : true,
