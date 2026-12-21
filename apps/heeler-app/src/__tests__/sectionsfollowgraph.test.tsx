@@ -627,9 +627,11 @@ describe("the Default Graph", () => {
     expect(ran(s)).toEqual(["src", "curves", "profile", "exposure", "stdcolor", "output"]);
     // The row is not a section to take out.
     expect(run(s, { type: "toggle_default_section", title: "Tone Profile" })).toBe(s);
-    // A section put in goes last; while the profile's row is last, ahead of it, unless it reads the finished picture.
+    // A section put in goes to its own side of the profile's row: last above it, or last of all when it reads the finished picture.
     const grown = run(initialState(), { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Levels" }, { type: "toggle_default_section", title: "Fog" });
-    expect(grown.prefs.defaultSections).toEqual(["Exposure", "Color", "Grain", "Tone Profile", "Levels", "Fog"]);
+    expect(grown.prefs.defaultSections).toEqual(["Exposure", "Color", "Grain", "Fog", "Tone Profile", "Levels"]);
+    const mid = run(initialState(), { type: "move_default_section", title: "Tone Profile", to: 0 }, { type: "toggle_default_section", title: "Grain" }, { type: "toggle_default_section", title: "Curves" });
+    expect(mid.prefs.defaultSections).toEqual(["Grain", "Tone Profile", "Exposure", "Color", "Curves"]);
     // A list kept before the row existed gets it where the profile ran then.
     const old = (list: string[]) => run(initialState(), { type: "set_prefs", prefs: { defaultSections: list } }).prefs.defaultSections;
     expect(old(["Exposure", "Curves", "Color"])).toEqual(["Exposure", "Tone Profile", "Curves", "Color"]);
@@ -733,6 +735,33 @@ describe("the Default Graph", () => {
     expect(screen.queryByTestId("prefs-default-remove-tone-profile")).toBeNull();
     expect(screen.queryByTestId("prefs-default-fold-tone-profile")).toBeNull();
     expect(screen.getByTestId("prefs-default-tone-profile").textContent).toContain("Always included");
+    // Nothing is on the unusual side of it yet, and nothing says so.
+    expect(screen.queryByTestId("prefs-default-graph-warning")).toBeNull();
+    expect(screen.queryByTestId("prefs-default-off-recolor")).toBeNull();
+    // A section made for the scene's light put below it is marked, and named under the columns.
+    fireEvent.click(screen.getByTestId("prefs-default-down-recolor"));
+    expect(col("prefs-default-in")).toEqual(["Exposure", "Color", "Tone Profile", "Recolor"]);
+    expect(screen.getByTestId("prefs-default-off-recolor").textContent).toBe("Usually above Tone Profile");
+    expect(screen.getByTestId("prefs-default-graph-warning").textContent).toContain("Recolor is on the unusual side of the Tone Profile");
+    // One made for the finished picture is marked above it, and not below it.
+    fireEvent.click(screen.getByTestId("prefs-default-add-curves"));
+    expect(screen.queryByTestId("prefs-default-off-curves")).toBeNull();
+    fireEvent.click(screen.getByTestId("prefs-default-up-tone-profile"));
+    fireEvent.click(screen.getByTestId("prefs-default-up-tone-profile"));
+    fireEvent.click(screen.getByTestId("prefs-default-up-curves"));
+    fireEvent.click(screen.getByTestId("prefs-default-up-curves"));
+    fireEvent.click(screen.getByTestId("prefs-default-up-curves"));
+    fireEvent.click(screen.getByTestId("prefs-default-up-curves"));
+    expect(col("prefs-default-in")).toEqual(["Curves", "Tone Profile", "Exposure", "Color", "Recolor"]);
+    expect(screen.getByTestId("prefs-default-off-curves").textContent).toBe("Usually below Tone Profile");
+    expect(screen.getByTestId("prefs-default-graph-warning").textContent).toContain("Curves, Exposure, Color and Recolor are on the unusual side");
+    // Put back as they were.
+    fireEvent.click(screen.getByTestId("prefs-default-remove-curves"));
+    fireEvent.click(screen.getByTestId("prefs-default-down-tone-profile"));
+    fireEvent.click(screen.getByTestId("prefs-default-down-tone-profile"));
+    fireEvent.click(screen.getByTestId("prefs-default-down-tone-profile"));
+    expect(col("prefs-default-in")).toEqual(["Exposure", "Color", "Recolor", "Tone Profile"]);
+    expect(screen.queryByTestId("prefs-default-graph-warning")).toBeNull();
     fireEvent.click(screen.getByTestId("prefs-default-up-recolor"));
     expect(col("prefs-default-in")).toEqual(["Exposure", "Recolor", "Color", "Tone Profile"]);
     fireEvent.click(screen.getByTestId("prefs-default-down-exposure"));

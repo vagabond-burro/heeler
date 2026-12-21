@@ -6,7 +6,7 @@ import { SECTIONS } from "./simpledata";
 import { SHIPPED_DEFAULT_SECTIONS, TONE_PROFILE_ROW } from "../recipes";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, State } from "../state";
-import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace } from "../state";
+import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace, finishedSections } from "../state";
 import { BACKUP_CADENCES, RAW_SHARPENING, tetherShown, DEFAULT_PREFS, MASK_OVERLAY_COLORS, clampMaskOverlayOpacity, SHAPE_LINE_WIDTH_RANGE, clampAutosaveDelay, clampGesturePreviewEdge, clampGrainStep, clampPreviewEdge, clampShapeLineWidth, clampTetherPoll, clampThumbnailEdge, clampViewerRotationStep, clampViewerZoomRate, ribbonBounds, clampDepthSetting, DEPTH_SIZES, DA3_DEPTH_SIZES, DEPTH_MODELS, depthSizesFor, isDepthModelId, snapDepthSize } from "../state";
 import {
   catalogUpgradeAlwaysBackup,
@@ -102,7 +102,10 @@ function categoryLabel(category: Category): string {
  * dragged across; one on the left moves by its arrows or its handle.
  * Source is not offered: a photograph is its source, and it is first.
  * The tone profile has a row on the left that moves like the others
- * and cannot leave: where it sits is where the profile runs.
+ * and cannot leave: where it sits is where the profile runs. A section
+ * on the side of it Heeler would not put it (Exposure below it, Curves
+ * above it) says so on its row, and a line under the columns names
+ * them: the order is the user's to set, and they are told what it does.
  * Reset puts Heeler's own back: Exposure, Color, Tone Profile. */
 function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D }) {
   const listed = SECTIONS.filter((sec) => !sec.hideToggle).map((sec) => sec.title);
@@ -110,6 +113,18 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
   const rest = listed.filter((t) => !chosen.includes(t)).sort((x, y) => x.localeCompare(y));
   const shipped = chosen.length === SHIPPED_DEFAULT_SECTIONS.length && SHIPPED_DEFAULT_SECTIONS.every((t, i) => chosen[i] === t) && (state.prefs.defaultSectionsFolded ?? []).length === 0;
   const slug = (title: string) => title.toLowerCase().replace(/[^a-z]+/g, "-");
+  // Which side of the Tone Profile a section is made for: the four that
+  // work on the finished picture go below it, every other above.
+  const finished = finishedSections();
+  const profileAt = chosen.indexOf(TONE_PROFILE_ROW);
+  const offSide = (title: string): "above" | "below" | null => {
+    const i = chosen.indexOf(title);
+    if (title === TONE_PROFILE_ROW || i < 0 || profileAt < 0) return null;
+    if (finished.has(title)) return i < profileAt ? "below" : null;
+    return i > profileAt ? "above" : null;
+  };
+  const off = chosen.filter((t) => offSide(t) !== null);
+  const names = (list: string[]) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
   const inBox = useRef<HTMLDivElement>(null);
   const outBox = useRef<HTMLDivElement>(null);
   // The section being dragged, and where it would land: a place in the
@@ -217,7 +232,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                 key={title}
                 data-row={title}
                 data-testid={`prefs-default-${slug(title)}`}
-                style={{ ...rowStyle(i, title), color: "var(--text-body)", boxShadow: mark === "above" ? "inset 0 2px 0 var(--accent)" : mark === "below" ? "inset 0 -2px 0 var(--accent)" : undefined }}
+                style={{ ...rowStyle(i, title), color: "var(--text-body)", ...(title === TONE_PROFILE_ROW ? { borderLeft: "2px solid var(--accent)", paddingLeft: 2 } : {}), boxShadow: mark === "above" ? "inset 0 2px 0 var(--accent)" : mark === "below" ? "inset 0 -2px 0 var(--accent)" : undefined }}
               >
                 {handle(title)}
                 {/* The hint rides the wrapper: a disabled button takes no hover. */}
@@ -231,7 +246,18 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                     <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M2 3.5l3 3 3-3" /></svg>
                   </button>
                 </span>
-                <span style={{ flex: 1, marginLeft: 2, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
+                <span style={{ flex: 1, marginLeft: 2, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</span>
+                {offSide(title) && (
+                  <span
+                    data-testid={`prefs-default-off-${slug(title)}`}
+                    data-hint={offSide(title) === "above" ? `${title} is below the Tone Profile, so it works on the finished picture, where its controls respond differently and highlights clip sooner. Heeler runs it above the Tone Profile` : `${title} is above the Tone Profile, so it works on the scene's light before toning. It is made for the finished picture: Heeler runs it below the Tone Profile`}
+                    style={{ fontSize: 11, lineHeight: 1.25, color: "var(--warn)" }}
+                  >
+                    {offSide(title) === "above" ? "Usually above Tone Profile" : "Usually below Tone Profile"}
+                  </span>
+                )}
+                </span>
                 {title === TONE_PROFILE_ROW && <span data-hint="Every graph has the tone profile. Sections above it work on the scene's light; sections below it work on the finished picture" style={{ fontSize: 11, color: "var(--text-faint)", padding: "0 6px" }}>Always included</span>}
                 {title !== TONE_PROFILE_ROW && (() => {
                   const folded = (state.prefs.defaultSectionsFolded ?? []).includes(title);
@@ -286,7 +312,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
                 type="button"
                 data-testid={`prefs-default-add-${slug(title)}`}
                 aria-label={`Put ${title} in the Default Graph`}
-                data-hint={`Put ${title} in: every new photograph starts with it`}
+                data-hint={finished.has(title) ? `Put ${title} in: every new photograph starts with it. It goes last, below the Tone Profile, where it works on the finished picture` : `Put ${title} in: every new photograph starts with it. It goes just above the Tone Profile, after the sections already there`}
                 style={icon}
                 onClick={() => dispatch({ type: "toggle_default_section", title })}
               >
@@ -298,8 +324,13 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
           ))}
         </div>
       </div>
+      {off.length > 0 && (
+        <div data-testid="prefs-default-graph-warning" role="status" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--warn)", marginTop: 10 }}>
+          {names(off)} {off.length === 1 ? "is" : "are"} on the unusual side of the Tone Profile. That is allowed, and a new photograph will be built this way, but {off.length === 1 ? "it" : "they"} will respond differently than in Heeler's own order.
+        </div>
+      )}
       <div data-testid="prefs-default-graph-note" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", marginTop: 10 }}>
-        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The Tone Profile row is where the tone profile runs: sections above it work on the scene's light, sections below it on the finished picture, which is what Levels, Curves, Print and Sky Rescue are made for. Depth Map stays above the sections that read it. Heeler's own default, Exposure, Color, Tone Profile, keeps the graph it has always had. Expanded or Collapsed is how a section starts in an unedited photograph's panel; once you edit a photograph, its folds are yours.
+        The left column, top to bottom, is the order a new photograph's graph runs its sections in and the order Adjustments lists them. The Tone Profile row is where the tone profile turns the scene's light into the finished picture. Keep Levels, Curves, Print and Sky Rescue below it and every other section above it, unless you mean otherwise; a row on the unusual side is marked. Depth Map stays above the sections that read it. Heeler's own default, Exposure, Color, Tone Profile, keeps the graph it has always had. Expanded or Collapsed is how a section starts in an unedited photograph's panel; once you edit a photograph, its folds are yours.
       </div>
       {/* The hint rides the wrapper: a disabled button takes no hover,
           and Reset is disabled while the list is Heeler's own. */}

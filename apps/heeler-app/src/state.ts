@@ -20836,15 +20836,15 @@ function reduceInner(s: State, cmd: Command): State {
     case "set_console_window":
       return s.consoleWindowOpen === cmd.open ? s : { ...s, consoleWindowOpen: cmd.open };
     // The Default Graph's list rides the preferences, in the order the
-    // sections were added to it. A section put on it goes last; while
-    // the tone profile's row is last, it goes just ahead of that row,
-    // unless it works on the finished picture (Levels, Curves, Print,
-    // Sky Rescue). The tone profile's own row stays.
+    // sections were added to it. A section put on it goes to the side
+    // of the tone profile's row it is made for: last of the rows above
+    // it, or, when it works on the finished picture (Levels, Curves,
+    // Print, Sky Rescue), last of all. The tone profile's own row stays.
     case "toggle_default_section": {
       if (cmd.title === TONE_PROFILE_ROW) return s;
       const had = orderedDefaultSections(s.prefs.defaultSections);
       const profile = had.indexOf(TONE_PROFILE_ROW);
-      const at = profile === had.length - 1 && !finishedSections().has(cmd.title) ? profile : had.length;
+      const at = finishedSections().has(cmd.title) ? had.length : profile;
       const list = had.includes(cmd.title)
         ? had.filter((t) => t !== cmd.title)
         : [...had.slice(0, at), cmd.title, ...had.slice(at)];
