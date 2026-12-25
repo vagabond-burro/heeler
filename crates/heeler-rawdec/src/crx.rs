@@ -284,7 +284,7 @@ fn decode_lines(data: &[u8], width: usize, height: usize, mode: Mode, mut line: 
                 } else if c <= a.min(b) {
                     a.max(b)
                 } else {
-                    a + b - c
+                    a.wrapping_add(b).wrapping_sub(c)
                 };
                 interrupted = false;
             }
@@ -296,7 +296,7 @@ fn decode_lines(data: &[u8], width: usize, height: usize, mode: Mode, mut line: 
             } else {
                 error(s)
             };
-            cur[x + 1] = predicted + e;
+            cur[x + 1] = predicted.wrapping_add(e);
             if high {
                 k = next_k(k, s);
                 if !first && x + 1 < width && ring[(x + 1) % width] > k + 1 {
@@ -304,7 +304,7 @@ fn decode_lines(data: &[u8], width: usize, height: usize, mode: Mode, mut line: 
                 }
                 ring[x] = k;
             } else {
-                let n = if first || x + 1 >= width { s } else { (s + 2 * (prev[x + 2] - prev[x + 1]).unsigned_abs()) >> 1 };
+                let n = if first || x + 1 >= width { s } else { s.wrapping_add(prev[x + 2].wrapping_sub(prev[x + 1]).unsigned_abs().wrapping_mul(2)) >> 1 };
                 k = next_k(k, n);
             }
             if k > 31 {

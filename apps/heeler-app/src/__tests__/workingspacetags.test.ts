@@ -32,23 +32,34 @@ function bench(space?: string): State {
   };
 }
 
+/** Sources of these spaces, the first the picture's, the rest wired in
+ * beside it. */
 function mixedBench(order: string[]): State {
   const s = bench();
+  const beside = order.slice(1).map((_, i) => ({ from: `src${i + 1}`, to: "soft", toPort: "mask" as const, kind: "mask" as const }));
   const sources = order.map((space, i) => {
     const src = card("heeler.image_source", i === 0 ? "src" : `src${i}`, 0, i * 150);
     return { ...src, textParams: { ...src.textParams, working_space: space } };
   });
-  return { ...s, nodes: [...sources, ...s.nodes.filter((n) => n.type !== "heeler.image_source")] };
+  return { ...s, nodes: [...sources, ...s.nodes.filter((n) => n.type !== "heeler.image_source")], wires: [...s.wires, ...beside] };
 }
 
+const spaceOf = (s: State) => workingSpaceOf(s.nodes, s.wires);
+
 describe("the working space a look was made in", () => {
-  it("reads every Source, Rec. 709 when none names Rec. 2020", () => {
-    expect(workingSpaceOf(bench().nodes)).toBe("rec709");
-    expect(workingSpaceOf(bench("rec709").nodes)).toBe("rec709");
-    expect(workingSpaceOf(bench("rec2020").nodes)).toBe("rec2020");
-    expect(workingSpaceOf(mixedBench(["rec709", "rec2020"]).nodes)).toBe("rec2020");
-    expect(workingSpaceOf(mixedBench(["rec2020", "rec709"]).nodes)).toBe("rec2020");
-    expect(workingSpaceOf(mixedBench(["rec709", "rec709"]).nodes)).toBe("rec709");
+  it("reads the Sources wired in, Rec. 709 when none of them names Rec. 2020", () => {
+    expect(spaceOf(bench())).toBe("rec709");
+    expect(spaceOf(bench("rec709"))).toBe("rec709");
+    expect(spaceOf(bench("rec2020"))).toBe("rec2020");
+    expect(spaceOf(mixedBench(["rec709", "rec2020"]))).toBe("rec2020");
+    // One lying unwired, or switched off, does not choose; with none
+    // wired, any of them does.
+    const mixed = mixedBench(["rec709", "rec2020"]);
+    expect(workingSpaceOf(mixed.nodes, bench().wires)).toBe("rec709");
+    expect(workingSpaceOf(mixed.nodes.map((n) => (n.id === "src1" ? { ...n, enabled: false } : n)), mixed.wires)).toBe("rec709");
+    expect(workingSpaceOf(mixed.nodes, [])).toBe("rec2020");
+    expect(spaceOf(mixedBench(["rec2020", "rec709"]))).toBe("rec2020");
+    expect(spaceOf(mixedBench(["rec709", "rec709"]))).toBe("rec709");
   });
 
   it("says so only when the spaces differ", () => {
@@ -72,16 +83,16 @@ describe("a preset's tag", () => {
   it("never changes the photograph's space when applied", () => {
     const wide = capturePreset(bench("rec2020"), "Wide");
     const applied = run(bench(), { type: "apply_preset", preset: wide });
-    expect(workingSpaceOf(applied.nodes)).toBe("rec709");
+    expect(workingSpaceOf(applied.nodes, applied.wires)).toBe("rec709");
     const back = run(bench("rec2020"), { type: "apply_preset", preset: capturePreset(bench(), "Narrow") });
-    expect(workingSpaceOf(back.nodes)).toBe("rec2020");
+    expect(workingSpaceOf(back.nodes, back.wires)).toBe("rec2020");
   });
 
   it("keeps a mixed-Source photograph wide through an apply in either order", () => {
     const narrow = capturePreset(bench(), "Narrow");
     for (const order of [["rec709", "rec2020"], ["rec2020", "rec709"]]) {
       const applied = run(mixedBench(order), { type: "apply_preset", preset: narrow });
-      expect(workingSpaceOf(applied.nodes)).toBe("rec2020");
+      expect(workingSpaceOf(applied.nodes, applied.wires)).toBe("rec2020");
     }
   });
 });
@@ -116,7 +127,7 @@ describe("a recipe's tag", () => {
     const wide = saved("rec2020");
     const s = run(bench(), { type: "add_recipe", recipe: wide, x: 0, y: 300, id: "drop" });
     expect(s.nodes.some((n) => n.id === "drop")).toBe(true);
-    expect(workingSpaceOf(s.nodes)).toBe("rec709");
+    expect(workingSpaceOf(s.nodes, s.wires)).toBe("rec709");
     expect(s.notice?.text).toMatch(/^"Mine" was made in Rec\. 2020 and applied in this photograph's Rec\. 709/);
     expect(run(bench("rec2020"), { type: "add_recipe", recipe: wide, x: 0, y: 300, id: "drop" }).notice).toBeNull();
     // A built-in was made in Rec. 709.

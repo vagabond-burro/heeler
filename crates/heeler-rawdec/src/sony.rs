@@ -174,7 +174,9 @@ pub fn block(b: &[u8], out: &mut [u16; 16]) {
         } else if i == imin {
             min
         } else {
-            let d = ((v >> bit) & 0x7f) as u32;
+            // A block of one place for both its ends (a damaged file's)
+            // runs out of bits for its last sample.
+            let d = (v.checked_shr(bit).unwrap_or(0) & 0x7f) as u32;
             bit += 7;
             ((d << sh) + min).min(0x7ff)
         } as u16;
@@ -325,13 +327,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         // An M or S size's is set below.
         .or(ycc.then_some(0.0))
         .ok_or(Error::Unsupported("no white level"))?;
-    // A file whose IFD0 orientation is no orientation at all (some Canon
-    // firmware writes 0) states the camera's way up only in maker notes
-    // laid out model by model; it stays LibRaw's, which reads them.
-    let orientation = uint(ifd0, 274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(uint(ifd0, 274));
     let orientation = orientation as u16;
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
@@ -448,10 +444,7 @@ fn a100(bytes: &[u8], t: &Tiff, ifd0: &crate::tiff::Ifd) -> Option<Result<Dng, E
         let wb = wbg().filter(|w| w.iter().all(|&v| v > 0.0)).ok_or(Error::Unsupported("no stated white balance"))?;
         let geometry = crate::geometry::GEOMETRY.iter().find(|g| g.make == make && g.model == model).ok_or(Error::Unsupported("a camera and frame size without geometry"))?;
         let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
-        let orientation = ifd0.get(274).and_then(|e| t.uint(&e)).unwrap_or(1);
-        if !(1..=8).contains(&orientation) {
-            return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-        }
+        let orientation = crate::tiff::orientation(ifd0.get(274).and_then(|e| t.uint(&e)));
         let (width, height) = (geometry.raw.0 as usize, geometry.raw.1 as usize);
         let (top, left) = (geometry.top as usize, geometry.left as usize);
         let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());

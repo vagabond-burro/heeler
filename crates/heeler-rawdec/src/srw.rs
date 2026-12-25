@@ -127,10 +127,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         (_, b @ (12 | 14)) => ((1u32 << b) - 1) as f64,
         _ => return Err(Error::Unsupported("no white level")),
     };
-    let orientation = uint(ifd0, 274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(uint(ifd0, 274));
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
     let (top, left) = (geometry.top as usize, geometry.left as usize);

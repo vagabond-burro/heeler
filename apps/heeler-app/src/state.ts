@@ -1635,16 +1635,16 @@ const DEFAULT_LISTABLE = () => new Set([...Object.keys(BASE_PIECES), ...Object.k
  * changes; the caller has seen that the catalog calls the photograph
  * unedited. */
 export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[], wires: Wire[]): { nodes: NodeCard[]; wires: Wire[] } | null {
-  const want = new Set((s.prefs.defaultSections ?? SHIPPED_DEFAULT_SECTIONS).filter((t) => t !== TONE_PROFILE_ROW));
-  const probe = { nodes, activeLayer: null } as State;
-  const held = [...DEFAULT_LISTABLE()].filter((title) => sectionHeld(probe, title));
+  const holds = (ns: NodeCard[]) => [...DEFAULT_LISTABLE()].filter((title) => sectionHeld({ nodes: ns, activeLayer: null } as State, title)).join("\n");
   // The sections it runs, in the order its chain runs them, the tone
   // profile among them.
   const ran = (ns: NodeCard[], ws: Wire[]) => mainChainIds(ns, ws).map((id) => sectionOfNode(id) ?? (ns.find((n) => n.id === id)?.type === "heeler.tone_profile" ? TONE_PROFILE_ROW : null)).filter((t, i, a): t is string => !!t && a.indexOf(t) === i);
   const order = ran(nodes, wires);
   const target = freshGraphFor(s, imageId);
   const wanted = ran(target.nodes, target.wires);
-  if (held.length === want.size && held.every((title) => want.has(title)) && order.length === wanted.length && order.every((t, i) => t === wanted[i])) return null;
+  // Held against what the new graph holds, not the list alone: a section
+  // that reads depth brings a Depth Map the list does not name.
+  if (holds(nodes) === holds(target.nodes) && order.length === wanted.length && order.every((t, i) => t === wanted[i])) return null;
   // The catalog's word that a photograph is unedited is not taken alone:
   // the graph must hold the nodes its own sections are born with and no
   // others, each section's node setting for setting as born, or it is
@@ -8122,14 +8122,22 @@ function wireDepthTransitions(before: State, after: State): State {
     dm = nodes.find((n) => n.id === piece.id);
   }
   if (!dm) return after;
+  const map = dm.id;
+  // A Depth Map the Default Graph's list runs late has readers ahead of
+  // it, a layer's mask say, and a wire back to one would loop: the
+  // engine drops it, and the mask is left without its plane until the
+  // photograph is opened again. The map goes to its own seat first, the
+  // place opening the photograph puts it (reseatDepthMap); it passes the
+  // picture through, so nothing else changes.
+  if ([...targets].some((id) => createsCycle(wires, map, id))) wires = reseatDepthMap(nodes, wires);
   const add: Wire[] = [];
   for (const id of targets) {
-    if (!nodes.some((n) => n.id === id)) continue;
+    if (!nodes.some((n) => n.id === id) || createsCycle(wires, map, id)) continue;
     // One wire per depth input, ever.
     if (wires.some((w) => w.to === id && w.toPort === "depth")) continue;
     add.push({ from: dm.id, fromPort: "depth", to: id, toPort: "depth", kind: "mask" });
   }
-  if (add.length === 0 && nodes === after.nodes) return after;
+  if (add.length === 0 && nodes === after.nodes && wires === after.wires) return after;
   return { ...after, nodes, wires: [...wires, ...add] };
 }
 
@@ -11643,9 +11651,14 @@ export interface PresetFile {
 }
 
 /** A photograph's working space as its Sources name it: "rec2020" when
- * any names it, "rec709" when none does, as the engine reads it. */
-export function workingSpaceOf(nodes: NodeCard[]): string {
-  return nodes.some((n) => n.type === "heeler.image_source" && n.textParams?.working_space === "rec2020") ? "rec2020" : "rec709";
+ * any names it, "rec709" when none does, as the engine reads it
+ * (Space::of_graph): of the Sources switched on and wired into the graph,
+ * or of every Source where there is none of those. A Source left lying
+ * unwired does not choose for the picture. */
+export function workingSpaceOf(nodes: NodeCard[], wires: Wire[]): string {
+  const sources = nodes.filter((n) => n.type === "heeler.image_source");
+  const live = sources.filter((n) => n.enabled && wires.some((w) => w.from === n.id));
+  return (live.length > 0 ? live : sources).some((n) => n.textParams?.working_space === "rec2020") ? "rec2020" : "rec709";
 }
 
 const SPACE_LABEL: Record<string, string> = { rec709: "Rec. 709", rec2020: "Rec. 2020" };
@@ -11772,7 +11785,7 @@ export function capturePreset(s: State, name: string): PresetFile {
   });
   const ids = new Set(nodes.map((n) => n.id));
   const wires = chain.filter((w) => ids.has(w.from) && ids.has(w.to));
-  const space = workingSpaceOf(s.nodes);
+  const space = workingSpaceOf(s.nodes, s.wires);
   return { schema: PRESET_SCHEMA, name, nodes: structuredClone(nodes), wires: structuredClone(wires), ...(space !== "rec709" ? { space } : {}) };
 }
 
@@ -13531,6 +13544,8 @@ const QUAD_NO_MIRROR = new Set([
   "restore_takes",
   "switch_take",
   "toggle_default_section",
+  "toggle_default_section_fold",
+  "move_default_section",
   "reset_default_sections",
   "set_prefs",
 ]);
@@ -19383,7 +19398,7 @@ function reduceInner(s: State, cmd: Command): State {
       wires = wires.filter((w) => kept.has(w.from) && kept.has(w.to));
       // The photo's facts: by stable chain id first, by type as the
       // fallback for hand-wired graphs.
-      const photographSpace = workingSpaceOf(s.nodes);
+      const photographSpace = workingSpaceOf(s.nodes, s.wires);
       for (const t of PRESET_PHOTO_TYPES) {
         const target = s.nodes.find((n) => n.type === t);
         if (!target) {
@@ -21530,7 +21545,7 @@ function reduceInner(s: State, cmd: Command): State {
       };
       // The photograph keeps its working space; a recipe made in the
       // other one says so (a built-in was made in Rec. 709).
-      const across = spaceMismatchNotice(`"${cmd.recipe.name}"`, cmd.recipe.space, workingSpaceOf(s.nodes));
+      const across = spaceMismatchNotice(`"${cmd.recipe.name}"`, cmd.recipe.space, workingSpaceOf(s.nodes, s.wires));
       return withUndo({ nodes: [...s.nodes, group], selection: [id], ...(across ? { notice: { text: across, at: Date.now() } } : {}) });
     }
     case "save_recipe": {
@@ -21538,7 +21553,7 @@ function reduceInner(s: State, cmd: Command): State {
       const name = cmd.name.trim();
       if (!savableAsRecipe(g) || !name) return s;
       const made = recipeFromGroup(g!, name, cmd.recipeId ?? `user_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`);
-      const space = workingSpaceOf(s.nodes);
+      const space = workingSpaceOf(s.nodes, s.wires);
       const recipe = space !== "rec709" ? { ...made, space } : made;
       // The list on screen changes now; the file follows (recipeOps,
       // run by the app against the recipes folder, recipefiles.ts).
@@ -21726,6 +21741,9 @@ function reduceInner(s: State, cmd: Command): State {
       };
       return {
         ...s,
+        // The edits stay in the take left behind: undoing them in the new
+        // one does not make the photograph unedited.
+        ...(editedOf(s, img) ? historyEdited(s, img) : {}),
         takes: { ...s.takes, [img]: [...updated, branched] },
         activeTakes: { ...s.activeTakes, [img]: newId },
       };

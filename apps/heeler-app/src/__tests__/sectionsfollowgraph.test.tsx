@@ -12,6 +12,7 @@ import { initialState, NEUTRAL_NODES, NEUTRAL_WIRES } from "../data";
 import { NODE_CATALOG, makeNode } from "../nodes";
 import {
   DEFAULT_PREFS,
+  createsCycle,
   defaultGraphOf,
   defaultGraphRefresh,
   freshGraphFor,
@@ -1130,10 +1131,12 @@ describe("a Develop layer starts with no sections", () => {
       images: raw.images.map((i) => (i.id === a ? { ...i, edited: false } : i)),
     };
     // Edit photo b and stash it, then link a (unedited) and b (edited).
-    const bEdited = run(base, { type: "select_image", id: b }, { type: "set_param", id: "exposure", param: "exposure", value: 1.2 });
+    // Its read settled, or a mirrored change waits instead of landing.
+    const bEdited = run(base, { type: "select_image", id: b }, { type: "graph_settled", id: b }, { type: "set_param", id: "exposure", param: "exposure", value: 1.2 });
     const linked = run(
       bEdited,
       { type: "select_image", id: a },
+      { type: "graph_settled", id: a },
       { type: "set_link_group", ids: [a, b], group: "g1" },
     );
     expect(linked.images.find((i) => i.id === a)!.edited).toBe(false);
@@ -1145,6 +1148,53 @@ describe("a Develop layer starts with no sections", () => {
     expect(changed.nodes.find((n) => n.id === "exposure")).toBeUndefined();
     expect(changed.graphs[b]!.nodes.find((n) => n.id === "exposure")!.params.exposure).toBe(bExposureBefore);
     expect(changed.linkDirty).not.toContain(b);
+
+    // Nor does moving a row, or folding one: the move went on to b as if
+    // it were an edit made on a.
+    for (const cmd of [
+      { type: "move_default_section", title: "Exposure", to: 99 },
+      { type: "move_default_section", title: "Grain", to: 0 },
+      { type: "toggle_default_section_fold", title: "Color" },
+    ] as Command[]) {
+      const moved = run(linked, cmd);
+      if (cmd.type === "move_default_section") expect(moved.wires, JSON.stringify(cmd)).not.toEqual(linked.wires);
+      expect(moved.linkPending, JSON.stringify(cmd)).toEqual(linked.linkPending);
+      expect(moved.graphs[b], JSON.stringify(cmd)).toEqual(linked.graphs[b]);
+      expect(moved.linkDirty, JSON.stringify(cmd)).not.toContain(b);
+    }
+  });
+
+  it("a depth mask ahead of a Depth Map the list runs late is wired without a loop", () => {
+    const s0 = initialState();
+    const id = s0.images.find((i) => !i.edited && i.id !== s0.activeImage)!.id;
+    let s = run(s0, { type: "select_image", id }, { type: "graph_settled", id }, { type: "move_default_section", title: "Depth Map", to: 99 });
+    const before = chain(s);
+    expect(before.indexOf("depthmap")).toBeGreaterThan(before.indexOf("exposure"));
+    s = run(s, { type: "add_layer", maskType: "radial" });
+    const mask = s.nodes.find((n) => n.type === "heeler.radial_mask")!;
+    s = run(s, { type: "set_param", id: mask.id, param: "depth_on", value: 1 });
+    expect(s.wires.filter((w) => w.to === mask.id && w.toPort === "depth")).toEqual([{ from: "depthmap", fromPort: "depth", to: mask.id, toPort: "depth", kind: "mask" }]);
+    // No wire is part of a loop, and every step is still on the chain.
+    for (const w of s.wires) expect(createsCycle(s.wires.filter((x) => x !== w), w.from, w.to), `${w.from}->${w.to}`).toBe(false);
+    expect(chain(s)).toContain("depthmap");
+    expect(chain(s).filter((x) => x !== "depthmap" && before.includes(x))).toEqual(before.filter((x) => x !== "depthmap"));
+  });
+
+  it("a new take of an edited photograph keeps it edited when the edits are undone in it", () => {
+    let s = run(fresh(), { type: "reset_image_edits", id: fresh().activeImage });
+    s = { ...s, undoStack: [], redoStack: [] };
+    s = run(s, { type: "add_section", title: "Curves" }, { type: "new_take" }, { type: "undo" });
+    // Take 1 still holds the Curves.
+    expect(s.takes[s.activeImage][0].nodes.some((n) => n.type === "heeler.curves")).toBe(true);
+    expect(s.images.find((i) => i.id === s.activeImage)!.edited).toBe(true);
+  });
+
+  it("a photograph whose Fog brought its own Depth Map is on the Default Graph, not out of date", () => {
+    const fog = run(initialState(), { type: "toggle_default_section", title: "Fog" });
+    const id = fog.images.find((i) => !i.edited && i.id !== fog.activeImage)!.id;
+    const g = freshGraphFor(fog, id);
+    expect(g.nodes.some((n) => n.type === "heeler.depth_map")).toBe(true);
+    expect(defaultGraphRefresh(fog, id, g.nodes, g.wires)).toBeNull();
   });
 
   it("applying a preset preserves Develop layers even when Exposure is deleted on target or preset", () => {

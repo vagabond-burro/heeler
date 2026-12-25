@@ -1046,8 +1046,9 @@ pub const BASE_SELECTION_PREFIX: &str = "base.";
 /// The frozen selection a pixel mask converted from a saved live
 /// selection renders as its base: a selection mask node with the same
 /// id (its planted raster, a refinement or a bake, is keyed by the id),
-/// the recipe's params, and the render metadata the desktop stamped on
-/// the pixel mask itself (the pixel scale and the 1:1 slice's rects).
+/// the recipe's params, and the render metadata stamped on the pixel mask
+/// itself (the pixel scale, the 1:1 slice's rects and the working space
+/// its picture is in).
 fn frozen_selection(node: &Node) -> Option<Node> {
     let mut params = std::collections::BTreeMap::new();
     for (k, v) in &node.params {
@@ -1059,7 +1060,7 @@ fn frozen_selection(node: &Node) -> Option<Node> {
         return None;
     }
     for (k, v) in &node.params {
-        if k == "px_scale" || k.starts_with("roi_") || k.starts_with("depth_roi_") || [FRAME_W, FRAME_H, FRAME_X0, FRAME_Y0, CANVAS_W, CANVAS_H].contains(&k.as_str()) {
+        if k == "px_scale" || k == crate::WORKING_SPACE_PARAM || k.starts_with("roi_") || k.starts_with("depth_roi_") || [FRAME_W, FRAME_H, FRAME_X0, FRAME_Y0, CANVAS_W, CANVAS_H].contains(&k.as_str()) {
             params.insert(k.clone(), v.clone());
         }
     }
@@ -4231,6 +4232,26 @@ mod pixel_mask_base {
         let worst = want.data.iter().zip(&got.data).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(worst < 1e-6, "the frozen base differs from the selection by {worst}");
         assert!(want.data.iter().any(|v| *v > 0.99) && want.data.iter().any(|v| *v < 0.01));
+    }
+
+    /// A luma range of a Rec. 2020 photograph's own picture: frozen, it
+    /// read the wide numbers as Rec. 709's and covered another part.
+    #[test]
+    fn a_frozen_selection_reads_the_picture_in_its_working_space() {
+        let mut sel = make_node("heeler.selection_mask");
+        set_text(&mut sel, "regions", r#"[{"kind":"range","op":"replace","channel":"luma","lo":0.4,"hi":1.0,"soft":0.02}]"#);
+        set_text(&mut sel, crate::WORKING_SPACE_PARAM, "rec2020");
+        let red = crate::Space::Rec2020.from_rec709([0.8, 0.02, 0.02]);
+        let img = ImageBuf::filled(9, 9, [red[0], red[1], red[2], 1.0]);
+        let want = run_on(&sel, img.clone()).unwrap().as_mask().unwrap().data[40];
+        assert!(want > 0.9, "the selection holds the red: {want}");
+        let mut node = make_node("heeler.brush_mask");
+        for (k, v) in sel.params.iter().filter(|(k, _)| *k != crate::WORKING_SPACE_PARAM) {
+            node.params.insert(format!("{BASE_SELECTION_PREFIX}{k}"), v.clone());
+        }
+        set_text(&mut node, crate::WORKING_SPACE_PARAM, "rec2020");
+        let got = run_on(&node, img).unwrap().as_mask().unwrap().data[40];
+        assert!((got - want).abs() < 1e-6, "{got} against {want}");
     }
 }
 

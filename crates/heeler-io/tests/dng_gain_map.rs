@@ -4,6 +4,8 @@
 //! drop a linear DNG's OpcodeList2, so the gain the file requires was lost.
 //! The shipped app's build only (raw without libraw), whose develop is
 //! heeler-rawdec's: with libraw the reference develop answers instead.
+//! A workspace run builds LibRaw into heeler-raw for its other members
+//! whatever this crate asked for, which only LIBRAW_BUILT can tell.
 //!   cargo test -p heeler-io --features raw --test dng_gain_map
 
 #![cfg(all(feature = "raw", not(feature = "libraw")))]
@@ -51,6 +53,9 @@ fn with_constant_gain(mut bytes: Vec<u8>, width: u32, height: u32, gain: f32) ->
 
 #[test]
 fn a_linear_dngs_gain_map_scales_its_scene_linear_pixels() {
+    if heeler_raw::LIBRAW_BUILT {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let source = ImageBuf::filled(32, 24, [0.1, 0.15, 0.2, 1.0]);
     let bytes = heeler_io::encode_dng(&source, None).unwrap();
@@ -72,6 +77,9 @@ fn a_linear_dngs_gain_map_scales_its_scene_linear_pixels() {
 
 #[test]
 fn a_tiled_linear_dngs_gain_map_reaches_row_streaming_and_matches_wide_space() {
+    if heeler_raw::LIBRAW_BUILT {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let (w, h) = (512usize, 512usize);
     let bytes = heeler_raw::linear_dng::synthetic_dng(w, h, 64, 64, 1, |y, x| {

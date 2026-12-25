@@ -253,10 +253,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
     let ifd0 = t.ifds().into_iter().next().ok_or(Error::Corrupt("the CR3's IFD0"))?;
     let ascii = |tag| ifd0.get(tag).and_then(|e| t.ascii(&e)).unwrap_or_default();
     let (make, model) = (ascii(271), ascii(272));
-    let orientation = ifd0.get(274).and_then(|e| t.uint(&e)).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(ifd0.get(274).and_then(|e| t.uint(&e)));
     // The raw frame is the third track, CRX coded.
     let raw = found.tracks.get(2).filter(|t| t.cmp1.is_some()).ok_or(Error::Unsupported("a CR3 without its raw track"))?;
     let (c, e) = raw.cmp1.unwrap();
@@ -288,6 +285,8 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
     if start.checked_add(size).is_none_or(|e| e > bytes.len()) || header > size {
         return Err(Error::Corrupt("a raw track past the end of the file"));
     }
+    // The subbands of a plane of a tile.
+    let bands = if levels == 0 { 1 } else { 1 + 3 * crate::crx::LEVELS };
     // The tiles' planes' subbands, in the header's order, their data after
     // it: (tile, plane, subband, where, how long, quantizer).
     let across = width.div_ceil(tile_w);
@@ -299,6 +298,8 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
     // The second version's records (0xFF11 to 0xFF13), and each tile's
     // quantizer map: where it is and how long.
     let (mut second, mut maps) = (false, Vec::new());
+    // The next subband of the plane being read.
+    let mut band = 0;
     while at + 12 <= start + header {
         let marker = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
         let len = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
@@ -323,6 +324,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
             }
             0xff02 | 0xff12 => {
                 plane = Some(plane.map_or(0, |p| p + 1));
+                band = 0;
                 plane_words.push(be32(bytes, at + 8).ok_or(Error::Corrupt("a CRX plane record"))? as u32);
             }
             0xff03 | 0xff13 => {
@@ -333,7 +335,9 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
                 if data.checked_add(n).is_none_or(|e| e > start + size) {
                     return Err(Error::Corrupt("CRX data past its track"));
                 }
-                let band = records.iter().filter(|r| (r.0, r.1) == (t, p)).count();
+                if band >= bands {
+                    return Err(Error::Corrupt("a CRX plane of too many subbands"));
+                }
                 // The subband's quantizer: bits 19 to 26 of the word after
                 // its size; in the second version that word's low bits are
                 // the subband's field and the next word its offset
@@ -345,14 +349,14 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
                     (true, None) => return Err(Error::Corrupt("a CRX subband record")),
                 };
                 records.push((t, p, band, data, n, q, offset));
+                band += 1;
                 data += n;
             }
             _ => return Err(Error::Unsupported("a CRX header record not read here")),
         }
         at += 4 + len;
     }
-    let bands = if levels == 0 { 1 } else { 1 + 3 * crate::crx::LEVELS };
-    if records.len() != 4 * across * down * bands || records.iter().any(|r| r.2 >= bands) {
+    if records.len() != 4 * across * down * bands {
         return Err(Error::Corrupt("CRX tiles missing subbands"));
     }
     let coding = if levels == 0 {

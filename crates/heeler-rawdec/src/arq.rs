@@ -130,10 +130,7 @@ pub fn parse(bytes: &[u8]) -> Result<Arq, Error> {
     let black = reals(0x7310).ok_or(Error::Unsupported("no stated black level"))?;
     let wb = reals(0x7313).filter(|w| w.iter().all(|&v| v > 0.0)).ok_or(Error::Unsupported("no stated white balance"))?;
     let white = raw.get(0xc61d).and_then(|e| t.uint(&e)).ok_or(Error::Unsupported("no white level"))?;
-    let orientation = uint(ifd0, 274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(uint(ifd0, 274));
     Ok(Arq {
         make,
         model,

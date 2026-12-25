@@ -25,6 +25,9 @@ mod rust_only;
 #[cfg(not(feature = "libraw"))]
 pub use rust_only::*;
 pub use gpr::is_gpr;
+/// The orientation a camera's maker notes state, for a file whose
+/// directories state none (a Canon EOS 40D's).
+pub use heeler_rawdec::canon::maker_orientation;
 
 /// Whether LibRaw is built in (the libraw feature: the tests and
 /// harnesses, never the shipped app), which then answers for a file the

@@ -158,6 +158,8 @@ pub struct Spec<'a> {
     /// Uncompressed strips in this many bits a sample, packed (10, 12,
     /// 14) or whole (8, 16). Ignored for tiles.
     pub bits: u16,
+    /// 32-bit floats in strips (`bits` 32), each sample over this.
+    pub float: Option<f32>,
     /// Colors of the raw image's first two rows and columns.
     pub cfa: [u8; 4],
     pub orientation: u16,
@@ -186,6 +188,7 @@ impl Default for Spec<'_> {
             height: 48,
             tile: Some((32, 16)),
             bits: 16,
+            float: None,
             cfa: [0, 1, 1, 2],
             orientation: 1,
             active: None,
@@ -251,6 +254,7 @@ pub fn cfa_dng(s: &Spec) -> Vec<u8> {
                         match s.bits {
                             8 => out.push(v as u8),
                             16 => out.extend_from_slice(&(v as u16).to_le_bytes()),
+                            32 => out.extend_from_slice(&(v as f32 / s.float.unwrap_or(1.0)).to_le_bytes()),
                             b => {
                                 acc = acc << b | (v & ((1 << b) - 1));
                                 have += b as u32;
@@ -310,6 +314,9 @@ pub fn cfa_dng(s: &Spec) -> Vec<u8> {
     if s.linear == 1 {
         // A monochrome frame has no three colors to balance or convert.
         e.retain(|x| !matches!(x.0, 50721 | 50722 | 50728 | 50778 | 50779));
+    }
+    if s.float.is_some() {
+        e.push((339, 3, 1, short(&[3])));
     }
     if let Some(t) = &s.linearization {
         e.push((50712, 3, t.len() as u32, short(t)));

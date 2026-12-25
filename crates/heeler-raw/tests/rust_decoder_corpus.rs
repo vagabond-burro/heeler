@@ -109,7 +109,13 @@ fn every_corpus_raw_the_rust_develop_takes_is_libraws_develop() {
     let mut unreadable = Vec::new();
     for (path, name) in files(&root, &["DNG", "CR2", "CR3", "ARW", "NEF", "NRW", "RW2", "RAW", "RWL", "ORF", "ORI", "PEF", "SRW", "MRW", "CRW", "RAF", "3FR", "FFF", "ERF", "MEF", "MOS", "IIQ", "GPR", "SR2", "ARQ", "KDC", "DCR", "TIF", "TIFF", "STI"]) {
         let Ok(bytes) = std::fs::read(&path) else { continue };
-        let Ok(plan) = heeler_rawdec::plan(&bytes, &opts(DevelopOpts::default())) else { continue };
+        let Ok(mut plan) = heeler_rawdec::plan(&bytes, &opts(DevelopOpts::default())) else { continue };
+        // The Canon frames LibRaw takes a column and a row short: held to
+        // it over LibRaw's area.
+        if heeler_rawdec::geometry::libraw_short(&plan.dng.make, &plan.dng.model, (plan.dng.width as u32, plan.dng.height as u32)) {
+            plan.width -= 1;
+            plan.height -= 1;
+        }
         // LibRaw reads a GPR as heeler-raw rewrites it, its tile decoded;
         // the Rust develop reads the file itself.
         let converted = heeler_raw::gpr_as_dng(&bytes).ok().flatten();

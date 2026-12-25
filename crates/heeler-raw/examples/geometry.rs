@@ -180,7 +180,9 @@ fn main() {
             Some(x) => [x[0][0], x[0][1], x[1][0], x[1][1]],
             None => [g(color(0, 0)), g(color(0, 1)), g(color(1, 0)), g(color(1, 1))],
         };
-        let row: Row = (f.top_margin, f.left_margin, f.width, f.height, colors, f.maximum);
+        // The column and row LibRaw leaves off some Canon frames, put back.
+        let more = heeler_rawdec::geometry::libraw_short(&make, &model, (f.raw_width, f.raw_height)) as u32;
+        let row: Row = (f.top_margin, f.left_margin, f.width + more, f.height + more, colors, f.maximum);
         if stated_size(&bytes).is_some_and(|(w, h)| f.width > w || f.height > h) {
             padded.insert((make.clone(), model.clone()));
         }

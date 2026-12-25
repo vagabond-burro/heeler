@@ -252,10 +252,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         _ => black,
     };
     let black = Some(black).filter(|v| v.len() == n * n).ok_or(Error::Unsupported("no stated black level"))?;
-    let orientation = exif(bytes).and_then(|t| t.ifds().into_iter().next().and_then(|i| i.get(274).and_then(|e| t.uint(&e)))).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(exif(bytes).and_then(|t| t.ifds().into_iter().next().and_then(|i| i.get(274).and_then(|e| t.uint(&e)))));
     // LibRaw turns every S2Pro frame a quarter clockwise, whatever its
     // EXIF orientation says.
     let orientation = if model == "FinePixS2Pro" { 6 } else { orientation };

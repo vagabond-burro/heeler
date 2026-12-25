@@ -186,10 +186,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         0 => ((1u32 << bits) - 1) >> shift.unwrap_or(0),
         w => w,
     } as f64;
-    let orientation = uint(274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(uint(274));
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
     let (top, left) = (geometry.top as usize, geometry.left as usize);

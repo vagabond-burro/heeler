@@ -334,6 +334,10 @@ fn knee_low(n: f32, k: f32) -> f32 {
 // p0 = (black, range, 1/gamma, black knee), p1 = (white knee, 0, 0, 0).
 // Display domain in and out, exactly as ops::levels does it.
 fn levels_channel(v: f32) -> f32 {
+    // Untouched, the sample itself, as ops::levels hands it back: a color
+    // outside the working space is below zero in a channel, and the clamp
+    // for the transfer would cut it.
+    if (u.p0.x == 0.0 && u.p0.y == 1.0 && u.p0.z == 1.0 && u.p0.w == 0.0 && u.p1.x == 0.0) { return v; }
     var n = (to_display(max(v, 0.0)) - u.p0.x) / u.p0.y;
     n = knee_low(n, u.p0.w);
     // Headroom rides through the white knee, as ops::levels does it;
@@ -1246,6 +1250,18 @@ mod tests {
                 assert!((a - b).abs() < 2e-4, "HDR Levels differs: {a} vs {b}, white knee {soft}");
             }
         }
+    }
+
+    /// An untouched Levels hands back a color outside the working space,
+    /// below zero in a channel, as the CPU does: it was cut to zero, so
+    /// the preview lost a wide color the export kept.
+    #[test]
+    fn an_untouched_levels_keeps_colors_outside_the_working_space() {
+        let Some(gpu) = gpu() else { return };
+        let node = node_with("heeler.levels", &[]);
+        let src = ImageBuf::filled(4, 4, [-0.0867, 0.5486, -0.0213, 1.0]);
+        assert_eq!(cpu_reference(&node, &src).data, src.data);
+        assert_eq!(gpu.run_node(&node, &src).unwrap().data, src.data);
     }
 
     #[test]

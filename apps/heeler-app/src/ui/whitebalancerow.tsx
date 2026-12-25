@@ -7,7 +7,8 @@
 // solve lands where the render does.
 import type { Command, NodeCard, State } from "../state";
 import { logDebug } from "../log";
-import { AS_SHOT, averageColor, neutralize } from "../whitebalance";
+import { workingSpaceOf } from "../state";
+import { AS_SHOT, averageColor, averageInWorkingSpace, neutralize } from "../whitebalance";
 import { flashStatus } from "./hints";
 import { EyedropperIcon } from "./panelicons";
 
@@ -43,7 +44,7 @@ export function WhiteBalanceRow({
             // The frame on screen already carries the current dials, so
             // the solve composes with them rather than starting from
             // neutral.
-            const wb = neutralize(avg, {
+            const wb = neutralize(averageInWorkingSpace(avg, state ? workingSpaceOf(state.nodes, state.wires) : "rec709"), {
               temperature: node.params.temperature ?? 6500,
               tint: node.params.tint ?? 0,
             });

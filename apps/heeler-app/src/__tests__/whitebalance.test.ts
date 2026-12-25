@@ -8,7 +8,7 @@
 // slider is obviously alive, and still aiming at the wrong number.
 
 import { describe, expect, it } from "vitest";
-import { AS_SHOT, neutralize, wbGains } from "../whitebalance";
+import { AS_SHOT, averageInWorkingSpace, neutralize, toWorkingSpace, wbGains } from "../whitebalance";
 
 /// The engine's wb_gains(), transcribed from
 /// crates/heeler-engine/src/ops.rs. If this ever disagrees with the
@@ -54,6 +54,23 @@ describe("solving a white balance", () => {
     const wb = neutralize(sample)!;
     expect(wb.temperature).toBeLessThan(6500);
     for (const off of balanced(sample, wb)) expect(off).toBeLessThan(0.02);
+  });
+
+  /// The gains multiply the working space's channels: the gray clicked
+  /// in a photograph worked in Rec. 2020 comes out gray there. Solved
+  /// from its Rec. 709 numbers it kept a cast.
+  it("neutralizes the gray clicked in a Rec. 2020 photograph", () => {
+    for (const shown of [{ r: 0.24, g: 0.2, b: 0.16 }, { r: 0.16, g: 0.2, b: 0.25 }]) {
+      const wide = toWorkingSpace(shown, "rec2020");
+      for (const off of balanced(wide, neutralize(wide)!)) expect(off).toBeLessThan(0.02);
+      expect(Math.max(...balanced(wide, neutralize(shown)!))).toBeGreaterThan(0.02);
+      expect(toWorkingSpace(shown, "rec709")).toEqual(shown);
+      expect(averageInWorkingSpace(shown, "rec709")).toEqual(shown);
+    }
+    // White and gray are the same numbers in both spaces, encoded or not.
+    for (const c of [averageInWorkingSpace({ r: 0.5, g: 0.5, b: 0.5 }, "rec2020"), toWorkingSpace({ r: 0.5, g: 0.5, b: 0.5 }, "rec2020")]) {
+      for (const v of [c.r, c.g, c.b]) expect(v).toBeCloseTo(0.5, 4);
+    }
   });
 
   /// A cast beyond what 2000 K can undo: the answer is the floor, and

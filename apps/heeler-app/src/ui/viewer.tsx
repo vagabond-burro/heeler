@@ -10,7 +10,7 @@ import { usePickSessions } from "../picksession";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, NodeCard, State, Take } from "../state";
-import { viewSpace } from "../state";
+import { viewSpace, workingSpaceOf } from "../state";
 import { contextIsWide, pictureContext } from "./picturecanvas";
 import { activeStackMerge, cropTurnFrom, lineSetting, inspectDocked, pickMaskNode, antsSources, artLayerName, artMaskNode, chainTerminalId, frameLook, renderedSource, mainConversion, previewTarget, shapeLineWidth, transformDragOf, isPlacedLayer, layerFlipBlocked, photoTurn } from "../state";
 import { XformIcon } from "./panelicons";
@@ -63,7 +63,7 @@ import { flashStatus } from "./hints";
 import { READOUT_GAP, buildReadout, clearReadout, fillReadout, fitReadout } from "./cursorreadout";
 import { publishViewerReadout } from "./statusbarparts";
 import { logDebug, logMsg } from "../log";
-import { neutralize } from "../whitebalance";
+import { neutralize, toWorkingSpace } from "../whitebalance";
 import { isMac, modLabel } from "../platform";
 import { noteFrameAspect } from "../imagelayers";
 import { noteSourceSize } from "../framemap";
@@ -2173,7 +2173,8 @@ one gesture and one undo entry.*/}
                       session.dispatch({ type: "arm_wb_pick", id: null });
                       return;
                     }
-                    const wb = neutralize({ r: sample.r, g: sample.g!, b: sample.b! });
+                    const from = session.state();
+                    const wb = neutralize(toWorkingSpace({ r: sample.r, g: sample.g!, b: sample.b! }, workingSpaceOf(from.nodes, from.wires)));
                     if (!wb) {
                       logMsg(
                         "warn",

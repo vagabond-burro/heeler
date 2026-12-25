@@ -120,10 +120,7 @@ pub fn parse(bytes: &[u8]) -> Result<Coolscan, Error> {
     if offset.checked_add(len).is_none_or(|e| e > bytes.len()) {
         return Err(Error::Corrupt("a scan past the end of the file"));
     }
-    let orientation = uint(ifd0, 274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(uint(ifd0, 274));
     Ok(Coolscan { make: ascii(271), model: ascii(272), width, height, bits, little: t.little(), offset, orientation: orientation as u16 })
 }
 

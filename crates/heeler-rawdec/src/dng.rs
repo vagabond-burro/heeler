@@ -410,7 +410,9 @@ impl Dng {
             black,
             black_delta_h: reals(&t, raw, 50715).unwrap_or_default(),
             black_delta_v: reals(&t, raw, 50716).unwrap_or_default(),
-            white: reals(&t, raw, 50717).unwrap_or_else(|| vec![((1u64 << bits.min(32)) - 1) as f64]),
+            // The specification's default: the depth's top, or 1.0 for
+            // floats.
+            white: reals(&t, raw, 50717).unwrap_or_else(|| vec![if uint(&t, raw, 339) == Some(3) { 1.0 } else { ((1u64 << bits.min(32)) - 1) as f64 }]),
             active,
             default_crop: crop,
             default_scale: match reals(&t, raw, 50718).as_deref() {
@@ -558,11 +560,16 @@ impl Dng {
     /// pattern's entry and the row's and column's deltas, the fraction
     /// dropped (LibRaw's integer levels).
     pub fn black_at(&self, row: usize, col: usize) -> u32 {
+        self.black_level(row, col) as u32
+    }
+
+    /// black_at before its fraction is dropped.
+    pub fn black_level(&self, row: usize, col: usize) -> f64 {
         let (r, c) = self.black_dim;
         let v = self.black.get((row % r) * c + col % c).copied().unwrap_or(self.black[0])
             + self.black_delta_h.get(col).copied().unwrap_or(0.0)
             + self.black_delta_v.get(row).copied().unwrap_or(0.0);
-        v.max(0.0) as u32
+        v.max(0.0)
     }
 
     /// The color matrix a develop uses: of the profile's calibrated

@@ -87,10 +87,8 @@ impl Plan {
         }
         // A linear DNG of three samples a pixel, uncompressed or in lossless
         // JPEG.
-        // Or in tiles of baseline JPEG (lossy_dng.rs), with no
-        // linearization table.
-        let lossy = dng.compression == 34892 && dng.linearization.is_none();
-        if dng.is_dng() && dng.photometric == 34892 && dng.samples == 3 && (matches!(dng.compression, 1 | 7) || lossy) && dng.coding == Coding::Tiff && dng.sample_format == 1 {
+        // Or in tiles of baseline JPEG (lossy_dng.rs).
+        if dng.is_dng() && dng.photometric == 34892 && dng.samples == 3 && matches!(dng.compression, 1 | 7 | 34892) && dng.coding == Coding::Tiff && dng.sample_format == 1 {
             return Plan::three_colors(dng, opts);
         }
         if dng.photometric != 32803 {
@@ -234,8 +232,10 @@ impl Plan {
         if rows * cols > 4096 {
             return Err(Error::Unsupported("a black level pattern this large"));
         }
-        let black = (0..rows).flat_map(|i| (0..cols).map(move |j| (i, j))).map(|(i, j)| dng.black_at(i, j)).collect();
-        let white = white_level(&dng)?;
+        // A float frame's levels on its samples' scale (float_scale).
+        let scale = float_scale(&dng);
+        let black = (0..rows).flat_map(|i| (0..cols).map(move |j| (i, j))).map(|(i, j)| (dng.black_level(i, j) * scale).min(65535.0) as u32).collect();
+        let white = if scale == 1.0 { white_level(&dng)? } else { 65535 };
         // Other opcodes are left alone, as heeler-raw leaves them around
         // LibRaw's develop.
         let gains2 = gain_map::parse_list(&dng.opcodes[1]);
@@ -265,6 +265,9 @@ impl Plan {
             }
             _ => return Err(Error::Unsupported("a three-color image with a black level")),
         };
+        // A lossy DNG's black goes into its curves, before their
+        // polynomials (lossy_levels), and none is left to take off.
+        let black = if dng.compression == 34892 { vec![0; 3] } else { black };
         let (t, l, b, r) = dng.active;
         // A DNG stating its white as a chromaticity (AsShotWhiteXY) instead
         // (a scanner's): the neutral its color matrix gives that white.
@@ -694,12 +697,12 @@ pub fn unpack(bytes: &[u8], p: &Plan, stop: Option<&AtomicBool>) -> Result<Vec<u
     let lin = d.linearization.as_deref().filter(|t| !t.is_empty());
     let origin = |i: usize| ((i / across) * ph, (i % across) * pw);
     if p.float() {
-        // Floats, a piece a worker, each sample's whole part taken; LibRaw
-        // takes them so while the frame's brightest lies within 4096 to
-        // 32767 (its float conversion's defaults) and rescales otherwise,
-        // which leaves such a file to it.
+        // Floats, a piece a worker, each sample's whole part taken once it
+        // is brought to the integers' range (float_scale). A sample under
+        // 0 (noise below the black) is 0.
+        let scale = float_scale(d) as f32;
         let little = bytes.starts_with(b"II");
-        let max = d.pieces.spans.par_iter().enumerate().map(|(i, &(at, len))| -> Result<f32, Error> {
+        d.pieces.spans.par_iter().enumerate().try_for_each(|(i, &(at, len))| -> Result<(), Error> {
             stopped(stop)?;
             let data = &bytes[at..at + len];
             let v = if d.compression == 8 { crate::deflate::floats(data, pw, ph, d.bits, d.predictor)? } else { crate::deflate::uncompressed_floats(data, pw, ph, d.bits, little)? };
@@ -708,23 +711,17 @@ pub fn unpack(bytes: &[u8], p: &Plan, stop: Option<&AtomicBool>) -> Result<Vec<u
             if r0 + v.len() / pw < (r0 + ph).min(d.height) {
                 return Err(Error::Corrupt("a piece shorter than its rows"));
             }
-            let mut max = 0f32;
             let mut line = vec![0u16; pw];
             for tr in 0..rows {
                 for (dst, &x) in line.iter_mut().zip(&v[tr * pw..tr * pw + cols]) {
-                    if !(x >= 0.0 && x <= 65535.0) {
-                        return Err(Error::Unsupported("float samples outside 0 to 65535"));
-                    }
-                    max = max.max(x);
-                    *dst = x as u16;
+                    // Past either end, or not a number (0): the cast's own
+                    // limits.
+                    *dst = (x * scale) as u16;
                 }
                 put_run(out, p, r0 + tr, c0, &line[..cols], None);
             }
-            Ok(max)
-        }).try_reduce(|| 0f32, |a, b| Ok(a.max(b)))?;
-        if !(4096.0..=32767.0).contains(&max) {
-            return Err(Error::Unsupported("float samples LibRaw would rescale"));
-        }
+            Ok(())
+        })?;
         return Ok(cfa);
     }
     if d.compression == 9 {
@@ -1408,6 +1405,24 @@ fn white_level(dng: &Dng) -> Result<u32, Error> {
     }
 }
 
+/// What a float mosaic's samples and black levels are multiplied by to
+/// develop as 16-bit ones. A white level of 4096 to 65535 leaves them as
+/// they are (HDRMerge's files, 15488, which LibRaw takes as they are too).
+/// Any other white (the DNG specification's usual 1.0 among them) is
+/// brought to 65535. Some writers store the white as a float's bits in
+/// the tag's integer (1065353216 for 1.0, seen in a merge of a Pentax
+/// K-5's frames): no sensor's level is that high, so it is read as the float.
+/// 1 for an integer frame.
+fn float_scale(dng: &Dng) -> f64 {
+    if dng.sample_format != 3 {
+        return 1.0;
+    }
+    let stated = dng.white.first().copied().unwrap_or(1.0);
+    let bits = f32::from_bits(stated.clamp(0.0, u32::MAX as f64) as u32) as f64;
+    let white = if stated >= 16_777_216.0 && bits.is_finite() && bits >= 1.0 / 65536.0 { bits } else { stated };
+    if !(white > 0.0) || (4096.0..=65535.0).contains(&white) { 1.0 } else { 65535.0 / white }
+}
+
 /// The neutral the camera's matrix implies for sRGB's white, green 1:
 /// the balance a develop without the camera's takes, as LibRaw's does
 /// (its multipliers, found against LibRaw's develop of a DNG with the
@@ -1696,6 +1711,13 @@ fn develop_plan(bytes: &[u8], p: &Plan, opts: &Opts, stop: Option<&AtomicBool>, 
     Ok((Image { headroom, ..img }, Times { open, unpack: unpacked - open, develop: done - unpacked }))
 }
 
+/// The levels of a lossy DNG's three planes, for its curves: its
+/// LinearizationTable, BlackLevel and WhiteLevel, one for all or one each.
+fn lossy_levels(d: &Dng) -> [crate::lossy_dng::Levels<'_>; 3] {
+    let of = |v: &[f64], k: usize, none: f64| v.get(k).or(v.first()).copied().unwrap_or(none);
+    std::array::from_fn(|k| crate::lossy_dng::Levels { table: d.linearization.as_deref(), black: of(&d.black, k, 0.0), white: of(&d.white, k, 255.0) })
+}
+
 /// An image of three samples a pixel (Plan::three_colors): its area's
 /// samples, the brightest of them for the white level, each channel
 /// scaled by its multiplier, then each pixel finished, at full size
@@ -1726,7 +1748,7 @@ fn develop_three(bytes: &[u8], p: &Plan, opts: &Opts, stop: Option<&AtomicBool>,
         Coding::KodakSmall(k, frame) => (crate::headerless::decode_kodak(bytes, *k, *frame, (p.dng.width, p.dng.height))?, (p.dng.width, p.dng.height)),
         Coding::Tiff if p.dng.compression == 34892 => {
             let d = &p.dng;
-            let curves = crate::lossy_dng::curves(&d.opcodes[1], d.width, d.height, d.samples as usize)?;
+            let curves = crate::lossy_dng::curves(&d.opcodes[1], d.width, d.height, &lossy_levels(d))?;
             (crate::lossy_dng::decode(bytes, &d.pieces.spans, (d.pieces.width, d.pieces.height), (d.width, d.height), 3, &curves)?, (d.width, d.height))
         }
         Coding::Tiff => (linear_image(bytes, &p.dng)?, (p.dng.width, p.dng.height)),
@@ -1899,7 +1921,13 @@ fn linear_image(bytes: &[u8], d: &Dng) -> Result<Vec<u16>, Error> {
             let little = bytes.starts_with(b"II");
             let mut line = vec![0u16; row_len];
             for r in 0..ph {
-                let Some(row) = data.get(r * rb..(r + 1) * rb) else { break };
+                let Some(row) = data.get(r * rb..(r + 1) * rb) else {
+                    // A piece may end with the image, but not before it.
+                    if r0 + r < h {
+                        return Err(Error::Corrupt("a piece shorter than its rows"));
+                    }
+                    break;
+                };
                 unpack_row(row, bits, little, &mut line);
                 put(r, &line);
             }
@@ -1907,10 +1935,11 @@ fn linear_image(bytes: &[u8], d: &Dng) -> Result<Vec<u16>, Error> {
             // The samples run on across the piece's rows.
             let mut stream: Vec<u16> = Vec::with_capacity(row_len * ph);
             crate::ljpeg::decode(data, |_, l| stream.extend_from_slice(l))?;
-            for (r, row) in stream.chunks(row_len).enumerate().take(ph) {
-                if row.len() == row_len {
-                    put(r, row);
-                }
+            if stream.len() / row_len < ph.min(h.saturating_sub(r0)) {
+                return Err(Error::Corrupt("a piece shorter than its rows"));
+            }
+            for (r, row) in stream.chunks_exact(row_len).enumerate().take(ph) {
+                put(r, row);
             }
         }
         Ok(())
@@ -2177,6 +2206,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A float mosaic whose white is 1.0, as the DNG specification has it
+    /// and as some writers store it (the float's bits in the tag's
+    /// integer), develops as the same picture in 16-bit integers. It was
+    /// refused.
+    #[test]
+    fn a_float_mosaic_from_0_to_1_develops_as_its_integers_do() {
+        use crate::synthetic::{cfa_dng, Spec};
+        let px = |y: usize, x: usize| (crate::synthetic::scene(y, x) as u32 * 4).min(65535) as u16;
+        let spec = || Spec { tile: None, black: ((1, 1), vec![0]), white: 65535, pixel: &px, ..Spec::default() };
+        let (whole, _) = super::develop(&cfa_dng(&spec()), &opts(), None).unwrap();
+        for white in [1, 1.0f32.to_bits()] {
+            let bytes = cfa_dng(&Spec { bits: 32, float: Some(65535.0), white, ..spec() });
+            assert_eq!(Plan::new(&bytes, &opts()).unwrap().white, 65535);
+            let (float, _) = super::develop(&bytes, &opts(), None).unwrap();
+            assert_eq!((float.width, float.height), (whole.width, whole.height));
+            let far = float.rgb.iter().zip(&whole.rgb).map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
+            assert!(far <= 8, "white tag {white}: a sample {far} away");
+        }
+        // Floats on an integer scale are left on it, black and white too.
+        let merged = cfa_dng(&Spec { bits: 32, float: Some(1.0), tile: None, white: 15488, pixel: &|_, _| 9000, ..Spec::default() });
+        let p = Plan::new(&merged, &opts()).unwrap();
+        assert_eq!((p.black[0], p.white), (256, 15488));
+        assert!(super::unpack(&merged, &p, None).unwrap().iter().all(|&v| v == 9000));
+        // A sample under the black or past 16 bits is held, not refused.
+        let odd = cfa_dng(&Spec { bits: 32, float: Some(-1.0), tile: None, white: 15488, pixel: &|_, _| 9000, ..Spec::default() });
+        let p = Plan::new(&odd, &opts()).unwrap();
+        assert!(super::unpack(&odd, &p, None).unwrap().iter().all(|&v| v == 0));
+    }
+
+    /// A linear DNG whose piece holds fewer rows than its place is
+    /// damaged: the rows it lacks were left black without a word.
+    #[test]
+    fn a_linear_dng_piece_short_of_its_rows_is_damaged() {
+        use crate::synthetic::{cfa_dng, Spec};
+        let (w, h) = (40usize, 24usize);
+        let bytes = cfa_dng(&Spec { width: w, height: h, tile: None, linear: 3, pixel: &|_, _| 3000, ..Spec::default() });
+        let mut p = Plan::new(&bytes, &opts()).unwrap();
+        assert!(super::develop_with(&bytes, &p, &opts(), None).is_ok());
+        // The last strip holds the image's last 8 rows; one row less.
+        p.dng.pieces.spans.last_mut().unwrap().1 -= w * 6;
+        assert!(matches!(super::develop_with(&bytes, &p, &opts(), None), Err(crate::Error::Corrupt(_))));
     }
 
     /// The DC120's narrow pixels are widened across the picture as it

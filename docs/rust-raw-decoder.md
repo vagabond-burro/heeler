@@ -114,6 +114,29 @@ fallback to LibRaw, all of which Phase 16 ended for the shipped app.
 - Color: every camera follows the calibration table, so cameras LibRaw
   develops with the maker's matrix differ from it in daylight, and every
   camera differs under tungsten (the release notes say so).
+- Image area: eleven Canon frames (`LIBRAW_SHORT` in `geometry.rs`: the
+  EOS R5, R5 C, R6 Mark III, C50 and PowerShot V1 at full size, and the
+  crop sizes of the R3, R5, R6, R6 Mark II, R6 Mark III and R10) are a
+  column and a row wider than LibRaw's, whose area leaves out the
+  picture's last ones ([LibRaw 897](https://github.com/LibRaw/LibRaw/issues/897):
+  8191 by 5463 for the R5's 8192 by 5464). On one frame of each, the
+  column and row left out are lit like their neighbors. The corpus test
+  holds these files to LibRaw over LibRaw's area. A document's crop and
+  strokes, fractions of the picture, move by less than a pixel.
+- Orientation: an IFD0 orientation outside 1 to 8 reads as upright, and
+  an EOS 40D's comes from its CameraInfo
+  ([LibRaw 387](https://github.com/LibRaw/LibRaw/issues/387)).
+- Lossy DNG: the LinearizationTable and the black and white levels are
+  applied before OpcodeList2's polynomials, the DNG specification's
+  order, where LibRaw takes the black off after them
+  ([LibRaw 900](https://github.com/LibRaw/LibRaw/issues/900)); a plane
+  without a polynomial is linear. A file of black 0 and white 255 (all
+  the corpus has) develops as before, to the bit.
+- Float DNG: a mosaic whose white is not 4096 to 65535 (1.0, the
+  specification's own) is scaled so its white is 65535, and samples
+  outside the range are held to it. A white tag holding a float's bits is
+  read as the float (the file of
+  [LibRaw 796](https://github.com/LibRaw/LibRaw/issues/796)).
 
 ### Open items
 
@@ -1040,9 +1063,9 @@ wrong results on DNG, CR2 and ARW:
 - A CR2 whose IFD0 orientation tag is invalid (some EOS 40D firmware
   writes 0): LibRaw reads the camera's way up from the maker notes, laid
   out model by model; the Rust path read 0 and would have shown the
-  photograph sideways. Such files are now declined and stay LibRaw's
-  (CR2 and ARW alike), with a test. The corpus had no such file; the
-  issue's sample did.
+  photograph sideways. Such files were declined until 2027.1.0, which
+  reads the 40D's from its CameraInfo and takes any other as upright.
+  The corpus had no such file; the issue's sample did.
 - Sony white levels above 16383 for the A500 to A580 (an issue says the
   true clip is 16383): their clipped highlights reach exactly 16596, the
   level LibRaw uses, so the level is right for them.

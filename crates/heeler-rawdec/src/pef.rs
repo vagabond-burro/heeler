@@ -117,10 +117,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         0 => (1u32 << bits.min(16)) - 1,
         w => w,
     } as f64;
-    let orientation = uint(274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(uint(274));
     // A monochrome frame takes no calibration.
     static NONE: crate::cameras::Calibration = crate::cameras::Calibration { make: "", model: "", illuminants: [0, 0], color_matrix: [None, None], forward_matrix: [None, None], tables: false };
     let calibration = if mono { &NONE } else { crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))? };

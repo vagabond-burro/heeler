@@ -57,6 +57,12 @@ fn type_size(typ: u16) -> usize {
 const MAX_DEPTH: u32 = 4;
 const MAX_IFDS: usize = 128;
 
+/// The orientation a file states, 1 to 8. A value outside them (0 in some
+/// cameras' files) states none, as no tag does, and reads as 1.
+pub fn orientation(stated: Option<u32>) -> u32 {
+    stated.filter(|o| (1..=8).contains(o)).unwrap_or(1)
+}
+
 impl<'a> Tiff<'a> {
     /// The file's byte order from its header, or None when it is not
     /// TIFF-shaped (II or MM, then 42).

@@ -227,10 +227,14 @@ pub fn media_orientation(bytes: &[u8]) -> u16 {
 }
 
 /// Best-effort EXIF orientation for a RAW container: the container's own
-/// IFD0 first, then the embedded preview's EXIF. Returns 1 (upright) when
-/// nothing is found.
+/// IFD0 first, then its maker notes where the develop reads them, then the
+/// embedded preview's EXIF. Returns 1 (upright) when nothing is found.
 pub fn raw_orientation(bytes: &[u8]) -> u16 {
     if let Some(o) = tiff_orientation(bytes) {
+        return o;
+    }
+    #[cfg(feature = "raw")]
+    if let Some(o) = heeler_raw::maker_orientation(bytes) {
         return o;
     }
     if let Some(preview) = extract_raw_preview(bytes) {

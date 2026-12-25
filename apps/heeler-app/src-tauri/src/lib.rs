@@ -9999,12 +9999,17 @@ fn downscale(src: &ImageBuf, max_edge: usize) -> ImageBuf {
     heeler_engine::downscale::downscale_area(src, max_edge)
 }
 
-/// The working space of a graph's photograph: Rec. 2020 when any Source
-/// asks for it, Rec. 709 when none does (heeler_engine::space).
+/// The working space of a graph's photograph: Rec. 2020 when a Source
+/// asks for it, Rec. 709 when none does. The Sources asked are the ones
+/// heeler_engine's Space::of_graph asks, those switched on and wired in,
+/// or every one where there is none of those: a Source left lying unwired
+/// once had the RAW developed wide under a graph the engine ran narrow.
 pub(crate) fn working_space_of(ui: &UiGraph) -> heeler_engine::Space {
+    let live = |n: &UiNode| n.node_type == "heeler.image_source" && n.enabled && ui.connections.iter().any(|c| c.from.0 == n.id);
+    let any_live = ui.nodes.iter().any(live);
     ui.nodes
         .iter()
-        .filter(|n| n.node_type == "heeler.image_source")
+        .filter(|n| if any_live { live(n) } else { n.node_type == "heeler.image_source" })
         .find_map(|n| {
             n.params
                 .get(heeler_engine::WORKING_SPACE_PARAM)
@@ -37750,6 +37755,19 @@ mod tests {
             assert!(source_opts_of(&ui).wide, "{spaces:?}");
             let built = build_graph(&ui, &Registry::builtin()).unwrap();
             assert_eq!(Space::of_graph(&built), Space::Rec2020, "{spaces:?}");
+        }
+        // Wired in, a Source speaks for the photograph over one left lying
+        // or switched off, by both readings.
+        let mut wired = graph(&[Some("rec709"), Some("rec2020")]);
+        wired.nodes.push(UiNode { id: "output".into(), node_type: "heeler.output".into(), enabled: true, params: HashMap::new() });
+        for (from, off, want) in [("src0", None, Space::Rec709), ("src1", None, Space::Rec2020), ("src1", Some(1), Space::Rec2020)] {
+            let mut ui = wired.clone();
+            ui.connections = vec![UiConnection { from: (from.into(), "out".into()), to: ("output".into(), "in".into()) }];
+            if let Some(i) = off {
+                ui.nodes[i].enabled = false;
+            }
+            assert_eq!(working_space_of(&ui), want, "{from} wired, {off:?} off");
+            assert_eq!(Space::of_graph(&build_graph(&ui, &Registry::builtin()).unwrap()), want, "{from} wired, {off:?} off");
         }
         let untagged = graph(&[None, None]);
         let narrow = graph(&[Some("rec709"), Some("rec709")]);

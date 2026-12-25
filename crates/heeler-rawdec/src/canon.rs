@@ -165,14 +165,9 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         Some((2560, -4, c)) => c.get(333..337),
         _ => None,
     };
-    // A file whose IFD0 orientation is no orientation at all (some Canon
-    // firmware writes 0) states the camera's way up only in maker notes
-    // laid out model by model; it stays LibRaw's, which reads them.
-    let orientation = uint(ifd0, 274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
-    let orientation = orientation as u16;
+    // A file whose IFD0 orientation is no orientation at all (some 40D
+    // firmware writes 0): the way up its maker notes state.
+    let orientation = uint(ifd0, 274).filter(|o| (1..=8).contains(o)).map(|o| o as u16).or_else(|| camera_orientation(&model, &t, &notes)).unwrap_or(1);
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
     let (top, left) = (geometry.top as usize, geometry.left as usize);
@@ -233,6 +228,34 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
     })
 }
 
+/// The TIFF orientation the EOS 40D's CameraInfo (maker note 0x000d)
+/// states in its byte 48: 0 upright, 1 turned 90 degrees clockwise, 2
+/// turned 90 the other way. Its firmware 1.0.3 can write an IFD0
+/// orientation of 0, and the byte is then the only record; the corpus's 40D files, all upright, hold 0. Other models'
+/// CameraInfo is laid out otherwise and not read.
+fn camera_orientation(model: &str, t: &Tiff, notes: &Ifd) -> Option<u16> {
+    if model != "Canon EOS 40D" {
+        return None;
+    }
+    match notes.get(0x000d).and_then(|e| t.bytes(&e))?.get(48)? {
+        0 => Some(1),
+        1 => Some(6),
+        2 => Some(8),
+        _ => None,
+    }
+}
+
+/// The orientation a Canon file's maker notes state (camera_orientation),
+/// for a reader that found none in its directories.
+pub fn maker_orientation(bytes: &[u8]) -> Option<u16> {
+    let t = Tiff::new(bytes)?;
+    let ifd0 = t.ifds().into_iter().next()?;
+    let model = ifd0.get(272).and_then(|e| t.ascii(&e))?;
+    let (exif, _) = t.ifd(ifd0.get(34665).and_then(|e| t.uint(&e))? as usize)?;
+    let (notes, _) = t.ifd(exif.get(0x927c)?.offset())?;
+    camera_orientation(&model, &t, &notes)
+}
+
 /// The white balance of a CR2 without ColorData (the PowerShot G9's), as
 /// LibRaw takes it (found by changing the file's bytes against LibRaw's
 /// numbers): the maker notes' 0x0029, records of eight 32-bit words each
@@ -250,4 +273,48 @@ fn wb_table(t: &Tiff, notes: &Ifd) -> Option<[f32; 4]> {
     let word = |i: usize| t.u32(at + 4 * i).map(|v| v as i32);
     let (g, r, b, g2) = (word(2)?, word(3)?, word(4)?, word(5)?);
     (g > 0 && r > 0 && b > 0 && g2 > 0 && table.offset() + 32 * (k + 1) <= table.offset() + t.bytes(&table)?.len()).then(|| [r as f32, g as f32, b as f32, g2 as f32])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A little-endian TIFF of a Model, an IFD0 orientation of 0 and maker
+    /// notes holding a CameraInfo of 64 bytes, byte 48 `turned`.
+    fn unoriented(model: &str, turned: u8) -> Vec<u8> {
+        fn entry(b: &mut Vec<u8>, tag: u16, typ: u16, count: u32, value: u32) {
+            b.extend_from_slice(&tag.to_le_bytes());
+            b.extend_from_slice(&typ.to_le_bytes());
+            b.extend_from_slice(&count.to_le_bytes());
+            b.extend_from_slice(&value.to_le_bytes());
+        }
+        // IFD0 at 8 (42 bytes), the EXIF IFD at 50, the notes at 68, the
+        // model at 86, CameraInfo at 118.
+        let mut b = b"II*\0\x08\0\0\0\x03\0".to_vec();
+        entry(&mut b, 272, 2, model.len() as u32 + 1, 86);
+        entry(&mut b, 274, 3, 1, 0);
+        entry(&mut b, 34665, 4, 1, 50);
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&1u16.to_le_bytes());
+        entry(&mut b, 0x927c, 7, 114, 68);
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&1u16.to_le_bytes());
+        entry(&mut b, 0x000d, 7, 64, 118);
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(model.as_bytes());
+        b.resize(118 + 64, 0);
+        b[118 + 48] = turned;
+        b
+    }
+
+    /// The 40D's maker notes state the way up its IFD0 leaves at 0; on
+    /// another model the byte means something else.
+    #[test]
+    fn a_40d_without_an_orientation_is_turned_by_its_maker_notes() {
+        for (turned, orientation) in [(0, Some(1)), (1, Some(6)), (2, Some(8)), (9, None)] {
+            assert_eq!(maker_orientation(&unoriented("Canon EOS 40D", turned)), orientation, "{turned}");
+        }
+        assert_eq!(maker_orientation(&unoriented("Canon EOS 30D", 1)), None);
+        assert_eq!(maker_orientation(b"II*\0"), None);
+    }
 }

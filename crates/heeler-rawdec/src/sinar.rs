@@ -60,10 +60,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
     let wb = neutral(&ascii(&ifd0, 0xc517)).ok_or(Error::Unsupported("no stated white balance"))?;
     let cam_mul = [wb[0], wb[1], wb[2], wb[1]];
     let geometry = crate::geometry::find(&make, &model, (width as u32, height as u32)).ok_or(Error::Unsupported("a camera and frame size without geometry"))?;
-    let orientation = u(274).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(u(274));
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
     let (top, left) = (geometry.top as usize, geometry.left as usize);

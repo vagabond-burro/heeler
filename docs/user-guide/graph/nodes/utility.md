@@ -153,7 +153,7 @@ Always use them as a pair around the blend. To Scene also has an optional second
 
 ### Color Transform (`heeler.color_transform`)
 
-Converts the picture's numbers between declared color spaces. A graph-only node. Heeler's wires carry linear light in the photograph's working space, the Rec. 709 (sRGB) primaries unless its Source says Rec. 2020; use a pair of these around work that wants another space: a grade in ACEScct, a 3D LUT built for Rec. 2020 or Display P3, a log look, then back.
+Converts the picture's numbers between declared color spaces. A graph-only node. Heeler's wires carry linear light in the photograph's working space, the Rec. 709 (sRGB) primaries unless its Source says Rec. 2020; use a pair of these around work that wants another space: a grade in ACEScct, a log look, then back. A [3D LUT](color.md#3d-lut-heelerlut) needs no pair: its own **Built for** makes the conversion, and it takes what reaches it for the photograph's own numbers, so between two Color Transforms it reads the wrong colors in a photograph worked in Rec. 2020.
 
 - **Menu:** Utility > Color Space > Color Transform.
 - **Ports:** rgb in, mask in, rgb out.

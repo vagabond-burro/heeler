@@ -27,6 +27,13 @@
 //!   an down (`curve`). LibRaw's maximum for the image is then 65535 and its
 //!   black 0.
 //!
+//! The files seen state a black of 0 and a white of 255. Where a file
+//! states others, or a LinearizationTable, x follows the DNG
+//! specification's order (`Levels`): the sample through the table, the
+//! black off, over the white less the black, held to 0 to 1; OpcodeList2
+//! comes after that, its result held to 0 to 1 too. A plane without a
+//! polynomial keeps x itself.
+//!
 //! The two files seen (one camera, a full-size and a downscaled
 //! conversion, tiles 480 by 480 and 496 by 528, the second's last column
 //! of tiles cut to 488) are equal to LibRaw's image sample for sample.
@@ -36,11 +43,9 @@
 //! What the files did not show is declined (Unsupported) rather than
 //! guessed: another number of samples (a lossy CFA image), JPEG
 //! components sampled other than 1 by 1, another color transform (or no
-//! APP14 marker), a LinearizationTable (the caller's to decline: neither
-//! function sees it), an OpcodeList2 with any opcode
+//! APP14 marker), an OpcodeList2 with any opcode
 //! but MapPolynomial, or a polynomial over less than the whole image,
-//! over more than one plane, with pitches other than 1, or a plane
-//! without one.
+//! over more than one plane or with pitches other than 1.
 
 use rayon::prelude::*;
 
@@ -66,27 +71,49 @@ impl Be<'_> {
     }
 }
 
+/// What a plane's 8-bit samples stand for before OpcodeList2: the
+/// LinearizationTable, if any, and the black and white levels its values
+/// lie between.
+pub struct Levels<'a> {
+    pub table: Option<&'a [u16]>,
+    pub black: f64,
+    pub white: f64,
+}
+
+impl Levels<'_> {
+    /// Sample `v` as a share of the white, 0 to 1. With no table, a black
+    /// of 0 and a white of 255 this is v / 255 to the bit.
+    fn linear(&self, v: usize) -> f64 {
+        let v = match self.table.filter(|t| !t.is_empty()) {
+            Some(t) => t[v.min(t.len() - 1)] as f64,
+            None => v as f64,
+        };
+        ((v - self.black) / (self.white - self.black)).clamp(0.0, 1.0)
+    }
+}
+
 /// The curve of a MapPolynomial's coefficients (a0 first): entry v is
-/// floor(65535 p(v / 255)), p evaluated in double precision from the
-/// highest coefficient down (y = y x + a, each step two roundings). The
-/// order matters to one entry of the files seen, which sits a hair under
-/// a whole number: this order and sums of each coefficient times x to its
-/// power (as a power function makes it) both give LibRaw's; building
-/// the powers by repeated multiplication gives one more. A value outside
-/// 0 to 65535 is declined (none in the files seen).
-fn curve(coef: &[f64]) -> Result<Curve, Error> {
+/// floor(65535 p(x)), x the sample's share of the white (Levels::linear),
+/// p evaluated in double precision from the highest coefficient down (y =
+/// y x + a, each step two roundings). The order matters to one entry of
+/// the files seen, which sits a hair under a whole number: this order and
+/// sums of each coefficient times x to its power (as a power function
+/// makes it) both give LibRaw's; building the powers by repeated
+/// multiplication gives one more. A value outside 0 to 1 is held to them,
+/// as the DNG specification has an opcode on integer samples do (none in
+/// the files seen).
+fn curve(coef: &[f64], levels: &Levels) -> Result<Curve, Error> {
     let mut out = [0u16; 256];
     for (v, o) in out.iter_mut().enumerate() {
-        let x = v as f64 / 255.0;
+        let x = levels.linear(v);
         let mut y = 0.0f64;
         for &a in coef.iter().rev() {
             y = y * x + a;
         }
-        let y = (65535.0 * y).floor();
-        if !(0.0..=65535.0).contains(&y) {
-            return Err(Error::Unsupported("a lossy DNG's polynomial outside 0 to 65535"));
+        if y.is_nan() {
+            return Err(Error::Corrupt("a lossy DNG's polynomial"));
         }
-        *o = y as u16;
+        *o = (65535.0 * y).floor().clamp(0.0, 65535.0) as u16;
     }
     Ok(out)
 }
@@ -98,10 +125,15 @@ fn curve(coef: &[f64]) -> Result<Curve, Error> {
 /// bottom, right), its plane, its number of planes, its row and column
 /// pitches, its degree and its coefficients (degree + 1 doubles).
 ///
-/// Each of the `samples` planes must have one MapPolynomial over the
-/// whole `width` by `height` image, one plane, pitches 1; anything else
-/// is declined.
-pub fn curves(opcode_list2: &[u8], width: usize, height: usize, samples: usize) -> Result<Vec<Curve>, Error> {
+/// Each of the planes, one an entry of `levels`, may have one
+/// MapPolynomial over the whole `width` by `height` image, one plane,
+/// pitches 1; anything else is declined. A plane without one is its
+/// levels alone.
+pub fn curves(opcode_list2: &[u8], width: usize, height: usize, levels: &[Levels]) -> Result<Vec<Curve>, Error> {
+    if levels.iter().any(|l| !(l.white > l.black)) {
+        return Err(Error::Corrupt("a lossy DNG's white level at or under its black"));
+    }
+    let samples = levels.len();
     let mut r = Be(opcode_list2, 0);
     let mut out: Vec<Option<Curve>> = vec![None; samples];
     if !opcode_list2.is_empty() {
@@ -120,10 +152,10 @@ pub fn curves(opcode_list2: &[u8], width: usize, height: usize, samples: usize) 
             if r.1 != end || out[plane].is_some() {
                 return Err(Error::Corrupt("a MapPolynomial"));
             }
-            out[plane] = Some(curve(&coef)?);
+            out[plane] = Some(curve(&coef, &levels[plane])?);
         }
     }
-    out.into_iter().map(|c| c.ok_or(Error::Unsupported("a lossy DNG plane without a polynomial"))).collect()
+    out.into_iter().zip(levels).map(|(c, l)| c.map_or_else(|| curve(&[0.0, 1.0], l), Ok)).collect()
 }
 
 /// The color transform the APP14 marker states before the JPEG's scan
@@ -181,7 +213,7 @@ fn tile_planes(jpeg: &[u8], need: (usize, usize)) -> Result<Planes, Error> {
 /// row by row), each `tile` (TileWidth, TileLength) in size, with
 /// `samples` the directory's SamplesPerPixel and `curves` one a sample
 /// (`curves`). Tiles decode in parallel. The image's maximum is 65535
-/// and its black 0, as LibRaw's are, whatever WhiteLevel (255) says.
+/// and its black 0, as LibRaw's are: the curves took the file's levels in.
 pub fn decode(bytes: &[u8], spans: &[(usize, usize)], tile: (usize, usize), size: (usize, usize), samples: usize, curves: &[Curve]) -> Result<Vec<u16>, Error> {
     let ((tw, th), (w, h)) = (tile, size);
     if samples != 3 {
@@ -224,4 +256,59 @@ pub fn decode(bytes: &[u8], spans: &[(usize, usize)], tile: (usize, usize), size
         })
     })?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An OpcodeList2 of one MapPolynomial a plane, over 8 by 4 pixels.
+    fn list(planes: &[&[f64]]) -> Vec<u8> {
+        let mut b = (planes.len() as u32).to_be_bytes().to_vec();
+        for (plane, coef) in planes.iter().enumerate() {
+            let head = [8, 0x0103_0000, 0, 36 + 8 * coef.len() as u32, 0, 0, 4, 8, plane as u32, 1, 1, 1, coef.len() as u32 - 1];
+            head.iter().for_each(|v: &u32| b.extend_from_slice(&v.to_be_bytes()));
+            coef.iter().for_each(|v| b.extend_from_slice(&v.to_be_bytes()));
+        }
+        b
+    }
+
+    fn levels(table: Option<&[u16]>, black: f64, white: f64) -> [Levels<'_>; 3] {
+        std::array::from_fn(|_| Levels { table, black, white })
+    }
+
+    const SQUARE: &[f64] = &[0.0, 0.0, 1.0];
+
+    /// The black comes off before the polynomial, as the DNG specification
+    /// orders them. It came off after, which left the shadows gray.
+    #[test]
+    fn a_black_level_comes_off_before_the_polynomial() {
+        let c = curves(&list(&[SQUARE; 3]), 8, 4, &levels(None, 55.0, 255.0)).unwrap();
+        assert_eq!((c[0][0], c[0][55], c[0][255]), (0, 0, 65535));
+        // Halfway from the black to the white: a quarter, squared.
+        assert_eq!(c[0][155], 16383);
+        // No black and a white of 255: v / 255 through the polynomial.
+        let c = curves(&list(&[SQUARE; 3]), 8, 4, &levels(None, 0.0, 255.0)).unwrap();
+        for v in 0..256 {
+            assert_eq!(c[1][v], (65535.0 * ((v as f64 / 255.0) * (v as f64 / 255.0))).floor() as u16, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_table_is_read_first_and_a_plane_without_a_polynomial_is_linear() {
+        let table: Vec<u16> = (0..256).map(|v| v * 16).collect();
+        let c = curves(&[], 8, 4, &levels(Some(&table), 80.0, 4080.0)).unwrap();
+        assert_eq!((c[2][0], c[2][5], c[2][255]), (0, 0, 65535));
+        assert_eq!(c[2][130], 32767);
+        // One plane with a polynomial, two without.
+        let c = curves(&list(&[SQUARE]), 8, 4, &levels(None, 0.0, 255.0)).unwrap();
+        assert_eq!((c[0][51], c[1][51]), (2621, 13107));
+    }
+
+    #[test]
+    fn a_polynomial_past_the_range_is_held_to_it_and_levels_that_cross_are_damage() {
+        let c = curves(&list(&[[-0.5, 2.0].as_slice(); 3]), 8, 4, &levels(None, 0.0, 255.0)).unwrap();
+        assert_eq!((c[0][0], c[0][255]), (0, 65535));
+        assert!(matches!(curves(&[], 8, 4, &levels(None, 255.0, 255.0)), Err(Error::Corrupt(_))));
+    }
 }

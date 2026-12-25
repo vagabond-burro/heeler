@@ -86,10 +86,7 @@ pub fn parse_dc120(bytes: &[u8]) -> Result<Dng, Error> {
     let geometry = crate::geometry::find(&make, &model, (width as u32, height as u32)).ok_or(Error::Unsupported("a camera and frame size without geometry"))?;
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
-    let orientation = ifd0.get(274).and_then(|e| t.uint(&e)).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(ifd0.get(274).and_then(|e| t.uint(&e)));
     let (top, left) = (geometry.top as usize, geometry.left as usize);
     Ok(Dng {
         format: Format::Kdc,
@@ -167,10 +164,7 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         0 => 4095,
         w => w,
     } as f64;
-    let orientation = ifd0.get(274).and_then(|e| t.uint(&e)).unwrap_or(1);
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
+    let orientation = crate::tiff::orientation(ifd0.get(274).and_then(|e| t.uint(&e)));
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
     let (top, left) = (geometry.top as usize, geometry.left as usize);

@@ -4128,7 +4128,7 @@ export function PresetsTab({ state, dispatch }: { state: State; dispatch: D }) {
       .then((preset) => {
         // The photograph keeps its own working space; a look made in the
         // other one says so.
-        const across = spaceMismatchNotice(`"${e.name}"`, preset.space, workingSpaceOf(state.nodes));
+        const across = spaceMismatchNotice(`"${e.name}"`, preset.space, workingSpaceOf(state.nodes, state.wires));
         dispatch({ type: "apply_preset", preset });
         if (across) logMsg("info", across);
         flashStatus(across ?? `Applied "${e.name}"`);

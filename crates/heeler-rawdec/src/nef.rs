@@ -234,15 +234,12 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         // None stated: LibRaw's for the camera (geometry.rs), else 0.
         None => crate::geometry::black(&make, &model).map_or(vec![0.0; 4], |b| b.iter().map(|&v| v as f64).collect()),
     };
-    let orientation = uint(ifd0, 274).unwrap_or(1);
+    let orientation = crate::tiff::orientation(uint(ifd0, 274));
     // A four-color camera (the E5700's CMYG): LibRaw's area, pattern,
     // levels (geometry.rs's four-color rows) and matrix (cameras.rs, four
     // rows of three); its balance in LibRaw's color order.
     if let Some(g) = crate::geometry::find_four(&make, &model, (width as u32, height as u32)) {
         let matrix = crate::cameras::find_four(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
-        if !(1..=8).contains(&orientation) {
-            return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-        }
         let (top, left) = (g.top as usize, g.left as usize);
         return Ok(Dng {
             format: Format::Nef,
@@ -292,9 +289,6 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
     // The white level for the samples' depth (geometry.rs), else the
     // depth's top.
     let white = crate::geometry::nef_white(&make, &model, bits_tag as u32).unwrap_or((1 << bits_tag) - 1) as f64;
-    if !(1..=8).contains(&orientation) {
-        return Err(Error::Unsupported("an orientation tag outside 1 to 8"));
-    }
     let calibration = crate::cameras::find(&make, &model).ok_or(Error::Unsupported("a camera without calibrations"))?;
     let m = |v: &Option<[f64; 9]>| v.map(|v| v.to_vec());
     let (top, left) = (geometry.top as usize, geometry.left as usize);

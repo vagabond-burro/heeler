@@ -82,12 +82,12 @@ pub fn decode_quant_map(data: &[u8], width: usize, rows: usize) -> Result<QuantM
             } else if c <= a.min(b) {
                 a.max(b)
             } else {
-                a + b - c
+                a.wrapping_add(b).wrapping_sub(c)
             };
             let q = br.zeros()?;
             let s = if q >= crx::ESCAPE_ZEROS { br.bits(crx::ESCAPE_BITS) } else { (q << k) | br.bits(k) };
-            cur.push(p + crx::error(s));
-            let n = if first || x + 1 >= width { s } else { (s + 2 * (prev[x + 1] - prev[x]).unsigned_abs()) >> 1 };
+            cur.push(p.wrapping_add(crx::error(s)));
+            let n = if first || x + 1 >= width { s } else { s.wrapping_add(prev[x + 1].wrapping_sub(prev[x]).unsigned_abs().wrapping_mul(2)) >> 1 };
             k = crx::next_k(k, n);
             if k > 31 {
                 return Err(Error::Corrupt("a C-RAW quantizer map's Rice parameter out of range"));
