@@ -3,6 +3,11 @@
 use heeler_engine::ImageBuf;
 
 fn fixture(orientation: u16, gain: bool) -> Vec<u8> {
+    fixture_with(orientation, gain, None)
+}
+
+/// The fixture with a LinearizationTable, where one is given.
+fn fixture_with(orientation: u16, gain: bool, table: Option<&[u16]>) -> Vec<u8> {
     let payload = include_bytes!("fixtures/review-jxl/traffic-light.jxl");
     let jxl = jxl_oxide::JxlImage::builder().read(&payload[..]).unwrap();
     let (w, h) = (jxl.width(), jxl.height());
@@ -27,6 +32,9 @@ fn fixture(orientation: u16, gain: bool) -> Vec<u8> {
         fields.push((52525, 7, map.len() as u32, map));
         let mut exposure = 1i32.to_le_bytes().to_vec(); exposure.extend(1i32.to_le_bytes());
         fields.push((50730, 10, 1, exposure));
+    }
+    if let Some(table) = table {
+        fields.push((50712, 3, table.len() as u32, table.iter().flat_map(|v| v.to_le_bytes()).collect()));
     }
     fields.push((273, 4, 1, vec![0; 4]));
     fields.sort_by_key(|f| f.0);
@@ -128,4 +136,28 @@ fn the_scene_linear_decodes_leave_a_gain_bearing_dng_unrendered() {
         heeler_io::decode_preview_scene_linear_at(&plain, Default::default(), 2048).unwrap().data,
         heeler_io::decode_preview_at(&plain, Default::default(), 2048).unwrap().data,
     );
+}
+
+/// A LinearizationTable takes the stored samples to linear ones before
+/// the black and white levels; it was not read, so a file that has one
+/// opened with its stored tones.
+#[test]
+fn a_jxl_dngs_linearization_table_is_applied() {
+    let plain = heeler_io::decode_jxl_dng(&fixture(1, false)).unwrap();
+    let same: Vec<u16> = (0..256).collect();
+    let half: Vec<u16> = (0..256).map(|v| v / 2).collect();
+    let identity = heeler_io::decode_jxl_dng(&fixture_with(1, false, Some(&same))).unwrap();
+    let halved = heeler_io::decode_jxl_dng(&fixture_with(1, false, Some(&half))).unwrap();
+    let mean = |i: &ImageBuf| i.data.chunks_exact(4).map(|p| (p[0] + p[1] + p[2]) as f64).sum::<f64>() / (i.width * i.height * 3) as f64;
+    assert!((mean(&identity) - mean(&plain)).abs() < 2e-3, "{} against {}", mean(&identity), mean(&plain));
+    assert!((mean(&halved) - mean(&plain) / 2.0).abs() < 4e-3, "{} against half of {}", mean(&halved), mean(&plain));
+    // A short table holds its last entry for every sample past it.
+    let short = heeler_io::decode_jxl_dng(&fixture_with(1, false, Some(&[255, 255]))).unwrap();
+    assert!(short.data.chunks_exact(4).all(|p| (p[1] - short.data[1]).abs() < 1e-5));
+    // One that runs past the file's end refuses it.
+    let mut cut = fixture_with(1, false, Some(&half));
+    let at = cut.windows(8).position(|w| w == [0x18, 0xc6, 3, 0, 0, 1, 0, 0]).unwrap();
+    let end = cut.len() as u32 - 4;
+    cut[at + 8..at + 12].copy_from_slice(&end.to_le_bytes());
+    assert!(heeler_io::decode_jxl_dng(&cut).is_err());
 }

@@ -46,6 +46,7 @@ const TAG_TILE_OFFSETS: u16 = 324;
 const TAG_TILE_BYTE_COUNTS: u16 = 325;
 const TAG_SAMPLE_FORMAT: u16 = 339;
 const TAG_SUB_IFDS: u16 = 330;
+const TAG_LINEARIZATION_TABLE: u16 = 50712;
 const TAG_BLACK_LEVEL: u16 = 50714;
 const TAG_WHITE_LEVEL: u16 = 50717;
 const TAG_AS_SHOT_NEUTRAL: u16 = 50728;
@@ -375,6 +376,16 @@ impl MapPolynomial {
     }
 }
 
+/// A stored sample through a LinearizationTable. A sample past the end
+/// takes the last entry, as the DNG specification has it; one between two
+/// codes, which a lossy stream hands back, lies between their entries.
+fn linearized(table: &[f64], v: f64) -> f64 {
+    let at = v.clamp(0.0, (table.len() - 1) as f64);
+    let i = at as usize;
+    let next = table[(i + 1).min(table.len() - 1)];
+    table[i] + (next - table[i]) * (at - i as f64)
+}
+
 /// Opcode lists are always big-endian, whatever the container's byte
 /// order says, which is a detail the DNG spec states and files rely on.
 fn read_opcodes(bytes: &[u8]) -> MapPolynomial {
@@ -582,6 +593,20 @@ fn decode_admitted(bytes: &[u8], wide: bool) -> Result<ImageBuf, IoError> {
     if !is_float && (!(1.0..=32.0).contains(&bits) || bits.fract() != 0.0) { return Err(fail("invalid sample bit depth")); }
     let full = if is_float { 1.0 } else { ((1u64 << bits as u32) - 1) as f64 };
 
+    // The table takes each stored sample to a linear one, ahead of the
+    // levels, which are stated for what it hands back. It is indexed by
+    // whole samples, so a float file has no use for one.
+    let table = match get(&raw, TAG_LINEARIZATION_TABLE).filter(|_| !is_float) {
+        None => None,
+        Some(e) => {
+            let entries = if e.kind == 3 && (1..=65536).contains(&e.count) { t.numbers(e) } else { Vec::new() };
+            if entries.is_empty() || entries.len() != e.count as usize {
+                return Err(fail("a linearization table that cannot be read"));
+            }
+            Some(entries)
+        }
+    };
+
     let opcodes = get(&raw, TAG_OPCODE_LIST_2)
         .and_then(|e| bytes.get(e.at..e.at.checked_add(e.count as usize)?))
         .map(read_opcodes)
@@ -671,6 +696,7 @@ fn decode_admitted(bytes: &[u8], wide: bool) -> Result<ImageBuf, IoError> {
                 let mut cam = [0.0f64; 3];
                 for (c, cam_c) in cam.iter_mut().enumerate() {
                     let raw_v = buf[s + c] as f64 * full;
+                    let raw_v = table.as_deref().map_or(raw_v, |t| linearized(t, raw_v));
                     let b = level(&black, c, 0.0);
                     let w = level(&white, c, full);
                     let span = if (w - b).abs() < 1e-9 { 1.0 } else { w - b };

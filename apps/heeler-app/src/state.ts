@@ -4996,6 +4996,10 @@ export interface State {
   linkDirty: string[];
   /** Compact changes waiting for the member's saved graph, in edit order. */
   linkPending?: Record<string, PendingLinkEdit[]>;
+  /** The graph a linked or quad-edited member had while it was still
+   * unedited, kept from the first change that reached it from another
+   * photograph: back at it, the member is unedited again (memberEdited). */
+  mirrorBase?: Record<string, { nodes: NodeCard[]; wires: Wire[] }>;
   /** The active photograph's overrides inside its link: the nodes
    * ("node:<id>") and params ("param:<id>|<param>") that keep their own
    * values while the rest of the link's edits land. Saved with the
@@ -5344,6 +5348,9 @@ export type Command =
     }
   | { type: "paste_edits" }
   | { type: "mark_edited"; id: string }
+  /** A linked or quad-edited member whose edits were undone from the
+   * photograph that drives it: its badge goes off again. */
+  | { type: "mark_unedited"; id: string }
   | {
       type: "open_quad_edit";
       ids: string[];
@@ -13559,7 +13566,9 @@ type QuadOp =
       path: string[];
       types: string[];
       key: string;
-      kind: "delta" | "abs";
+      /** `unset`: the driver no longer carries the param, and held `value`
+       * before (an undo of its first move). */
+      kind: "delta" | "abs" | "unset";
       value: number;
     }
   | { op: "field"; path: string[]; types: string[]; field: string; value: unknown };
@@ -13588,13 +13597,19 @@ function quadDiffNodes(
     const types = [...parent.types, n.type];
     if (old.params !== n.params) {
       for (const [key, value] of Object.entries(n.params)) {
-        if (old.params[key] === value) continue;
+        if (old.params[key] === value || value === undefined) continue;
         if (typeof value !== "number" || FLAG_PARAMS.includes(key) || (n.type === "heeler.model_denoise" && key === "method")) {
           ops.push({ op: "param", path, types, key, kind: "abs", value });
         } else {
           const from = old.params[key] ?? UNSET_PARAM[key] ?? 0;
           ops.push({ op: "param", path, types, key, kind: "delta", value: value - from });
         }
+      }
+      // A param the node starts without goes away again when its first
+      // move is undone. Walking only what the node has now missed it, and
+      // the members kept the undone value.
+      for (const [key, value] of Object.entries(old.params)) {
+        if (value !== undefined && n.params[key] === undefined) ops.push({ op: "param", path, types, key, kind: "unset", value });
       }
     }
     for (const field of [
@@ -13632,6 +13647,16 @@ function quadMatch(nodes: NodeCard[], id: string, type: string): NodeCard | null
 function quadApplyToNode(node: NodeCard, op: QuadOp): NodeCard {
   if (op.op === "param") {
     const current = node.params[op.key];
+    if (op.kind === "unset") {
+      if (current === undefined) return node;
+      // The member's own head start stays; one with none goes back to
+      // carrying no such param, as the driver did.
+      const unset = UNSET_PARAM[op.key] ?? 0;
+      const back = clampParam(op.key, current + unset - op.value, node.type);
+      const { [op.key]: _, ...rest } = node.params;
+      const relative = typeof current === "number" && typeof op.value === "number" && !FLAG_PARAMS.includes(op.key);
+      return { ...node, params: relative && Math.abs(back - unset) > 1e-9 ? { ...rest, [op.key]: back } : rest };
+    }
     const value =
       op.kind === "abs"
         ? op.value
@@ -13701,13 +13726,61 @@ function linkMirror(prev: { nodes: NodeCard[]; wires: Wire[] }, s: State): State
   const mirrored = mirrorMembers(prev, s, s.graphs, targets, (id) => [...(s.graphs[id].overrides ?? []), ...s.linkOverrides], delta);
   const graphs = { ...s.graphs };
   const dirty = new Set(s.linkDirty);
+  let mirrorBase = s.mirrorBase;
   for (const id of targets) {
     if (mirrored[id] !== s.graphs[id]) {
+      mirrorBase = withMirrorBase({ ...s, mirrorBase }, id, s.graphs[id]);
       graphs[id] = { ...graphs[id], nodes: mirrored[id].nodes, wires: mirrored[id].wires };
       dirty.add(id);
     }
   }
-  return { ...s, graphs, linkDirty: [...dirty], linkPending: pending };
+  return { ...s, graphs, linkDirty: [...dirty], linkPending: pending, mirrorBase };
+}
+
+/** The members' unedited graphs with `id`'s among them, when a change is
+ * about to reach it and it is still unedited. A member owed a write has
+ * taken a change already; its badge only follows the write. One that is
+ * not in the list has a mark nobody here knows, and is left out. */
+function withMirrorBase(s: State, id: string, graph: { nodes: NodeCard[]; wires: Wire[] }): State["mirrorBase"] {
+  const known = s.images.some((i) => i.id === id);
+  if (!known || editedOf(s, id) || s.linkDirty.includes(id)) return s.mirrorBase;
+  return { ...s.mirrorBase, [id]: { nodes: graph.nodes, wires: graph.wires } };
+}
+
+/** Whether a member holding `graph` is edited: not when that is the graph
+ * it had while unedited, an undo on the photograph that drives it having
+ * taken every change off again. Other takes may hold edits of their own. */
+export function memberEdited(s: State, id: string, graph: { nodes: NodeCard[]; wires: Wire[] }): boolean {
+  const base = s.mirrorBase?.[id];
+  return !base || (s.takes[id]?.length ?? 0) > 1 || !sameEdits(base, graph);
+}
+
+/** Two graphs that hold the same edits. A mirrored change and its undo are
+ * sums, so numbers meet within a rounding; a param set to what leaving it
+ * out means is the same as leaving it out; where a card sits is no edit. */
+function sameEdits(a: { nodes: NodeCard[]; wires: Wire[] }, b: { nodes: NodeCard[]; wires: Wire[] }): boolean {
+  const near = (x: unknown, y: unknown): boolean => {
+    if (typeof x === "number" && typeof y === "number") return Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(x));
+    if (!x || !y || typeof x !== "object" || typeof y !== "object") return x === y;
+    if (Array.isArray(x) !== Array.isArray(y) || (Array.isArray(x) && x.length !== (y as unknown[]).length)) return false;
+    const [p, q] = [x as Record<string, unknown>, y as Record<string, unknown>];
+    return [...new Set([...Object.keys(p), ...Object.keys(q)])].every((k) => near(p[k], q[k]));
+  };
+  const params = (x: Record<string, number>, y: Record<string, number>) =>
+    [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => near(x[k] ?? UNSET_PARAM[k] ?? 0, y[k] ?? UNSET_PARAM[k] ?? 0));
+  const cards = (x: NodeCard[], y: NodeCard[]): boolean => {
+    const byId = new Map(y.map((n) => [n.id, n]));
+    return x.length === y.length && x.every((n) => {
+      const m = byId.get(n.id);
+      if (!m) return false;
+      if (m === n) return true;
+      const { params: pn, groupNodes: gn, x: _x, y: _y, ...rn } = n;
+      const { params: pm, groupNodes: gm, x: _u, y: _v, ...rm } = m;
+      return params(pn, pm) && cards(gn ?? [], gm ?? []) && near(rn, rm);
+    });
+  };
+  const keys = (w: Wire[]) => w.map(wireKey).sort().join("\n");
+  return keys(a.wires) === keys(b.wires) && cards(a.nodes, b.nodes);
 }
 
 type MemberGraph = { nodes: NodeCard[]; wires: Wire[]; backdrops: Backdrop[] };
@@ -15887,6 +15960,8 @@ function reduceInner(s: State, cmd: Command): State {
           i.id === cmd.id ? { ...i, edited: true } : i,
         ),
       };
+    case "mark_unedited":
+      return editedOf(s, cmd.id) ? { ...s, images: s.images.map((i) => (i.id === cmd.id ? { ...i, edited: false } : i)) } : s;
     case "open_quad_edit": {
       // Two to four, first one drives, and only where the adjustment
       // panels are: Graph mode edits one graph honestly and would make
@@ -15911,8 +15986,11 @@ function reduceInner(s: State, cmd: Command): State {
           backdrops: structuredClone(g.backdrops ?? []),
         };
       }
+      let mirrorBase = withMirrorBase(s, driver, s);
+      for (const [id, g] of Object.entries(quadGraphs)) mirrorBase = withMirrorBase({ ...s, mirrorBase }, id, g);
       return {
         ...s,
+        mirrorBase,
         quadEdit: { ids, driver, pinned: [] },
         quadGraphs,
         imageSelection: ids,
@@ -21063,13 +21141,17 @@ function reduceInner(s: State, cmd: Command): State {
       const graph = replayLinkEdits(s, edits, s.linkOverrides);
       const pending = { ...s.linkPending };
       delete pending[cmd.id];
-      return { ...s, ...graph, ...historyEdited(s, cmd.id), linkPending: pending,
-        images: s.images.map((i) => i.id === cmd.id ? { ...i, edited: true } : i) };
+      const mirrorBase = withMirrorBase(s, cmd.id, s);
+      // An edit and its undo that waited together leave nothing behind.
+      const edited = memberEdited({ ...s, mirrorBase }, cmd.id, graph);
+      return { ...s, ...graph, ...(edited ? historyEdited(s, cmd.id) : {}), linkPending: pending, mirrorBase,
+        images: s.images.map((i) => i.id === cmd.id ? { ...i, edited } : i) };
     }
     case "stash_graphs": {
       const graphs = { ...s.graphs };
       const pending = { ...s.linkPending };
       const dirty = new Set(s.linkDirty);
+      let mirrorBase = s.mirrorBase;
       for (const [id, g] of Object.entries(cmd.graphs)) {
         if (id === s.activeImage) continue;
         // A real stash wins over a late disk read; deferred edits are
@@ -21079,13 +21161,16 @@ function reduceInner(s: State, cmd: Command): State {
         let graph: MemberGraph = { nodes: structuredClone(g.nodes), wires: structuredClone(g.wires), backdrops: structuredClone(g.backdrops ?? []) };
         if (pending[id]?.length) {
           const replayed = replayLinkEdits(graph, pending[id], overrides);
-          if (replayed !== graph) dirty.add(id);
+          if (replayed !== graph) {
+            mirrorBase = withMirrorBase({ ...s, mirrorBase }, id, graph);
+            dirty.add(id);
+          }
           graph = replayed;
           delete pending[id];
         }
         graphs[id] = { ...graph, undoStack: [], redoStack: [], overrides };
       }
-      return { ...s, graphs, linkPending: pending, linkDirty: [...dirty] };
+      return { ...s, graphs, linkPending: pending, linkDirty: [...dirty], mirrorBase };
     }
     case "toggle_link_override": {
       const keys = [...new Set(cmd.keys)];

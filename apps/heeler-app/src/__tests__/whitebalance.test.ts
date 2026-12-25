@@ -7,8 +7,8 @@
 // half that can be wrong without looking wrong: a button that moves a
 // slider is obviously alive, and still aiming at the wrong number.
 
-import { describe, expect, it } from "vitest";
-import { AS_SHOT, averageInWorkingSpace, neutralize, toWorkingSpace, wbGains } from "../whitebalance";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AS_SHOT, averageColor, neutralize, toWorkingSpace, wbGains } from "../whitebalance";
 
 /// The engine's wb_gains(), transcribed from
 /// crates/heeler-engine/src/ops.rs. If this ever disagrees with the
@@ -65,12 +65,10 @@ describe("solving a white balance", () => {
       for (const off of balanced(wide, neutralize(wide)!)) expect(off).toBeLessThan(0.02);
       expect(Math.max(...balanced(wide, neutralize(shown)!))).toBeGreaterThan(0.02);
       expect(toWorkingSpace(shown, "rec709")).toEqual(shown);
-      expect(averageInWorkingSpace(shown, "rec709")).toEqual(shown);
     }
-    // White and gray are the same numbers in both spaces, encoded or not.
-    for (const c of [averageInWorkingSpace({ r: 0.5, g: 0.5, b: 0.5 }, "rec2020"), toWorkingSpace({ r: 0.5, g: 0.5, b: 0.5 }, "rec2020")]) {
-      for (const v of [c.r, c.g, c.b]) expect(v).toBeCloseTo(0.5, 4);
-    }
+    // White and gray are the same numbers in both spaces.
+    const c = toWorkingSpace({ r: 0.5, g: 0.5, b: 0.5 }, "rec2020");
+    for (const v of [c.r, c.g, c.b]) expect(v).toBeCloseTo(0.5, 4);
   });
 
   /// A cast beyond what 2000 K can undo: the answer is the floor, and
@@ -132,5 +130,39 @@ describe("solving a white balance", () => {
     expect(wb.temperature).toBeLessThanOrEqual(50000);
     expect(wb.temperature).toBeGreaterThanOrEqual(2000);
     expect(Math.abs(wb.tint)).toBeLessThanOrEqual(150);
+  });
+});
+
+/// Auto took the mean of the frame's display-encoded numbers and handed
+/// it to a solve whose gains multiply linear light. The encoding squeezes
+/// a ratio between channels, so one press took out less than half of a
+/// cast and the button had to be pressed again and again.
+describe("Auto, over a frame's pixels", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const encode = (v: number) => Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
+  /** A frame of these linear pixels, as the canvas hands it back. */
+  const show = (pixels: number[][]) => {
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null;
+      naturalWidth = pixels.length;
+      naturalHeight = 1;
+      set src(_: string) { queueMicrotask(() => this.onload?.()); }
+    });
+    const data = new Uint8ClampedArray(pixels.flatMap((p) => [...p.map(encode), 255]));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {}, getImageData: () => ({ data }) } as never);
+  };
+  it("takes a cast out in one press", async () => {
+    // One gray scene, dark to light, under a warm light.
+    const cast = [1.24, 1, 0.76];
+    show([0.05, 0.1, 0.2, 0.4, 0.6].map((v) => cast.map((c) => c * v)));
+    const wb = neutralize((await averageColor("frame", 128, true))!)!;
+    const gains = wbGains(wb.temperature, wb.tint);
+    const out = cast.map((c, i) => c * gains[i]);
+    const mean = (out[0] + out[1] + out[2]) / 3;
+    for (const v of out) expect(Math.abs(v - mean) / mean, `${wb.temperature} K, tint ${wb.tint}: ${out}`).toBeLessThan(0.02);
+    // The line color wants the frame as it is seen, and still gets that.
+    show([[0.2, 0.2, 0.2]]);
+    expect((await averageColor("frame"))!.r).toBeCloseTo(encode(0.2) / 255, 6);
+    expect((await averageColor("frame", 128, true))!.r).toBeCloseTo(0.2, 2);
   });
 });

@@ -220,6 +220,38 @@ impl Space {
         }
     }
 
+    /// `leaving_value` for what `node_id` answers in `graph`: a picture
+    /// that holds something other than color goes out as it is, as a mask
+    /// does, and one held display-encoded goes through the display curve.
+    pub fn leaving_node(graph: &Graph, node_id: &str, v: crate::Value) -> crate::Value {
+        if Space::holds_data(graph, node_id) {
+            return v;
+        }
+        let display = graph.node(node_id).is_some_and(Space::display_held);
+        Space::of_graph(graph).leaving_value(v, display)
+    }
+
+    /// Whether what `node_id` answers is numbers rather than color: a
+    /// normal map, whose red, green and blue are a direction, straight
+    /// from its node or through nodes that only hand a picture on (Output,
+    /// a crop, one switched off). Converted between color spaces, the
+    /// directions read back from it were wrong. A node that works on the
+    /// map as a picture makes a picture of it.
+    pub fn holds_data(graph: &Graph, node_id: &str) -> bool {
+        let mut id = node_id;
+        // A graph has no loops; the count only bounds a broken one.
+        for _ in 0..=graph.nodes().count() {
+            let Some(n) = graph.node(id) else { return false };
+            let hands_on = !n.enabled || matches!(n.node_type.as_str(), "heeler.output" | "heeler.crop_rotate" | "heeler.depth_map");
+            if !hands_on {
+                return n.node_type == "heeler.depth_normals";
+            }
+            let Some(feed) = graph.incoming(id, "in") else { return false };
+            id = &feed.from.0;
+        }
+        false
+    }
+
     /// Whether a node holds its picture display-encoded (a display-space
     /// source/art-stack node or a layer-life inpaint fill).
     pub fn display_held(node: &Node) -> bool {

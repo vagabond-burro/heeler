@@ -390,8 +390,7 @@ impl Executor {
         sources: &HashMap<String, SourceImage>,
     ) -> Result<Value, EngineError> {
         let v = self.render_working(graph, node_id, sources)?;
-        let display = graph.node(node_id).is_some_and(crate::Space::display_held);
-        Ok(crate::Space::of_graph(graph).leaving_value(v, display))
+        Ok(crate::Space::leaving_node(graph, node_id, v))
     }
 
     /// `render` in the photograph's own working space, as the cache
@@ -1820,6 +1819,42 @@ mod tests {
         assert!((v.as_mask().unwrap().value(0, 0) - 0.2126).abs() < 1e-4);
         // The graph itself is not written on: only the Source says it.
         assert!(rig.graph.node("lum").unwrap().params.get(crate::WORKING_SPACE_PARAM).is_none());
+    }
+
+    /// A normal map is directions packed as numbers, not a color: it
+    /// leaves a photograph worked in Rec. 2020 as it leaves one in
+    /// Rec. 709, from the node and through Output.
+    #[test]
+    fn a_normal_map_leaves_a_wide_graph_as_it_is() {
+        let map = |space: &str, at: &str| {
+            let mut rig = Rig::new();
+            let ramp = ImageBuf { width: 4, height: 1, data: (0..4).flat_map(|x| [0.1 * x as f32, 0.1 * x as f32, 0.1 * x as f32, 1.0]).collect() };
+            source_in(&mut rig, "src", space, ramp);
+            rig.node("heeler.luminance_extract", "lum").wire("src", "out", "lum", "in");
+            rig.node("heeler.depth_normals", "nrm").wire("lum", "out", "nrm", "in");
+            rig.graph.set_param("nrm", "strength", ParamValue::Number(4.0)).unwrap();
+            rig.node("heeler.output", "o").wire("nrm", "out", "o", "in");
+            let v = Executor::new().render(&rig.graph, at, &rig.sources).unwrap();
+            v.as_image().unwrap().data.clone()
+        };
+        for at in ["nrm", "o"] {
+            for (a, b) in map("rec709", at).iter().zip(map("rec2020", at)) {
+                assert!((a - b).abs() < 1e-4, "{at}: {a} in Rec. 709, {b} in Rec. 2020");
+            }
+        }
+        // Handed on by a crop or a node switched off it is still one, and
+        // a node that works on it makes a picture of it.
+        let mut rig = Rig::new();
+        source_in(&mut rig, "src", "rec2020", red());
+        rig.node("heeler.luminance_extract", "lum").wire("src", "out", "lum", "in");
+        rig.node("heeler.depth_normals", "nrm").wire("lum", "out", "nrm", "in");
+        rig.node("heeler.crop_rotate", "crop").wire("nrm", "out", "crop", "in");
+        rig.node("heeler.exposure", "e").wire("crop", "out", "e", "in");
+        rig.node("heeler.output", "o").wire("e", "out", "o", "in");
+        let holds = |rig: &Rig, id: &str| crate::Space::holds_data(&rig.graph, id);
+        assert!(holds(&rig, "crop") && !holds(&rig, "o") && !holds(&rig, "src") && !holds(&rig, "gone"));
+        rig.graph.set_enabled("e", false).unwrap();
+        assert!(holds(&rig, "o"));
     }
 
     #[test]

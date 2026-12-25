@@ -56,6 +56,7 @@ pub mod serve;
 pub mod snaplayouts;
 pub mod trash;
 mod graphstore;
+mod thumbgate;
 pub mod recovery;
 pub mod recipe_files;
 pub mod tone_profiles;
@@ -12283,8 +12284,7 @@ async fn node_thumbs(
             // leaving the graph.
             |id, key| {
                 with_session(&app, |s| Ok(s.executor.get(key))).ok().flatten().map(|v| {
-                    let display = g.node(id).is_some_and(heeler_engine::Space::display_held);
-                    heeler_engine::Space::of_graph(&g).leaving_value(v, display)
+                    heeler_engine::Space::leaving_node(&g, id, v)
                 })
             },
             |id| {
@@ -12578,6 +12578,9 @@ async fn reset_image_edits(app: tauri::AppHandle, image_id: String, revision: u6
     // write: a switch while the reset waited must not clear the new
     // catalog's row for the same id.
     let issued = catalog_generation(&app)?;
+    // A thumbnail of the edits still rendering is not to be stored after
+    // this; the fresh one the page asks for next is.
+    thumbgate::next(&image_id);
     tauri::async_runtime::spawn_blocking(move || {
         let archived = graphstore::reset(&graphs_dir(&app)?, &image_id, revision)?;
         with_catalog_at(&app, issued, |c| {
@@ -12598,6 +12601,7 @@ async fn reset_image_edits(app: tauri::AppHandle, image_id: String, revision: u6
 #[tauri::command]
 async fn clear_thumbnail(app: tauri::AppHandle, image_id: String) -> Result<(), String> {
     let issued = catalog_generation(&app)?;
+    thumbgate::next(&image_id);
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         with_open_catalog_at(&app, issued, |c| c.clear_thumbnail(&image_id).map_err(|e| e.to_string()))?;
         Ok(())
@@ -17141,6 +17145,7 @@ async fn storage_info(app: tauri::AppHandle) -> Result<StorageInfo, String> {
 /// app's own files.
 #[tauri::command]
 async fn clear_thumbnails(app: tauri::AppHandle) -> Result<i64, String> {
+    thumbgate::clear_all();
     catalog_command(app, |c| c.clear_thumbnails().map_err(|e| e.to_string())).await
 }
 
@@ -18088,6 +18093,8 @@ async fn load_thumbnail(
     edge: Option<usize>,
     graph: Option<UiGraph>,
 ) -> Result<String, String> {
+    let issued = catalog_generation(&app)?;
+    let ticket = thumbgate::seen(&image_id);
     tauri::async_runtime::spawn_blocking(move || {
         let edge = edge.unwrap_or(THUMB_EDGE).clamp(240, 1200);
         // The open folder's paths first, copied out of the Session and
@@ -18148,8 +18155,8 @@ async fn load_thumbnail(
                 (heeler_catalog::ThumbKind::Embedded, heeler_io::encode_jpeg(&thumb, 80).map_err(|e| e.to_string())?)
             }
         };
-        let _ = with_open_catalog(&app, |catalog| {
-            let _ = catalog.store_thumbnail(&image_id, kind, &jpeg);
+        let _ = with_open_catalog_at(&app, issued, |catalog| {
+            thumbgate::store(catalog, ticket, &image_id, kind, &jpeg);
             Ok(())
         });
         debug_log!(&app, "thumbnail {image_id}: built at edge {edge} and cached in {}ms", thumb_t0.elapsed().as_millis());
@@ -18231,13 +18238,16 @@ async fn render_thumbnail(
     image_id: String,
     edge: Option<usize>,
 ) -> Result<String, String> {
+    let issued = catalog_generation(&app)?;
+    let ticket = thumbgate::next(&image_id);
     tauri::async_runtime::spawn_blocking(move || {
         let edge = edge.unwrap_or(THUMB_EDGE).clamp(240, 1200);
         let jpeg = render_thumbnail_jpeg(&app, graph, &image_id, edge)?;
-        let _ = with_open_catalog(&app, |catalog| {
+        let _ = with_open_catalog_at(&app, issued, |catalog| {
             // Stored as Rendered, which replaces the Embedded one: the
             // edit is what the user wants to recognize the photo by now.
-            let _ = catalog.store_thumbnail(&image_id, heeler_catalog::ThumbKind::Rendered, &jpeg);
+            // Not when a newer one was asked for while this one rendered.
+            thumbgate::store(catalog, ticket, &image_id, heeler_catalog::ThumbKind::Rendered, &jpeg);
             Ok(())
         });
         Ok(data_url(&jpeg))
@@ -18479,6 +18489,7 @@ async fn save_ui_graph(
                 }
                 let cleared = c.unmark_edited(&image_id).unwrap_or(false);
                 if cleared {
+                    thumbgate::next(&image_id);
                     let _ = c.clear_thumbnail(&image_id);
                 }
                 Ok(cleared)
@@ -19873,7 +19884,9 @@ fn render_preview_attempt(
                             let tail_t0 = std::time::Instant::now();
                             let tail_space = heeler_engine::Space::of_graph(&g);
                             let gpu_result = gpu.run_chain_keyed_in(src_key, &nodes, prefix_img, tail_space).map(|mut out| {
-                                tail_space.leave(&mut out, false);
+                                if !heeler_engine::Space::holds_data(&g, &terminal) {
+                                    tail_space.leave(&mut out, false);
+                                }
                                 out
                             });
                             let tail_ms = tail_t0.elapsed().as_millis();

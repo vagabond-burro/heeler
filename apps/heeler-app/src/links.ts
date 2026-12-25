@@ -10,7 +10,7 @@ import { armAutosave, flushAutosave } from "./autosave";
 import { loadGraph, setImageLinkGroup } from "./bridge";
 import { writeGraphKeepingTakes } from "./copyedits";
 import { logMsg } from "./log";
-import type { Command, State } from "./state";
+import { memberEdited, type Command, type State } from "./state";
 
 type D = (cmd: Command) => void;
 
@@ -64,7 +64,9 @@ async function dropOverrideFiles(state: State, ids: string[]): Promise<void> {
   if (!ids.length) return;
   await flushAutosave();
   for (const id of ids) {
-    const edited = (state.images.find((i) => i.id === id)?.edited ?? false) || state.linkDirty.includes(id);
+    const stash = state.graphs[id];
+    const undone = !!stash && !stash.preRead && !memberEdited(state, id, stash);
+    const edited = !undone && ((state.images.find((i) => i.id === id)?.edited ?? false) || state.linkDirty.includes(id));
     armAutosave(id, 0, async (revision) => {
       const file = await loadGraph(id);
       if (!file?.linkOverrides?.length) return;

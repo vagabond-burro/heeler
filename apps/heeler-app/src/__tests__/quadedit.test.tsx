@@ -313,6 +313,21 @@ describe("the async side", () => {
     expect(sent).toContainEqual({ type: "mark_edited", id: "4866" });
     expect(sent).toContainEqual({ type: "mark_edited", id: "4867" });
   });
+
+  it("a pane whose edit was undone, or that never took one, is not marked edited", async () => {
+    const s0 = initialState();
+    const base = { ...s0, images: s0.images.map((i) => ({ ...i, edited: false })) };
+    const opened = run(base, { type: "open_quad_edit", ids: [s0.activeImage, "4866"], graphs: {} });
+    const marks = async (s: State) => {
+      const sent: Command[] = [];
+      await persistQuadMembers(s, (c) => sent.push(c));
+      return sent.filter((c) => c.type === "mark_edited" || c.type === "mark_unedited").map((c) => c.type);
+    };
+    expect(await marks(opened)).toEqual(["mark_unedited"]);
+    const edited = run(opened, { type: "set_param", id: "exposure", param: "exposure", value: 1.5 }, { type: "end_gesture" });
+    expect(await marks(edited)).toEqual(["mark_edited"]);
+    expect(await marks(run(edited, { type: "undo" }))).toEqual(["mark_unedited"]);
+  });
 });
 
 it("leaving quad edit inside the debounce window keeps member writes for close", async () => {

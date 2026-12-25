@@ -26,7 +26,9 @@ export async function writeGraphKeepingTakes(
    * a bookkeeping write (dropping link overrides) keeps what was there */
   edited = true,
   source?: RenderedSource,
-): Promise<void> {
+  /** the photograph is unedited again, so the catalog drops its mark */
+  unedited = false,
+): Promise<boolean> {
   const loaded = await loadGraphResult(id);
   if (loaded.status === "blocked") throw new Error(`${loaded.path}: ${loaded.error}`);
   const existing = loaded.status === "ready" ? loaded.graph : null;
@@ -41,7 +43,7 @@ export async function writeGraphKeepingTakes(
           : v,
       )
     : undefined;
-  await saveGraph(
+  return saveGraph(
     id,
     {
       ...graph,
@@ -55,6 +57,7 @@ export async function writeGraphKeepingTakes(
     revision,
     false,
     source,
+    unedited,
   );
 }
 

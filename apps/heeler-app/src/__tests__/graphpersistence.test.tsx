@@ -600,3 +600,93 @@ describe("a photograph whose edits are on another computer", () => {
     view.unmount();
   });
 });
+
+/// A linked photograph took the driver's edit and its badge, and kept the
+/// badge when the edit was undone, though its graph was back where it
+/// began: the mirrored write always marked it edited.
+describe("undoing an edit that reached a linked photograph", () => {
+  const linked = (edited = false) => {
+    const base = initialState();
+    const s = reduce(base, { type: "set_link_group", ids: [base.activeImage, "4866"], group: "review" });
+    return edited ? { ...s, images: s.images.map((i) => (i.id === "4866" ? { ...i, edited: true } : i)) } : s;
+  };
+  const badge = () => current().images.find((i) => i.id === "4866")!.edited;
+  const saves = () => native.save.mock.calls.filter((c) => c[0] === "4866");
+  const lastSave = () => saves()[saves().length - 1];
+  const flush = async () => { await act(async () => { await flushAutosave(); }); await settle(); };
+  it("leaves it unedited, in the ribbon and in the catalog", async () => {
+    const view = render(<Harness start={linked()} />); await settle();
+    await act(async () => send({ type: "set_param", id: "exposure", param: "exposure", value: 1.25 }));
+    await flush();
+    expect(badge()).toBe(true);
+    expect(lastSave()[2]).toBe(true);
+    native.save.mockClear();
+    await act(async () => send({ type: "undo" }));
+    await flush();
+    expect(current().graphs["4866"].nodes.find((n) => n.id === "exposure")!.params.exposure ?? 0).toBe(0);
+    expect(badge()).toBe(false);
+    // Not edited, and the catalog told to drop its mark.
+    expect(lastSave()[2]).toBe(false);
+    expect(lastSave()[6]).toBe(true);
+    // Redo is an edit again, and part of the way back still is one.
+    await act(async () => send({ type: "redo" }));
+    await flush();
+    expect(badge()).toBe(true);
+    await act(async () => send({ type: "end_gesture" }));
+    await act(async () => send({ type: "set_param", id: "stdcolor", param: "temperature", value: 5000 }));
+    await flush();
+    await act(async () => send({ type: "undo" }));
+    await flush();
+    expect(badge()).toBe(true);
+    expect(lastSave()[2]).toBe(true);
+    view.unmount();
+  });
+  it("keeps the badge of one that had edits of its own", async () => {
+    // Its saved edits, so it is not taken for one whose file is missing.
+    const s = linked(true);
+    native.load.mockResolvedValue({ status: "ready", graph: { nodes: s.nodes, wires: s.wires } });
+    const view = render(<Harness start={s} />); await settle();
+    await act(async () => send({ type: "set_param", id: "exposure", param: "exposure", value: 1.25 }));
+    await flush();
+    await act(async () => send({ type: "undo" }));
+    await flush();
+    expect(badge()).toBe(true);
+    expect(lastSave()[2]).toBe(true);
+    view.unmount();
+  });
+  it("leaves nothing behind when both waited for its graph to be read", async () => {
+    const read = deferred<unknown>();
+    native.load.mockImplementation((id: string) => (id === "4866" ? read.promise : Promise.resolve({ status: "absent" })));
+    const view = render(<Harness start={linked()} />); await settle();
+    await act(async () => send({ type: "set_param", id: "exposure", param: "exposure", value: 1.25 }));
+    await act(async () => send({ type: "undo" }));
+    expect(current().linkPending!["4866"]).toHaveLength(2);
+    native.load.mockResolvedValue({ status: "absent" });
+    await act(async () => read.resolve({ status: "absent" }));
+    await flush();
+    expect(badge()).toBe(false);
+    for (const c of saves()) expect(c[2]).toBe(false);
+    view.unmount();
+  });
+  it("in Edit Together too, and the library's counts are read again", async () => {
+    const base = initialState();
+    const s = reduce(base, { type: "open_quad_edit", ids: [base.activeImage, "4866"], graphs: {} });
+    // What the catalog answers: true when it dropped a mark.
+    native.save.mockImplementation(async (...a: unknown[]) => a[6] === true && badge());
+    const view = render(<Harness start={s} />); await settle();
+    await flush();
+    // Opening it is no edit.
+    expect(badge()).toBe(false);
+    await act(async () => send({ type: "set_param", id: "exposure", param: "exposure", value: 1.25 }));
+    await flush();
+    expect(badge()).toBe(true);
+    commands = [];
+    await act(async () => send({ type: "undo" }));
+    await flush();
+    expect(badge()).toBe(false);
+    expect(lastSave()[2]).toBe(false);
+    expect(lastSave()[6]).toBe(true);
+    await vi.waitFor(() => expect(commands.some((c) => c.type === "set_folders")).toBe(true));
+    view.unmount();
+  });
+});

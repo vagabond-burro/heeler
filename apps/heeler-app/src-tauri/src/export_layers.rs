@@ -360,7 +360,8 @@ fn render_export_layers_holding(
         // source nodes (heeler.file/heeler.catalog with space="display")
         // already exited through the display curve in Executor::render /
         // render_banded.
-        let already_display = g.node(&conn.from.0).is_some_and(heeler_engine::Space::display_held);
+        let already_display = g.node(&conn.from.0).is_some_and(heeler_engine::Space::display_held)
+            || heeler_engine::Space::holds_data(&g, &conn.from.0);
         if finish.is_some() && !already_display {
             if let Value::Image(img) = &value {
                 let space = heeler_engine::Space::of_graph(&g);

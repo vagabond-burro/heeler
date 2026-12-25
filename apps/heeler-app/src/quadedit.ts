@@ -5,7 +5,7 @@ import { armAutosave } from "./autosave";
 
 import { loadGraph, renderThumbnail } from "./bridge";
 import { writeGraphKeepingTakes } from "./copyedits";
-import type { Command, State } from "./state";
+import { memberEdited, type Command, type State } from "./state";
 
 type D = (cmd: Command) => void;
 
@@ -58,12 +58,13 @@ export async function persistQuadMembers(
   const q = state.quadEdit;
   if (!q) return;
   for (const [id, g] of Object.entries(state.quadGraphs)) {
+    const edited = memberEdited(state, id, g);
     await writeGraphKeepingTakes(id, {
       nodes: g.nodes,
       wires: g.wires,
       backdrops: g.backdrops,
-    }, undefined, true, state.images.find(i => i.id === id));
-    dispatch({ type: "mark_edited", id });
+    }, undefined, edited, state.images.find(i => i.id === id), !edited);
+    dispatch({ type: edited ? "mark_edited" : "mark_unedited", id });
     const src = await renderThumbnail(
       { ...state, nodes: g.nodes, wires: g.wires } as State,
       id,
@@ -73,14 +74,16 @@ export async function persistQuadMembers(
 }
 
 /** Members enter the same close/Retry queue at edit time, before any debounce
- * can be canceled by leaving quad edit or closing the window. */
-export function queueQuadMembers(state: State, dispatch: D, delay: number): void {
+ * can be canceled by leaving quad edit or closing the window. `cleared` runs
+ * when the catalog dropped a member's edited mark, for the counts it moves. */
+export function queueQuadMembers(state: State, dispatch: D, delay: number, cleared?: () => void): void {
   if (!state.quadEdit) return;
   for (const [id, graph] of Object.entries(state.quadGraphs)) {
     if (id === state.activeImage) continue;
     armAutosave(id, delay, async revision => {
-      await writeGraphKeepingTakes(id, graph, revision, true, state.images.find(i => i.id === id));
-      dispatch({ type: "mark_edited", id });
+      const edited = memberEdited(state, id, graph);
+      if (await writeGraphKeepingTakes(id, graph, revision, edited, state.images.find(i => i.id === id), !edited)) cleared?.();
+      dispatch({ type: edited ? "mark_edited" : "mark_unedited", id });
       const src = await renderThumbnail({ ...state, nodes: graph.nodes, wires: graph.wires } as State, id);
       if (src) dispatch({ type: "set_thumb", id, src });
     });

@@ -43,6 +43,28 @@ describe("linked photographs", () => {
     expect(grade(undone.graphs["4866"].nodes)).toBe(40);
   });
 
+  /// A layer's node carries no Opacity until its slider moves, so undoing
+  /// the first move takes the param away. The mirror read only what the
+  /// node still had, and the member stayed at the undone value.
+  it("an undo that takes a param away takes it off the member too, down to the member's own", () => {
+    const s0 = linked();
+    const id = "exposure";
+    const opacity = (s: State, of?: string) => (of ? s.graphs[of] : s).nodes.find((n) => n.id === id)!.params.opacity;
+    expect(opacity(s0)).toBeUndefined();
+    const moved = run(s0, { type: "set_param", id, param: "opacity", value: 40 }, { type: "end_gesture" });
+    expect(opacity(moved, "4866")).toBe(40);
+    const undone = run(moved, { type: "undo" });
+    expect(opacity(undone)).toBeUndefined();
+    expect(opacity(undone, "4866")).toBeUndefined();
+    expect(opacity(run(undone, { type: "redo" }), "4866")).toBe(40);
+    // One that had moved its own comes back to that.
+    const own = structuredClone(s0.graphs["4866"]);
+    own.nodes.find((n) => n.id === id)!.params.opacity = 90;
+    const ahead = run({ ...s0, graphs: { ...s0.graphs, "4866": own } }, { type: "set_param", id, param: "opacity", value: 40 }, { type: "end_gesture" });
+    expect(opacity(ahead, "4866")).toBe(30);
+    expect(opacity(run(ahead, { type: "undo" }), "4866")).toBe(90);
+  });
+
   /* (2026-09-09): "I had selected 5 images and linked them. Then selected
    * two others and linked them. I did not apply any changes to the second
    * set of 2 I linked but for some reason their settings were changed"

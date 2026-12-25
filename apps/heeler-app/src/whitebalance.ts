@@ -108,16 +108,6 @@ export function toWorkingSpace(c: { r: number; g: number; b: number }, space: st
   };
 }
 
-/** averageColor's answer, which is display-encoded, in the working
- * space, encoded as it came: Auto's sample for neutralize. */
-export function averageInWorkingSpace(c: { r: number; g: number; b: number }, space: string): { r: number; g: number; b: number } {
-  if (space !== "rec2020") return c;
-  const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-  const shown = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
-  const w = toWorkingSpace({ r: linear(c.r), g: linear(c.g), b: linear(c.b) }, space);
-  return { r: shown(w.r), g: shown(w.g), b: shown(w.b) };
-}
-
 /** The average color of a frame, for Auto: gray world, the oldest
  * automatic white balance there is and the only one that needs nothing
  * but the picture. Returns null where there is no canvas (tests, and
@@ -125,10 +115,16 @@ export function averageInWorkingSpace(c: { r: number; g: number; b: number }, sp
  *
  * Sampled on a small canvas rather than at full size: an average does
  * not get more true with more pixels, and this runs on a click.
+ *
+ * `light` averages the pixels' linear light, which is what a white
+ * balance solve wants: its gains multiply linear light, and a mean of the
+ * display-encoded numbers has the cast squeezed, so Auto took out only
+ * part of it. Without it the answer is the color as it is seen, encoded.
  */
 export async function averageColor(
   url: string,
   edge = 128,
+  light = false,
 ): Promise<{ r: number; g: number; b: number } | null> {
   if (typeof document === "undefined") return null;
   const img = await new Promise<HTMLImageElement | null>((done) => {
@@ -149,6 +145,7 @@ export async function averageColor(
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, w, h);
     const { data } = ctx.getImageData(0, 0, w, h);
+    const value = (v: number) => (!light ? v : 255 * (v <= 10.31475 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
     let r = 0;
     let g = 0;
     let b = 0;
@@ -158,9 +155,9 @@ export async function averageColor(
       // and a frame with a lot of shadow would otherwise be balanced
       // against its own black.
       if (data[i] + data[i + 1] + data[i + 2] < 24) continue;
-      r += data[i];
-      g += data[i + 1];
-      b += data[i + 2];
+      r += value(data[i]);
+      g += value(data[i + 1]);
+      b += value(data[i + 2]);
       n += 1;
     }
     if (n === 0) return null;

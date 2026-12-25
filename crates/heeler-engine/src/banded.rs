@@ -1147,8 +1147,7 @@ pub fn render_banded(
             Value::Mask(m) => m.height,
         };
         // Out of the graph in Rec. 709 numbers, as Executor::render's are.
-        let display = graph.node(terminals[t]).is_some_and(crate::Space::display_held);
-        sink(t, y0, space.leaving_value(v, display))?;
+        sink(t, y0, crate::Space::leaving_node(graph, terminals[t], v))?;
         if t == 0 && !BAND_PROGRESS.with(|p| p.borrow_mut().as_mut().is_none_or(|f| f(y0 + rows, frame_h))) {
             return Err(EngineError::Cancelled);
         }

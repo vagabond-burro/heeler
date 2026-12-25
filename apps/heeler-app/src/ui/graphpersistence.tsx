@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { State, Command } from "../state";
-import { clampAutosaveDelay, needsMergedDefaults, needsProfileDefaults, needsRenderedBypass } from "../state";
+import { clampAutosaveDelay, memberEdited, needsMergedDefaults, needsProfileDefaults, needsRenderedBypass } from "../state";
 import { armAutosave, flushAutosave, autosaves, saveBeforeClose } from "../autosave";
 import { nextSaveRevision } from "../saverevision";
 import { clearThumbnail, importMissingEdits, isTauri, lensProfileFor, loadGraphResult, loadLastGoodGraph, loadThumbnail, saveGraph, renderThumbnail, type GraphLoadResult } from "../bridge";
@@ -191,7 +191,7 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
       }
       if (linked && !linked.preRead) {
         g = { ...g, nodes: linked.nodes, wires: linked.wires, backdrops: linked.backdrops, linkOverrides: linked.overrides ?? [] };
-        dispatch({ type: "mark_edited", id: image });
+        dispatch({ type: memberEdited(stateRef.current, image, linked) ? "mark_edited" : "mark_unedited", id: image });
       }
       graphReady.current = image;
       setLoadedImage(image);
@@ -441,7 +441,9 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
   }, []);
 
   useEffect(() => {
-    if (isTauri() && state.quadEdit) queueQuadMembers(state, dispatch, clampAutosaveDelay(state.prefs.autosaveDelayMs));
+    if (isTauri() && state.quadEdit) queueQuadMembers(state, dispatch, clampAutosaveDelay(state.prefs.autosaveDelayMs), () => {
+      void refreshLibrary(dispatch).catch((error) => logMsg("error", String(error)));
+    });
   }, [state.quadGraphs, state.quadEdit, state.prefs.autosaveDelayMs]);
 
   // Linked photographs (2026-09-09). When the active photograph is in a
@@ -482,10 +484,14 @@ export function GraphPersistence({ state, dispatch }: { state: State; dispatch: 
       const graph = state.graphs[id];
       if (!graph || id === state.activeImage) continue;
       armAutosave(id, delay, async (revision) => {
-        await writeGraphKeepingTakes(id, { nodes: graph.nodes, wires: graph.wires, backdrops: graph.backdrops, linkOverrides: graph.overrides ?? [] }, revision, true, state.images.find(i => i.id === id));
+        // An undo on the photograph that drives this one may have taken
+        // its last edit off again.
+        const edited = memberEdited(state, id, graph);
+        const cleared = await writeGraphKeepingTakes(id, { nodes: graph.nodes, wires: graph.wires, backdrops: graph.backdrops, linkOverrides: graph.overrides ?? [] }, revision, edited, state.images.find(i => i.id === id), !edited);
+        if (cleared) void refreshLibrary(dispatch).catch((error) => logMsg("error", String(error)));
         if (!graphIsCurrent(stateRef.current, id, graph)) return;
         dispatch({ type: "link_saved", id, graph });
-        dispatch({ type: "mark_edited", id });
+        dispatch({ type: edited ? "mark_edited" : "mark_unedited", id });
         const src = await renderThumbnail({ ...stateRef.current, nodes: graph.nodes, wires: graph.wires, activeImage: id } as State, id);
         if (src && graphIsCurrent(stateRef.current, id, graph)) dispatch({ type: "set_thumb", id, src });
       });
