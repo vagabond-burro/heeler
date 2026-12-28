@@ -183,7 +183,7 @@ describe("Add", () => {
   it("searches names, groups and descriptions, every word", () => {
     const all = addChoices(fresh());
     expect(all.length).toBeGreaterThan(25);
-    expect(all.every((c) => c.blurb.length > 0 || c.title === "Color Sets")).toBe(true);
+    expect(all.filter((c) => c.blurb.length === 0).map((c) => c.title)).toEqual([]);
     expect(searchAddChoices(all, "")).toBe(all);
     expect(searchAddChoices(all, "equal").map((c) => c.title)).toEqual(["Tone Equalizer"]);
     // Best first, since Enter adds the first: the section named for what

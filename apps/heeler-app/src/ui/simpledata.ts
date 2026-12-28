@@ -558,6 +558,7 @@ export const SECTION_BLURBS: Record<string, string> = {
   "Color Wheels": "Grade like a suite: push shadows, midtones, and highlights each toward a color of their own",
   "Color Tune": "Color by band: pick a hue range and move its hue, saturation, and brightness without touching the rest",
   "Color Bend": "Steer one color toward another: choose a source hue, aim it, and only that color moves",
+  "Color Sets": "Named ranges of hue, each graded on its own: pick a color, set how far the range reaches, then shift its hue, saturation and exposure and even it out",
   Recolor: "Reroute colors wholesale: a routing grid from the picture's hues to the ones you want",
   Detail: "Midtone contrast at three scales: texture for the fine grain, clarity for presence, dehaze for atmosphere",
   "Noise Reduction": "Quiet the sensor's noise by averaging similar patches, so flat areas calm down and edges stay edges",
