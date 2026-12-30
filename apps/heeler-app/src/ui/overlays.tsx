@@ -1091,6 +1091,7 @@ function BrushCursor({
   // on the data alone never re-runs when it appears, so the canvas
   // mounted and stayed blank. This runs on attach AND whenever the
   // identity below changes, which is exactly when it needs repainting.
+  const space = shownSpace();
   const px = at ? at[0] * w : 0;
   const py = at ? at[1] * h : 0;
   const rr = Math.max(1, radius * Math.min(w, h));
@@ -1190,7 +1191,7 @@ function BrushCursor({
         }
       }
     },
-    [data, size, erasing, dabAlpha, tint, dabPreview, px, py, rr, w, h],
+    [data, size, erasing, dabAlpha, tint, dabPreview, px, py, rr, w, h, space],
   );
   if (picking || !at || w <= 0 || h <= 0) return null;
   const x = at[0] * w;
@@ -1209,6 +1210,7 @@ function BrushCursor({
           the photograph you are aiming at. */}
       {showDab && data && (
         <canvas
+          key={space}
           ref={attachDab}
           data-testid="brush-cursor-dab"
           // The tint as text, so a test can see what color the dab is

@@ -250,6 +250,8 @@ describe("in the app", () => {
     await openPhotoSelect(user);
     const tagged = screen.getByTestId("menu-photo-select-tagged");
     expect(tagged).toBeDisabled();
-    expect(tagged.closest("[data-hint]")!.getAttribute("data-hint")).toMatch(/No photograph in the catalog has a tag yet/);
+    await waitFor(() =>
+      expect(tagged.closest("[data-hint]")!.getAttribute("data-hint")).toMatch(/No photograph in the catalog has a tag yet/),
+    );
   });
 });

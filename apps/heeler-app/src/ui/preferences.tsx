@@ -6,7 +6,7 @@ import { SECTIONS } from "./simpledata";
 import { SHIPPED_DEFAULT_SECTIONS, TONE_PROFILE_ROW } from "../recipes";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command, State } from "../state";
-import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace, finishedSections } from "../state";
+import { PREVIEW_SPACES, VIEW_SPACE_LABEL, viewSpace, finishedSections, orderedDefaultSections } from "../state";
 import { BACKUP_CADENCES, RAW_SHARPENING, tetherShown, DEFAULT_PREFS, MASK_OVERLAY_COLORS, clampMaskOverlayOpacity, SHAPE_LINE_WIDTH_RANGE, clampAutosaveDelay, clampGesturePreviewEdge, clampGrainStep, clampPreviewEdge, clampShapeLineWidth, clampTetherPoll, clampThumbnailEdge, clampViewerRotationStep, clampViewerZoomRate, ribbonBounds, clampDepthSetting, DEPTH_SIZES, DA3_DEPTH_SIZES, DEPTH_MODELS, depthSizesFor, isDepthModelId, snapDepthSize } from "../state";
 import {
   catalogUpgradeAlwaysBackup,
@@ -227,6 +227,24 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
           </div>
           {chosen.map((title, i) => {
             const mark = lineOn(title);
+            const moveAllowed = (to: number) => {
+              if (to < 0 || to >= chosen.length) return false;
+              const restList = chosen.filter((t) => t !== title);
+              const next = orderedDefaultSections([...restList.slice(0, to), title, ...restList.slice(to)]);
+              return next.some((t, idx) => t !== chosen[idx]);
+            };
+            const canUp = moveAllowed(i - 1);
+            const canDown = moveAllowed(i + 1);
+            const upHint = i === 0
+              ? `${title} is first`
+              : !canUp
+                ? `${title} reads Depth Map and must stay below it`
+                : `Move ${title} up: it runs earlier in a new photograph's graph`;
+            const downHint = i === chosen.length - 1
+              ? `${title} is last`
+              : !canDown
+                ? `${title} must stay above the depth sections that read it`
+                : `Move ${title} down: it runs later in a new photograph's graph`;
             return (
               <div
                 key={title}
@@ -236,13 +254,13 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
               >
                 {handle(title)}
                 {/* The hint rides the wrapper: a disabled button takes no hover. */}
-                <span style={{ display: "grid" }} data-hint={i === 0 ? `${title} is first` : `Move ${title} up: it runs earlier in a new photograph's graph`}>
-                  <button type="button" data-testid={`prefs-default-up-${slug(title)}`} aria-label={`Move ${title} up`} disabled={i === 0} style={{ ...icon, opacity: i === 0 ? 0.25 : 1 }} onClick={() => put(title, i - 1)}>
+                <span style={{ display: "grid" }} data-hint={upHint}>
+                  <button type="button" data-testid={`prefs-default-up-${slug(title)}`} aria-label={`Move ${title} up`} disabled={!canUp} style={{ ...icon, opacity: !canUp ? 0.25 : 1 }} onClick={() => put(title, i - 1)}>
                     <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M2 6.5l3-3 3 3" /></svg>
                   </button>
                 </span>
-                <span style={{ display: "grid" }} data-hint={i === chosen.length - 1 ? `${title} is last` : `Move ${title} down: it runs later in a new photograph's graph`}>
-                  <button type="button" data-testid={`prefs-default-down-${slug(title)}`} aria-label={`Move ${title} down`} disabled={i === chosen.length - 1} style={{ ...icon, opacity: i === chosen.length - 1 ? 0.25 : 1 }} onClick={() => put(title, i + 1)}>
+                <span style={{ display: "grid" }} data-hint={downHint}>
+                  <button type="button" data-testid={`prefs-default-down-${slug(title)}`} aria-label={`Move ${title} down`} disabled={!canDown} style={{ ...icon, opacity: !canDown ? 0.25 : 1 }} onClick={() => put(title, i + 1)}>
                     <svg width="10" height="10" viewBox="0 0 10 10" {...stroke}><path d="M2 3.5l3 3 3-3" /></svg>
                   </button>
                 </span>
@@ -290,7 +308,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
             );
           })}
           {chosen.every((t) => t === TONE_PROFILE_ROW) && (
-            <div data-testid="prefs-default-in-empty" style={{ padding: "10px 6px", fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)", boxShadow: drag && typeof drag.to === "number" ? "inset 0 2px 0 var(--accent)" : undefined }}>
+            <div data-testid="prefs-default-in-empty" style={{ padding: "10px 6px", fontSize: 11, lineHeight: 1.5, color: "var(--text-faint)" }}>
               Nothing but the source and its tone profile. A new photograph starts with no sections; bring one across from the right.
             </div>
           )}
@@ -298,7 +316,7 @@ function DefaultGraphControl({ state, dispatch }: { state: State; dispatch: D })
         <div
           ref={outBox}
           data-testid="prefs-default-out"
-          style={{ display: "flex", flexDirection: "column", outline: drag && drag.to === "out" && chosen.includes(drag.title) ? "1px solid var(--accent)" : undefined, outlineOffset: 2 }}
+          style={{ display: "flex", flexDirection: "column", outline: drag && drag.to === "out" && drag.title !== TONE_PROFILE_ROW && chosen.includes(drag.title) ? "1px solid var(--accent)" : undefined, outlineOffset: 2 }}
         >
           <div style={head}>Not included</div>
           {rest.map((title, i) => (

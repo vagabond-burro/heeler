@@ -51,12 +51,15 @@ const CHOICE_NOTE: Record<AddChoice["state"], { tag: string; hint: (title: strin
 export function AddSectionList({
   choices,
   onLayer,
+  layerName,
   dispatch,
   onClose,
 }: {
   choices: AddChoice[];
   /** a Develop layer is selected: the sections go to it */
   onLayer: boolean;
+  /** name of the active Develop layer, when onLayer is true */
+  layerName?: string;
   dispatch: D;
   onClose: () => void;
 }) {
@@ -69,7 +72,7 @@ export function AddSectionList({
   const searching = query.trim() !== "";
   // The keyboard walks the entries that can be added, in the order shown.
   const live = hits.filter((c) => c.command);
-  const at = Math.min(sel, Math.max(0, live.length - 1));
+  const at = live.length === 0 ? 0 : Math.max(0, Math.min(sel, live.length - 1));
   const activeChoice = live[at];
   const optionId = (title: string) => `${listId}-opt-${slugOf(title)}`;
   useEffect(() => {
@@ -84,7 +87,7 @@ export function AddSectionList({
     dispatch(choice.command);
     onClose();
   };
-  const label = onLayer ? "Add a section to the layer" : "Add a section";
+  const label = onLayer ? (layerName ? `Add a section to ${layerName}` : "Add a section to the layer") : "Add a section";
   const box = (
     <div
       data-testid="section-add-backdrop"
@@ -107,10 +110,10 @@ export function AddSectionList({
             onClose();
           } else if (e.key === "ArrowDown") {
             e.preventDefault();
-            setSel(Math.min(live.length - 1, at + 1));
+            if (live.length > 0) setSel(Math.min(live.length - 1, at + 1));
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
-            setSel(Math.max(0, at - 1));
+            if (live.length > 0) setSel(Math.max(0, at - 1));
           } else if (e.key === "Enter" && (e.target === e.currentTarget || e.target instanceof HTMLInputElement)) {
             // From the search field or the box itself; a button that has
             // the keyboard takes its own Enter.
@@ -139,7 +142,7 @@ export function AddSectionList({
           aria-autocomplete="list"
           aria-controls={listId}
           aria-activedescendant={activeChoice ? optionId(activeChoice.title) : undefined}
-          placeholder={onLayer ? "Add a section to the layer…" : "Add a section…"}
+          placeholder={`${label}…`}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -223,6 +226,21 @@ export function AddSectionList({
             </div>
           )}
         </div>
+        <div
+          style={{
+            padding: "5px 12px",
+            borderTop: "1px solid var(--line-1)",
+            fontSize: 11,
+            color: "var(--text-faint)",
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 8,
+            flex: "none",
+          }}
+        >
+          <span>↑↓ move · Enter add · Esc close</span>
+          {onLayer && <span>Whole-photo sections stay dimmed on a layer</span>}
+        </div>
       </div>
     </div>
   );
@@ -242,6 +260,7 @@ export function PlainSection({
   width,
   frame,
   onMenu,
+  onToggleAll,
 }: {
   /** the name the panel lists it under: the node's own, numbered when
    * another section already has it */
@@ -253,6 +272,8 @@ export function PlainSection({
   frame?: string | null;
   /** the header was right-clicked: the panel opens the section menu */
   onMenu: (at: { x: number; y: number }) => void;
+  /** Alt-click / Alt+Shift-click collapses or expands all sections */
+  onToggleAll?: (shiftKey: boolean) => void;
 }) {
   const slug = slugOf(title);
   const closed = state.sectionsClosed.includes(title);
@@ -277,7 +298,10 @@ export function PlainSection({
           aria-expanded={!closed}
           aria-label={`${title} section`}
           data-hint={`${node.note || `The ${title} node, with the controls it has in the graph`}${closed ? " · click to open" : " · click to collapse"}`}
-          onClick={() => dispatch({ type: "toggle_section", title })}
+          onClick={(e) => {
+            if (e.altKey && onToggleAll) onToggleAll(e.shiftKey);
+            else dispatch({ type: "toggle_section", title });
+          }}
           style={{ all: "unset", cursor: "pointer", display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0, alignSelf: "stretch" }}
         >
           <svg

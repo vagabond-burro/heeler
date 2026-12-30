@@ -125,6 +125,9 @@ pub fn set_png_dpi(png: &mut Vec<u8>, dpi: u32) {
 /// already there is replaced. No-op on anything that is not a WebP whose
 /// chunks read cleanly.
 pub(crate) fn set_webp_profile(webp: &mut Vec<u8>, profile: &[u8], width: u32, height: u32) {
+    if profile.is_empty() || u32::try_from(profile.len()).is_err() {
+        return;
+    }
     if webp.len() < 20 || &webp[0..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
         return;
     }
@@ -184,7 +187,9 @@ pub(crate) fn set_webp_profile(webp: &mut Vec<u8>, profile: &[u8], width: u32, h
     for (fourcc, body) in rest {
         push(&mut out, fourcc, body);
     }
-    let riff = (out.len() - 8) as u32;
+    let Ok(riff) = u32::try_from(out.len() - 8) else {
+        return;
+    };
     out[4..8].copy_from_slice(&riff.to_le_bytes());
     *webp = out;
 }
@@ -270,7 +275,9 @@ pub fn set_webp_dpi(webp: &mut Vec<u8>, dpi: u32, width: u32, height: u32) {
         }
     }
     push(&mut out, b"EXIF", &exif);
-    let riff = (out.len() - 8) as u32;
+    let Ok(riff) = u32::try_from(out.len() - 8) else {
+        return;
+    };
     out[4..8].copy_from_slice(&riff.to_le_bytes());
     *webp = out;
 }
@@ -410,6 +417,21 @@ mod tests {
             assert_eq!(u32::from_le_bytes(webp[4..8].try_into().unwrap()) as usize, webp.len() - 8, "the RIFF size covers the file");
             let back = image::load_from_memory(&webp).unwrap();
             assert_eq!((back.width(), back.height()), (24, 16));
+        }
+    }
+
+    /// No profile to write leaves the file as it is, one it already
+    /// carries included: it wrote an empty ICCP chunk over it.
+    #[test]
+    fn an_empty_profile_leaves_a_webp_alone() {
+        let plain = crate::encode_webp(&picture(), 90).unwrap();
+        let mut tagged = plain.clone();
+        set_webp_profile(&mut tagged, &crate::srgb_profile(), 24, 16);
+        assert_eq!(webp_chunks(&tagged).iter().filter(|c| c.0 == "ICCP").count(), 1);
+        for before in [plain, tagged] {
+            let mut webp = before.clone();
+            set_webp_profile(&mut webp, &[], 24, 16);
+            assert!(webp == before);
         }
     }
 

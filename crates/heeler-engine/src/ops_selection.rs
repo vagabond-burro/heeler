@@ -686,13 +686,14 @@ fn channel_plane(src: &ImageBuf, channel: &str, space: crate::Space) -> Vec<f32>
         // "select by contrast" select detail rather than tone.
         let mut lum = ImageBuf::new(src.width, src.height);
         lum.data.par_chunks_mut(4).enumerate().for_each(|(i, o)| {
-            // Luma of the display channels, not display of the linear
-            // luma: the ants build their contrast plane from byte luma,
-            // and the two orders do not commute.
-            let l = space.luma(
-                to_display(src.data[i * 4].max(0.0)),
-                to_display(src.data[i * 4 + 1].max(0.0)),
-                to_display(src.data[i * 4 + 2].max(0.0)),
+            // Convert linear working RGB to Rec. 709 before display encoding
+            // so the contrast plane sits on the same sRGB display axis as the
+            // preview histogram and ants in both Rec. 709 and Rec. 2020 graphs.
+            let [r, g, b] = space.to_rec709([src.data[i * 4], src.data[i * 4 + 1], src.data[i * 4 + 2]]);
+            let l = crate::Space::Rec709.luma(
+                to_display(r.max(0.0)),
+                to_display(g.max(0.0)),
+                to_display(b.max(0.0)),
             );
             o[0] = l;
             o[1] = l;
@@ -713,13 +714,14 @@ fn channel_plane(src: &ImageBuf, channel: &str, space: crate::Space) -> Vec<f32>
     (0..n)
         .into_par_iter()
         .map(|i| {
-            // Encode first, derive after: every axis is a function of
-            // the display channels, exactly as the histogram and the
-            // ants compute it.
+            // Convert linear working RGB to Rec. 709 before display encoding:
+            // every axis sits on the same sRGB display scale as the preview
+            // histogram and the ants, regardless of working space.
+            let [r, g, b] = space.to_rec709([src.data[i * 4], src.data[i * 4 + 1], src.data[i * 4 + 2]]);
             let d = [
-                to_display(src.data[i * 4].max(0.0)),
-                to_display(src.data[i * 4 + 1].max(0.0)),
-                to_display(src.data[i * 4 + 2].max(0.0)),
+                to_display(r.max(0.0)),
+                to_display(g.max(0.0)),
+                to_display(b.max(0.0)),
             ];
             match channel {
                 "red" => d[0],
@@ -730,7 +732,7 @@ fn channel_plane(src: &ImageBuf, channel: &str, space: crate::Space) -> Vec<f32>
                     let min = d[0].min(d[1]).min(d[2]);
                     if max <= 1e-6 { 0.0 } else { ((max - min) / max).clamp(0.0, 1.0) }
                 }
-                _ => space.luma(d[0], d[1], d[2]),
+                _ => crate::Space::Rec709.luma(d[0], d[1], d[2]),
             }
         })
         .collect()

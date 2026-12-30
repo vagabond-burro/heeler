@@ -4131,7 +4131,7 @@ function PhotoSelectRows({
         testid={`${prefix}-tagged`}
         disabled={none || tags === null || tags.length === 0}
         hint="Select every photograph carrying a tag, among the photographs shown."
-        why={none ? why : "No photograph in the catalog has a tag yet."}
+        why={none ? why : tags === null ? "Loading tags from the catalog." : "No photograph in the catalog has a tag yet."}
       >
         {(tags ?? []).map((t) =>
           row(`${prefix}-tag-${t}`, t, `Select every photograph tagged "${t}"`, (how) => void selectPhotosTagged(() => stateRef.current, dispatch, t, how)),

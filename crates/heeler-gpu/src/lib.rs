@@ -580,6 +580,25 @@ impl GpuEngine {
         format!("{:?}", self.device.features())
     }
 
+    /// Whether a supported node hands its picture on untouched. The CPU
+    /// op answers a neutral linear Tone Profile with the source itself,
+    /// values past 1.0 included; its kernel would clip them, so a chain
+    /// runs no step for the node.
+    pub fn passes_through(node: &Node) -> bool {
+        if node.node_type != "heeler.tone_profile" {
+            return false;
+        }
+        let num = |name: &str, default: f64| node.params.get(name).and_then(|v| v.as_f64()).unwrap_or(default);
+        let text = |name: &str| node.params.get(name).and_then(|v| v.as_str()).unwrap_or("");
+        text("film").is_empty()
+            && text("mode") != "custom"
+            && (text("mode") == "linear" || num("contrast", 100.0) == 0.0)
+            && num("highlight_rolloff", 0.0) <= 0.0
+            && num("baseline_ev", 0.0) == 0.0
+            && num("shadow_toe", 0.0) <= 0.0
+            && num("colorfulness", 0.0) == 0.0
+    }
+
     /// Derived (entry point, uniform payload) for a supported node,
     /// mirroring heeler-engine's derivations exactly (parity-enforced).
     fn kernel_for(node: &Node, space: heeler_engine::Space) -> Result<(&'static str, [f32; 16]), GpuError> {
@@ -725,6 +744,10 @@ impl GpuEngine {
                 if mode == "custom" {
                     return Err(GpuError::Unsupported("heeler.tone_profile custom".into()));
                 }
+                let film = node.params.get("film").and_then(|v| v.as_str()).unwrap_or("");
+                if !film.is_empty() {
+                    return Err(GpuError::Unsupported("heeler.tone_profile film".into()));
+                }
                 let strength = get("contrast", 100.0) / 100.0;
                 let (s_amount, toe) = match mode.as_str() {
                     "linear" => (0.0, 0.0),
@@ -831,7 +854,10 @@ impl GpuEngine {
         // the caller should fall back before any GPU work happens.
         let mut steps = Vec::with_capacity(nodes.len());
         for node in nodes {
-            steps.push(Self::kernel_for(node, space)?);
+            let step = Self::kernel_for(node, space)?;
+            if !Self::passes_through(node) {
+                steps.push(step);
+            }
         }
         if steps.is_empty() {
             return Ok(src.clone());
@@ -1521,6 +1547,30 @@ mod tests {
             GpuEngine::kernel_for(&node, heeler_engine::Space::Rec709),
             Err(GpuError::Unsupported(_))
         ));
+    }
+
+    /// A neutral linear Tone Profile is the source itself on the CPU,
+    /// highlights past 1.0 and all: the chain hands it on, alone or
+    /// among other nodes, and does not refuse the nodes around it.
+    #[test]
+    fn a_neutral_linear_tone_profile_is_passed_through() {
+        let Some(gpu) = gpu() else { return };
+        let mut linear = node_with("heeler.tone_profile", &[]);
+        linear.params.insert("mode".into(), heeler_graph::ParamValue::Text("linear".into()));
+        let flat = node_with("heeler.tone_profile", &[("contrast", 0.0)]);
+        let src = ImageBuf::filled(4, 4, [3.5, -1.5, 0.2, 1.0]);
+        for node in [&linear, &flat] {
+            assert!(GpuEngine::passes_through(node));
+            assert_eq!(cpu_reference(node, &src).data, src.data);
+            assert_eq!(gpu.run_node(node, &src).unwrap().data, src.data);
+        }
+        let exposure = node_with("heeler.exposure", &[("exposure", 1.0)]);
+        let levels = node_with("heeler.levels", &[("gamma", 1.4)]);
+        let with = gpu.run_chain_keyed(None, &[&exposure, &linear, &levels], &src).unwrap();
+        let without = gpu.run_chain_keyed(None, &[&exposure, &levels], &src).unwrap();
+        assert_eq!(with.data, without.data);
+        linear.params.insert("baseline_ev".into(), heeler_graph::ParamValue::Number(1.0));
+        assert!(!GpuEngine::passes_through(&linear));
     }
 
     /// A custom Tone Profile's curve has no place in the kernel's

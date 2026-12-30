@@ -1643,6 +1643,7 @@ pub fn develop_looks_sane(img: &ImageBuf) -> bool {
 /// on: a bake carries no preview, and the image crate cannot read a
 /// linear DNG, so the canvas sat on "unknown photometric
 /// interpretation" and retried.
+#[cfg(feature = "raw")]
 fn develop_is_the_picture(img: &ImageBuf, bytes: &[u8]) -> bool {
     bake::baked_exposure(bytes).is_some() || develop_looks_sane(img)
 }

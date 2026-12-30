@@ -79,9 +79,10 @@ export function neutralize(
   const dG = g0g / g;
   const dB = g0b / b;
 
-  // gR + gB = 2 in the model, so the ratio alone gives both.
+  // gR + gB = 2 while gB > 0.05 (dt <= 2.375, ratio <= 39); past that,
+  // gB clamps at 0.05 while gR continues to 2.2 (dt = 3.0, 26000 K).
   const ratio = dR / dB;
-  const gR = (2 * ratio) / (1 + ratio);
+  const gR = ratio > 39 ? 0.05 * ratio : (2 * ratio) / (1 + ratio);
   const dt = clamp((gR - 1) / 0.4, DT_RANGE[0], DT_RANGE[1]);
   const temperature = clamp(6500 * (1 + dt), TEMP_RANGE[0], TEMP_RANGE[1]);
 

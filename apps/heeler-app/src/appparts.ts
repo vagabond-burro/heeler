@@ -63,14 +63,22 @@ export function focusCurvePoints(section: string, then: () => void, tries = 30, 
   const quoted = section.replace(/["\\]/g, "\\$&");
   let cancelled = false;
   let raf = 0;
+  const isVisible = (el: Element): boolean => {
+    for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+      if (cur instanceof HTMLElement && cur.style.display === "none") return false;
+    }
+    return true;
+  };
   const look = (left: number) => {
     if (cancelled) return;
     const point = document.querySelector<SVGElement>(`[data-section="${quoted}"] [aria-roledescription="curve point"]`);
-    if (point) {
+    if (point && isVisible(point)) {
       point.focus();
       point.scrollIntoView?.({ block: "nearest" });
-      then();
-      return;
+      if (document.activeElement === point) {
+        then();
+        return;
+      }
     }
     if (left > 0) {
       raf = requestAnimationFrame(() => look(left - 1));

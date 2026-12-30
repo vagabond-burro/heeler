@@ -9,9 +9,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// One photograph's place in line: the clears of the whole cache so far,
-/// and the requests and clears of its own.
+/// the requests and clears of its own, and whether this ticket was issued
+/// by an explicit render (`next`) rather than a passive preview lookup (`seen`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Ticket(u64, u64);
+pub struct Ticket(u64, u64, bool);
 
 #[derive(Default)]
 struct Line {
@@ -28,7 +29,7 @@ fn line() -> MutexGuard<'static, Line> {
 /// there is none (the file's own preview): it outdates no other.
 pub fn seen(image_id: &str) -> Ticket {
     let l = line();
-    Ticket(l.all, l.one.get(image_id).copied().unwrap_or(0))
+    Ticket(l.all, l.one.get(image_id).copied().unwrap_or(0), false)
 }
 
 /// A place after every other: for a render through the photograph's graph
@@ -38,7 +39,7 @@ pub fn next(image_id: &str) -> Ticket {
     let n = l.one.entry(image_id.to_string()).or_insert(0);
     *n += 1;
     let n = *n;
-    Ticket(l.all, n)
+    Ticket(l.all, n, true)
 }
 
 /// Every thumbnail on its way is outdated: the cache was cleared.
@@ -46,16 +47,35 @@ pub fn clear_all() {
     line().all += 1;
 }
 
+/// A photograph's edits were all undone: its mark goes, and with it the
+/// thumbnail rendered from them, on its way or stored. The mark may never
+/// have landed (an edit undone before its debounced save), and then the
+/// file's own preview is kept. True when there is one to draw again. Run
+/// with the catalog held.
+pub fn undone(c: &Catalog, image_id: &str) -> bool {
+    next(image_id);
+    if c.unmark_edited(image_id).unwrap_or(false) {
+        let _ = c.clear_thumbnail(image_id);
+        return true;
+    }
+    c.clear_rendered_thumbnail(image_id).unwrap_or(false)
+}
+
 /// Stores a finished thumbnail, unless its ticket is no longer good. Run
 /// with the catalog held, as the clears are, so neither can come between
-/// the check and the write. A stored render outdates a preview that was
-/// asked for before it.
+/// the check and the write. A stored explicit render outdates a preview
+/// that was asked for before it, without bumping past a newer render
+/// request that arrived while SQLite was writing.
 pub fn store(c: &Catalog, ticket: Ticket, image_id: &str, kind: ThumbKind, jpeg: &[u8]) -> bool {
-    if seen(image_id) != ticket || c.store_thumbnail(image_id, kind, jpeg).is_err() {
+    let cur = seen(image_id);
+    if (cur.0, cur.1) != (ticket.0, ticket.1) || c.store_thumbnail(image_id, kind, jpeg).is_err() {
         return false;
     }
-    if kind == ThumbKind::Rendered {
-        next(image_id);
+    if kind == ThumbKind::Rendered && ticket.2 {
+        let mut l = line();
+        if l.all == ticket.0 && l.one.get(image_id).copied().unwrap_or(0) == ticket.1 {
+            *l.one.entry(image_id.to_string()).or_insert(0) += 1;
+        }
     }
     true
 }
@@ -119,6 +139,46 @@ mod tests {
         assert_eq!(held(&c, id).as_deref(), Some(&b"newer"[..]));
     }
 
+    #[test]
+    fn a_graph_preview_does_not_reject_an_inflight_render() {
+        let (_d, c) = catalog(&["gate_graph_preview"]);
+        let id = "gate_graph_preview";
+        let render = next(id);
+        let preview = seen(id);
+        // Passive load_thumbnail (seen) storing a Rendered thumbnail for a
+        // merge/stack finishes before render_thumbnail; it must not advance
+        // the gate past the in-flight render_thumbnail.
+        assert!(store(&c, preview, id, ThumbKind::Rendered, b"merge_preview"));
+        assert!(store(&c, render, id, ThumbKind::Rendered, b"latest_render"));
+        assert_eq!(held(&c, id).as_deref(), Some(&b"latest_render"[..]));
+    }
+
+    /// An unedited save drops the thumbnail the edits rendered, stored or
+    /// still on its way, whether or not the catalog had marked the
+    /// photograph edited yet, and says there is one to draw again.
+    #[test]
+    fn an_unedited_save_drops_the_edited_thumbnail_marked_or_not() {
+        for (id, marked) in [("gate_undone_marked", true), ("gate_undone_unmarked", false)] {
+            let (_d, c) = catalog(&[id]);
+            if marked {
+                c.set_edited(id).unwrap();
+            }
+            assert!(store(&c, next(id), id, ThumbKind::Rendered, b"edited"));
+            let late = next(id);
+            assert!(undone(&c, id), "{id}");
+            assert_eq!(held(&c, id), None, "{id}");
+            assert!(!store(&c, late, id, ThumbKind::Rendered, b"edited"), "{id}");
+            assert!(!c.unmark_edited(id).unwrap(), "{id}: the mark is gone");
+        }
+        // Never marked and never rendered: the file's own preview stays,
+        // and there is nothing to draw again.
+        let id = "gate_undone_preview";
+        let (_d, c) = catalog(&[id]);
+        assert!(store(&c, seen(id), id, ThumbKind::Embedded, b"camera"));
+        assert!(!undone(&c, id));
+        assert_eq!(held(&c, id).as_deref(), Some(&b"camera"[..]));
+    }
+
     /// The commands go through the gate: no thumbnail is written past it,
     /// and every clear moves the line on.
     #[test]
@@ -134,9 +194,10 @@ mod tests {
             assert!(body.contains("with_open_catalog_at("), "{name} must not write to a catalog opened since");
             assert!(body.find("thumbgate::").unwrap() < body.find("spawn_blocking").unwrap(), "{name} takes its ticket when it is asked");
         }
-        for name in ["reset_image_edits", "clear_thumbnail", "save_ui_graph"] {
+        for name in ["reset_image_edits", "clear_thumbnail"] {
             assert!(command(name).contains("thumbgate::next("), "{name}");
         }
+        assert!(command("save_ui_graph").contains("thumbgate::undone("));
         assert!(command("clear_thumbnails").contains("thumbgate::clear_all("));
     }
 }

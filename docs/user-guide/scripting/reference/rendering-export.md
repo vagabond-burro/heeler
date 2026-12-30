@@ -76,14 +76,14 @@ Runs the same per-image export pipeline as the Export panel.
 
 - `dest`: destination directory. The export pipeline creates it when supported and needed.
 - `ids`: one image-id string, an iterable of image ids, or `None`. `None` uses the app's export targets: current selection or active image. In batch, supply ids for predictable multi-image work.
-- `format`: `"jpeg"`, `"webp"`, `"png"`, `"png16"`, `"tiff"`, `"tiff32"`, or `"dng"`. `"tiff32"` is the 32-bit float scene-linear TIFF for compositing; it carries no metadata.
+- `format`: `"jpeg"`, `"webp"`, `"png"`, `"png16"`, `"tiff"`, `"tiff32"`, `"exr"`, or `"dng"`. `"tiff32"` is the 32-bit float scene-linear TIFF for compositing; it carries no metadata.
 - `quality`: 1 to 100 for lossy JPEG and WebP output; supplied but not meaningful for lossless formats.
 - `max_edge`: positive long-edge pixel cap, or `None` for full size.
 - `template`: filename template using `{name}`, `{n}`, `{stars}`, and `{flag}`.
 - `keep_metadata`: retain supported EXIF/camera metadata when `True`.
 - `matte`: place the graph's Smart mask into the alpha channel. It applies to PNG, PNG 16, and TIFF (16-bit and 32-bit float) output.
 - `dpi`: print resolution in dots per inch, 300 when omitted. Finite numbers round to the nearest whole number and clamp to 1 through 65535. NaN and infinity use the default. It changes declared print size without changing pixels. Heeler does not apply this setting to DNG or EXR exports.
-- `space`: the color space the files are written in, with its profile embedded: `"srgb"` (the default when omitted), `"p3"` for Display P3 or `"rec2020"` for Rec. 2020. A name that is none of these exports sRGB. It applies to JPEG, WebP, PNG, PNG 16 and the 16-bit TIFF; the scene-linear formats (`"tiff32"`, `"dng"`) take no color space.
+- `space`: the color space the files are written in, with its profile embedded: `"srgb"` (the default when omitted), `"p3"` for Display P3 or `"rec2020"` for Rec. 2020. A name that is none of these exports sRGB. It applies to JPEG, WebP, PNG, PNG 16 and the 16-bit TIFF; the scene-linear formats (`"tiff32"`, `"exr"`, `"dng"`) take no color space.
 
 **Returns:** `{"written": list[str], "failed": list[dict]}`. Each failure dictionary has `name` and `error`. Duplicate generated names receive `-2`, `-3`, and later suffixes rather than overwriting.
 

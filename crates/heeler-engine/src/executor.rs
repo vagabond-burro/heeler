@@ -1892,6 +1892,64 @@ mod tests {
         same(WIDE.to_rec709([wide[0], wide[1], wide[2]].map(crate::ops::to_scene)), coded.map(crate::ops::to_scene), 2e-5);
     }
 
+    /// A picture leaves a graph worked in Rec. 2020 as it leaves one in
+    /// Rec. 709, whichever way it is held there: from To Display, from the
+    /// nodes after it, from a node of swatches, and from one switched off,
+    /// which hands on the scene light it was given.
+    #[test]
+    fn a_picture_leaves_a_wide_graph_the_way_it_is_held() {
+        let px = |space: &str, off: &[&str], at: &str| {
+            let mut rig = Rig::new();
+            source_in(&mut rig, "src", space, ImageBuf::filled(1, 1, [0.6, 0.2, 0.1, 1.0]));
+            rig.node("heeler.to_display", "td").wire("src", "out", "td", "in");
+            rig.node("heeler.exposure", "e").wire("td", "out", "e", "in");
+            rig.node("heeler.fill", "f").wire("td", "out", "f", "in");
+            rig.graph.set_param("f", "color", ParamValue::Text("#804020".into())).unwrap();
+            rig.node("heeler.blend", "b").wire("e", "out", "b", "base").wire("f", "out", "b", "blend");
+            rig.set("b", "opacity", 0.0);
+            rig.node("heeler.to_scene", "ts").wire("b", "out", "ts", "in");
+            rig.node("heeler.output", "o").wire("ts", "out", "o", "in");
+            // Swatches in the scene-linear chain are display-encoded there too.
+            rig.node("heeler.gradient_map", "gm").wire("src", "out", "gm", "in");
+            for stop in ["color_lo", "color_mid", "color_hi"] {
+                rig.graph.set_param("gm", stop, ParamValue::Text("#c04020".into())).unwrap();
+            }
+            rig.node("heeler.fill", "lf").wire("src", "out", "lf", "in");
+            rig.graph.set_param("lf", "color", ParamValue::Text("#804020".into())).unwrap();
+            rig.node("heeler.fx_color_overlay", "fx").wire("src", "out", "fx", "in");
+            rig.set("fx", "opacity", 0.0);
+            for id in off {
+                rig.graph.set_enabled(id, false).unwrap();
+            }
+            let held = crate::Space::holds_display(&rig.graph, at);
+            (Executor::new().render(&rig.graph, at, &rig.sources).unwrap().as_image().unwrap().pixel(0, 0), held)
+        };
+        let cases: [(&[&str], &str, bool); 14] = [
+            (&[], "src", false),
+            (&[], "td", true),
+            (&[], "e", true),
+            (&[], "b", true),
+            (&[], "f", true),
+            (&[], "ts", false),
+            (&[], "o", false),
+            (&[], "gm", true),
+            (&[], "lf", true),
+            (&[], "fx", false),
+            (&["td"], "td", false),
+            (&["td"], "e", false),
+            (&["gm"], "gm", false),
+            (&["ts"], "o", true),
+        ];
+        for (off, at, display) in cases {
+            let (narrow, held) = px("rec709", off, at);
+            assert_eq!(held, display, "{at} with {off:?} off");
+            let (wide, _) = px("rec2020", off, at);
+            for c in 0..3 {
+                assert!((narrow[c] - wide[c]).abs() < 1e-4, "{at} with {off:?} off: {narrow:?} in Rec. 709, {wide:?} in Rec. 2020");
+            }
+        }
+    }
+
     #[test]
     fn a_models_picture_enters_the_photographs_space() {
         // Both rasters are made outside the graph from the decoded

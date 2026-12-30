@@ -29,6 +29,18 @@ describe("find a control", () => {
     expect(got).toContainEqual({ type: "toggle_find_control" });
   });
 
+  it("leaves the expanded catalog or Polish, where no panel shows, to land", () => {
+    for (const cover of [{ type: "toggle_ribbon_expanded" }, { type: "set_polish_open", open: true }] as Command[]) {
+      let s = run(initialState(), cover, { type: "toggle_find_control" });
+      const { unmount } = render(<FindControl state={s} dispatch={(c) => (s = reduce(s, c))} />);
+      fireEvent.change(screen.getByTestId("find-control-input"), { target: { value: "blade" } });
+      fireEvent.click(screen.getByTestId("find-hit-0"));
+      expect(s.ribbonExpanded || s.polishOpen).toBe(false);
+      expect(s.controlFlash?.section).toBe("Depth of Field");
+      unmount();
+    }
+  });
+
   it("searches the help text too, and names the Finish tools' home", () => {
     const s = run(initialState(), { type: "toggle_find_control" });
     render(<FindControl state={s} dispatch={() => {}} />);

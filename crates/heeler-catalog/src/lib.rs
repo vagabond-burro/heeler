@@ -2723,6 +2723,16 @@ impl Catalog {
         Ok(())
     }
 
+    /// Drops one photograph's rendered thumbnail while preserving an embedded
+    /// preview, returning true if a rendered row was removed.
+    pub fn clear_rendered_thumbnail(&self, image_id: &str) -> Result<bool, CatalogError> {
+        let rows = self.conn.execute(
+            "DELETE FROM thumbnails WHERE image_id = ?1 AND kind = ?2",
+            params![image_id, ThumbKind::Rendered.as_str()],
+        )?;
+        Ok(rows > 0)
+    }
+
     /// Drops the thumbnails rendered through photographs' graphs, keeping
     /// the cameras' embedded ones: what the app does when its rendering
     /// changes for photographs that did not ask for the change, so their

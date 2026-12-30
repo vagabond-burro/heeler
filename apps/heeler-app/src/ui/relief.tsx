@@ -51,6 +51,7 @@ import {
   type Vec3,
 } from "../relief";
 import { DETAILS, DETAIL_GLYPHS, RELIEF_DEFAULTS, RELIEF_LOOKS, STYLE_HINTS, detailHint, nextOf, type ReliefLook, RELIEF_MIN_SPAN, reliefShape, type Relief, type ReliefGlyph, type ReliefHandle, type ReliefSettings } from "./reliefparts";
+import { pxBox } from "./hooks";
 import { MenuField } from "./menufield";
 import { ReliefIcon } from "./relieficons";
 import { TrackSlider } from "./track";
@@ -186,10 +187,26 @@ function RangeStrip({ shape, onChange }: { shape: ReliefShape; onChange: (lo: nu
         data-hint={hint}
         onKeyDown={(e) => {
           const step = e.shiftKey ? 0.1 : 0.01;
-          const to = e.key === "ArrowRight" || e.key === "ArrowUp" ? v + step : e.key === "ArrowLeft" || e.key === "ArrowDown" ? v - step : e.key === "Home" ? 0 : e.key === "End" ? 1 : null;
+          const dir = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
+          const to = dir !== 0 ? v + dir * step : e.key === "Home" ? 0 : e.key === "End" ? 1 : null;
           if (to === null) return;
           e.preventDefault();
-          move(end, Math.round(to * 100) / 100);
+          const target = Math.round(to * 100) / 100;
+          const [a, b] = reliefRangeMove(kind, lo, hi, end, target, RELIEF_MIN_SPAN);
+          if (a !== lo || b !== hi) {
+            onChange(a, b);
+            return;
+          }
+          // In wrap mode, stepping by 0.01 toward the other handle hits the
+          // RELIEF_MIN_SPAN (0.02) dead zone; hop cleanly past it so keyboard
+          // users can cross the other handle and wrap around red.
+          if (kind === "wrap" && dir !== 0) {
+            const other = end === "lo" ? hi : lo;
+            const raw = other + dir * step;
+            const hopped = Math.round((((raw % 1) + 1) % 1) * 100) / 100;
+            const [ha, hb] = reliefRangeMove(kind, lo, hi, end, hopped, RELIEF_MIN_SPAN);
+            if (ha !== lo || hb !== hi) onChange(ha, hb);
+          }
         }}
         style={{
           position: "absolute",
@@ -223,8 +240,11 @@ function RangeStrip({ shape, onChange }: { shape: ReliefShape; onChange: (lo: nu
             if (e.altKey) return reset();
             const v = at(e.clientX);
             // Pick the visually nearer handle on the 0..1 strip (wrap distance
-            // makes lo=0 and hi=1 equidistant everywhere on the bar).
-            const end = Math.abs(v - lo) <= Math.abs(v - hi) ? "lo" : "hi";
+            // makes lo=0 and hi=1 equidistant everywhere on the bar); if both
+            // handles coincide, pick hi when clicking to its right.
+            const dl = Math.abs(v - lo);
+            const dh = Math.abs(v - hi);
+            const end = dl < dh || (dl === dh && v <= hi) ? "lo" : "hi";
             dragging.current = end;
             e.currentTarget.setPointerCapture?.(e.pointerId);
             (e.currentTarget.querySelector(`[data-testid="relief-${end}"]`) as HTMLElement | null)?.focus({ preventScroll: true });
@@ -385,7 +405,7 @@ export function ReliefControls({
               aria-pressed={s.plane}
               data-hint="Stand a see-through plane at one level of the scale: what rises through it is above that level, and what shows under it is below"
               style={{ ...chip, width: 50, padding: "2px 0", textAlign: "center" }}
-              onClick={() => set({ plane: !s.plane })}
+              onClick={() => set(s.plane ? { plane: false, band: false } : { plane: true })}
             >
               Plane
             </button>
@@ -414,7 +434,7 @@ export function ReliefControls({
               aria-pressed={s.band}
               data-hint="Stand a second plane: only what lies between the two keeps its color, and the rest goes gray"
               style={{ ...chip, width: 50, padding: "2px 0", textAlign: "center" }}
-              onClick={() => set({ band: !s.band })}
+              onClick={() => set(s.band ? { band: false } : { band: true, plane: true })}
             >
               Band
             </button>
@@ -525,16 +545,20 @@ void main() {
   // Each pixel's place on the scale, worked out by the page; under zero
   // is a pixel that is not part of the picture, which stays on the floor.
   float a = texture(uHeight, aUv).r;
-  vAxis = a;
   // A range that starts past its end runs round the seam of the scale.
+  // Shift vAxis into the same continuous wrapped coordinate starting at uLo
+  // so Band dimming and contour lines stay continuous across the 0°/360° seam.
   float span = uHi - uLo;
   float d = a - uLo;
+  float axisOut = a;
   if (span <= 0.0) {
     span += 1.0;
     if (d < 0.0) d += 1.0;
+    axisOut = d;
     // What the range leaves out is held at the end it lies nearer to.
     if (d > span) d = d - span < (1.0 - span) * 0.5 ? span : 0.0;
   }
+  vAxis = a < 0.0 ? a : axisOut;
   vLift = a < 0.0 ? 0.0 : clamp(d / max(0.0001, span), 0.0, 1.0);
   vec3 p = vec3((aUv.x - 0.5) * ${RELIEF_WIDTH.toFixed(1)}, vLift * uScale, (aUv.y - 0.5) * uDepth);
   vPos = p;
@@ -818,7 +842,7 @@ function disposeScene(sc: Scene) {
 function uploadFrame(sc: Scene, frame: ReliefFrame | null, detail: number) {
   const { gl } = sc;
   if (gl.isContextLost()) return;
-  if (!frame) {
+  if (!frame || frame.w <= 0 || frame.h <= 0) {
     sc.frame = [0, 0];
     return;
   }
@@ -832,7 +856,7 @@ function uploadFrame(sc: Scene, frame: ReliefFrame | null, detail: number) {
 
 function uploadField(sc: Scene, field: ReliefField | null) {
   const { gl } = sc;
-  if (!field || gl.isContextLost()) return;
+  if (!field || field.w <= 0 || field.h <= 0 || gl.isContextLost()) return;
   gl.bindTexture(gl.TEXTURE_2D, sc.heights);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, field.w, field.h, 0, gl.RED, gl.FLOAT, field.axis);
 }
@@ -893,7 +917,7 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
   gl.viewport(0, 0, w, h);
   gl.clearColor(0.075, 0.071, 0.067, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  if (sc.frame[0] === 0 || sc.counts.points === 0) return;
+  if (sc.frame[0] === 0 || sc.frame[1] === 0 || sc.counts.points === 0) return;
   const mvp = orbitMatrix(orbit, w / Math.max(1, h));
   const lift = (a: number) => reliefLift(a, s.lo, s.hi) * s.scale;
   const lines = reliefScaleLines(shape);
@@ -917,9 +941,14 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
   gl.uniform1f(u.uDiverge, s.change ? 1 : 0);
   gl.uniform1f(u.uClip, s.clip ? 1 : 0);
   gl.uniform1f(u.uBand, s.band ? 1 : 0);
-  gl.uniform2f(u.uBandAt, Math.min(s.level, s.level2), Math.max(s.level, s.level2));
+  const wrapped = s.lo >= s.hi;
+  const wrapAxis = (a: number) => (a < s.lo ? a - s.lo + 1 : a - s.lo);
+  const b1 = wrapped ? wrapAxis(s.level) : s.level;
+  const b2 = wrapped ? wrapAxis(s.level2) : s.level2;
+  gl.uniform2f(u.uBandAt, Math.min(b1, b2), Math.max(b1, b2));
   gl.uniform1f(u.uStep, s.contours && lines.length > 1 ? lines[1] - lines[0] : 0);
-  gl.uniform1f(u.uStepFrom, lines[0] ?? 0);
+  const stepFrom = lines[0] ?? 0;
+  gl.uniform1f(u.uStepFrom, wrapped ? (((stepFrom - s.lo) % 1) + 1) % 1 : stepFrom);
   gl.uniform1f(u.uPoints, s.style === "points" ? 1 : 0);
   // One point a height, sized to close the gaps between neighbors.
   const pointPx = (RELIEF_WIDTH / sc.grid[0]) * h * (0.5 / Math.tan(RELIEF_FOV / 2)) * 1.15;
@@ -1000,10 +1029,26 @@ function draw(sc: Scene, s: ReliefSettings, shape: ReliefShape, orbit: Orbit, de
 }
 
 const HINT =
-  "Drag to turn the view · Shift-drag or right-drag to slide it · scroll to zoom · click a point to mark it on the photograph, click the mark or off the relief to clear it · double-click to turn around it";
+  "Drag or arrow keys to turn · Shift-drag, right-drag or Shift+arrows to slide · scroll or +/− to zoom · Home resets view · click to mark on the photograph, double-click to turn around it";
 
 /** A place in the frame, 0..1 across and down. */
 type FramePoint = [number, number];
+
+/** The plot inside its border, in the window pixels a pointer event is
+ * in, whatever the panel's zoom (pxBox). The plot's own size where
+ * nothing is laid out to measure. */
+function plotBox(c: HTMLElement): { left: number; top: number; w: number; h: number } {
+  const b = pxBox(c);
+  const w = b.right - b.left;
+  const h = b.bottom - b.top;
+  const laid = w > 0 && h > 0;
+  return {
+    left: b.left + c.clientLeft * b.z,
+    top: b.top + c.clientTop * b.z,
+    w: laid ? w - (c.offsetWidth - c.clientWidth) * b.z : c.clientWidth,
+    h: laid ? h - (c.offsetHeight - c.clientHeight) * b.z : c.clientHeight,
+  };
+}
 
 /** The plot. */
 export const ReliefPlot = React.forwardRef<
@@ -1035,6 +1080,7 @@ export const ReliefPlot = React.forwardRef<
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
   const [failed, setFailed] = useState(false);
+  const [lost, setLost] = useState(false);
   const orbit = useRef<Orbit>(homeOrbit(1.8));
   // The view opens fitted to the plot's shape, once it has one.
   const fitted = useRef(false);
@@ -1163,10 +1209,12 @@ export const ReliefPlot = React.forwardRef<
         queued.current = 0;
       }
       scene.current = null;
+      setLost(true);
     };
     const onRestored = () => {
       const restored = createScene(canvas, live.current.space);
       scene.current = restored;
+      setLost(false);
       if (!restored) {
         setFailed(true);
         return;
@@ -1259,13 +1307,9 @@ export const ReliefPlot = React.forwardRef<
     const c = canvasRef.current;
     const f = live.current.field;
     if (!c || !f) return null;
-    const r = c.getBoundingClientRect();
-    const rw = c.clientWidth || r.width;
-    const rh = c.clientHeight || r.height;
-    if (rw <= 0 || rh <= 0) return null;
-    const left = r.left + c.clientLeft;
-    const top = r.top + c.clientTop;
-    const ray = orbitRay(orbit.current, rw / rh, ((e.clientX - left) / rw) * 2 - 1, 1 - ((e.clientY - top) / rh) * 2);
+    const { left, top, w, h } = plotBox(c);
+    if (w <= 0 || h <= 0) return null;
+    const ray = orbitRay(orbit.current, w / h, ((e.clientX - left) / w) * 2 - 1, 1 - ((e.clientY - top) / h) * 2);
     return reliefHit(f, live.current.settings.scale, ray.origin, ray.dir);
   };
   const center = (e: { clientX: number; clientY: number }) => {
@@ -1276,7 +1320,7 @@ export const ReliefPlot = React.forwardRef<
     redraw();
   };
 
-  const drag = useRef<{ x: number; y: number; pan: boolean; moved: number; dragging: boolean } | null>(null);
+  const drag = useRef<{ pointerId: number; x: number; y: number; pan: boolean; moved: number; dragging: boolean } | null>(null);
   const lastClick = useRef<{ at: number; x: number; y: number; prevMark: FramePoint | null } | null>(null);
   const waiting = settings.change && !before;
   const plotHint = picking ? "Click a point on the relief to turn the view around it" : HINT;
@@ -1284,13 +1328,52 @@ export const ReliefPlot = React.forwardRef<
     <div style={{ position: "absolute", inset: 0 }}>
       <canvas
         ref={canvasRef}
+        tabIndex={0}
         data-testid="relief-canvas"
         data-hint={plotHint}
+        role="application"
         aria-label="The photograph as a relief"
         onContextMenu={(e) => e.preventDefault()}
+        onKeyDown={(e) => {
+          if (e.metaKey || e.ctrlKey || e.altKey) return;
+          const step = e.shiftKey ? 0.08 : 0.14;
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            e.stopPropagation();
+            const dx = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+            const dy = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+            if (e.shiftKey) {
+              orbit.current = orbitPan(orbit.current, dx * step, dy * step);
+            } else {
+              if (orbit.current.flat) onTurned?.();
+              orbit.current = orbitTurn(orbit.current, dx * step, dy * step);
+            }
+            redraw();
+          } else if (e.key === "+" || e.key === "=" || e.key === "-") {
+            e.preventDefault();
+            e.stopPropagation();
+            orbit.current = orbitZoom(orbit.current, e.key === "-" ? 1.15 : 1 / 1.15);
+            redraw();
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            e.stopPropagation();
+            orbit.current = homeOrbit(aspect());
+            onTurned?.();
+            redraw();
+          }
+        }}
+        // Its keys are for whoever tabbed to it. A click leaves the
+        // keyboard with the app, whose arrows step through photographs,
+        // and still ends a field being typed in, as a click elsewhere does.
+        onMouseDown={(e) => {
+          e.preventDefault();
+          const at = document.activeElement;
+          if (at instanceof HTMLElement && at !== e.currentTarget) at.blur();
+        }}
         onPointerDown={(e) => {
           if (e.button !== 0 && e.button !== 2) return;
-          drag.current = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: 0, dragging: false };
+          if (drag.current && drag.current.pointerId !== e.pointerId) return;
+          drag.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: 0, dragging: false };
           e.currentTarget.setPointerCapture?.(e.pointerId);
         }}
         onPointerMove={(e) => {
@@ -1302,6 +1385,7 @@ export const ReliefPlot = React.forwardRef<
             onReadout(s ? `${reliefReadout(s, shape)} · ${plotHint}` : plotHint);
             return;
           }
+          if (d.pointerId !== e.pointerId) return;
           const dx = e.clientX - d.x;
           const dy = e.clientY - d.y;
           if (!d.dragging) {
@@ -1313,24 +1397,25 @@ export const ReliefPlot = React.forwardRef<
           }
           d.x = e.clientX;
           d.y = e.clientY;
-          const h = Math.max(1, e.currentTarget.clientHeight);
+          const h = Math.max(1, plotBox(e.currentTarget).h);
           if (!d.pan && orbit.current.flat) onTurned?.();
           orbit.current = d.pan ? orbitPan(orbit.current, dx / h, dy / h) : orbitTurn(orbit.current, dx * 0.008, dy * 0.008);
           redraw();
         }}
         onPointerUp={(e) => {
           const d = drag.current;
+          if (!d || d.pointerId !== e.pointerId) return;
           drag.current = null;
-          if (!d || d.dragging || d.moved >= 5 || d.pan) return;
+          if (d.dragging || d.moved >= 5 || d.pan) return;
           if (picking) {
             center(e);
             return;
           }
           // Skip mark toggle on the second click of a double-click so centering
-          // does not delete an existing pinned mark.
+          // does not delete an existing pinned mark (matches onDoubleClick's 500ms window).
           const now = performance.now();
           const prev = lastClick.current;
-          if (prev && now - prev.at < 400 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 10) {
+          if (prev && now - prev.at < 500 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 10) {
             return;
           }
           lastClick.current = { at: now, x: e.clientX, y: e.clientY, prevMark: live.current.mark };
@@ -1339,11 +1424,11 @@ export const ReliefPlot = React.forwardRef<
           const s = hit(e);
           onMark(s ? reliefMarkAfter(live.current.mark, [s.u, s.v]) : null);
         }}
-        onPointerCancel={() => {
-          drag.current = null;
+        onPointerCancel={(e) => {
+          if (drag.current?.pointerId === e.pointerId) drag.current = null;
         }}
-        onLostPointerCapture={() => {
-          drag.current = null;
+        onLostPointerCapture={(e) => {
+          if (drag.current?.pointerId === e.pointerId) drag.current = null;
         }}
         onPointerLeave={() => onReadout(null)}
         onDoubleClick={(e) => {
@@ -1368,12 +1453,12 @@ export const ReliefPlot = React.forwardRef<
         }}
       />
       <div ref={numbersRef} data-testid="relief-numbers" aria-hidden style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }} />
-      {(failed || waiting) && (
+      {(failed || lost || waiting) && (
         <div
-          data-testid={failed ? "relief-unavailable" : "relief-waiting"}
-          style={{ position: "absolute", inset: 0, display: "flex", alignItems: failed ? "center" : "flex-end", justifyContent: "center", padding: 6, fontSize: 11, color: "var(--text-faint)", pointerEvents: "none" }}
+          data-testid={failed ? "relief-unavailable" : lost ? "relief-restoring" : "relief-waiting"}
+          style={{ position: "absolute", inset: 0, display: "flex", alignItems: failed || lost ? "center" : "flex-end", justifyContent: "center", padding: 6, fontSize: 11, color: "var(--text-faint)", pointerEvents: "none" }}
         >
-          {failed ? "The relief needs 3D drawing, which is not available here" : "Waiting for the photograph as it was before the edit"}
+          {failed ? "The relief needs 3D drawing, which is not available here" : lost ? "Restoring 3D view…" : "Waiting for the photograph as it was before the edit"}
         </div>
       )}
     </div>

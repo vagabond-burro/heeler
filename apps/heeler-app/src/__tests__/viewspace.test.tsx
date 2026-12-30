@@ -126,4 +126,18 @@ describe("a picture canvas", () => {
     const wideCtx = { getContextAttributes: () => ({ colorSpace: "display-p3" }) } as unknown as CanvasRenderingContext2D;
     expect(contextIsWide(wideCtx, "p3")).toBe(true);
   });
+
+  it("lineProfile uses Display P3 luma weights when space is p3", async () => {
+    const { lineProfile } = await import("../spectrums");
+    const frame = { w: 4, h: 4, pixels: new Uint8ClampedArray(4 * 4 * 4) };
+    for (let i = 0; i < 16; i++) {
+      frame.pixels[i * 4] = 255;
+      frame.pixels[i * 4 + 3] = 255;
+    }
+    const line = { points: [[0, 0.5], [1, 0.5]] as [number, number][] };
+    const srgb = lineProfile(frame, line, 4, 0, "srgb");
+    const p3 = lineProfile(frame, line, 4, 0, "p3");
+    expect(srgb.luma[0]).toBeCloseTo(0.2126, 4);
+    expect(p3.luma[0]).toBeCloseTo(0.2290, 4);
+  });
 });

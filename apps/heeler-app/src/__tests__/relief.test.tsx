@@ -4,7 +4,7 @@
 // measures, the camera, the pixel under the cursor) and the controls
 // folding away in the panel.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { initialState } from "../data";
 import { SPECTRUM_KINDS, chromaticity } from "../spectrums";
@@ -48,6 +48,8 @@ import {
   type ReliefShape,
 } from "../relief";
 import { reduce } from "../state";
+import { ReliefPlot } from "../ui/relief";
+import { RELIEF_DEFAULTS, type ReliefSettings } from "../ui/reliefparts";
 import { Spectrums } from "../ui/spectrum";
 
 /** A frame four across and two down: black, with one white pixel at the
@@ -211,6 +213,11 @@ describe("the scale", () => {
     expect(stops[0]).toBe(0);
     expect(stops[6]).toBeCloseTo(axisOfEv(0), 6);
     expect(stops[1] - stops[0]).toBeCloseTo(stops[5] - stops[4], 6);
+    // Of change too, both ways from none.
+    const change = { ...LUMA, stops: true, change: true };
+    expect(reliefScaleLines(change).map((a) => reliefTickText(a, change))).toEqual(
+      ["−8.0", "−7.0", "−6.0", "−5.0", "−4.0", "−3.0", "−2.0", "−1.0", "0.0", "+1.0", "+2.0", "+3.0", "+4.0", "+5.0", "+6.0", "+7.0", "+8.0"],
+    );
   });
 
   it("stretches one part of itself to the full height", () => {
@@ -336,6 +343,83 @@ describe("what the scope and the photograph tell each other", () => {
     expect(s.relief.probe).toEqual([0.1, 0.9]);
     // A view setting: never an undo step.
     expect(s.undoStack.length).toBe(steps);
+  });
+});
+
+describe("the plot's pointer and keys", () => {
+  const SETTINGS: ReliefSettings = {
+    ...RELIEF_DEFAULTS,
+    measure: "luma",
+    style: "surface",
+    ramp: false,
+    clip: false,
+    detail: 256,
+    plane: false,
+    band: false,
+    contours: false,
+    change: false,
+    stops: false,
+    center: false,
+    open: false,
+  };
+  const plot = (onReadout: (s: string | null) => void = () => {}) => (
+    <ReliefPlot frame={flat(40, 20, [120, 120, 120])} before={null} settings={SETTINGS} picking={false} onPicked={() => {}} onReadout={onReadout} mark={null} probe={null} onMark={() => {}} />
+  );
+
+  it("reads the same pixel in a zoomed panel, whichever units the engine's rects are in", () => {
+    // A 200 by 100 plot, 40 down and 20 across a panel at (30, 60), at 150 percent.
+    const Z = 1.5;
+    const readAt = (rects: "window" | "own") => {
+      let read: string | null = null;
+      const { container, unmount } = render(<div data-testid="panel">{plot((s) => (read = s))}</div>);
+      const panel = container.querySelector<HTMLElement>("[data-testid=panel]")!;
+      const canvas = container.querySelector<HTMLElement>("[data-testid=relief-canvas]")!;
+      const size = (el: HTMLElement, l: number, t: number, w: number, h: number) => {
+        for (const [k, v] of Object.entries({ offsetLeft: l, offsetTop: t, offsetWidth: w, offsetHeight: h, clientWidth: w, clientHeight: h })) {
+          Object.defineProperty(el, k, { configurable: true, value: v });
+        }
+      };
+      size(panel, 20, 40, 300, 200);
+      size(canvas, 20, 40, 200, 100);
+      Object.defineProperty(canvas, "offsetParent", { configurable: true, value: panel });
+      const k = rects === "window" ? 1 : 1 / Z;
+      const rect = (l: number, t: number, w: number, h: number) =>
+        () => ({ left: l * k, top: t * k, width: w * k, height: h * k, right: (l + w) * k, bottom: (t + h) * k, x: l * k, y: t * k, toJSON: () => ({}) }) as DOMRect;
+      panel.getBoundingClientRect = rect(30, 60, 450, 300);
+      canvas.getBoundingClientRect = rect(60, 120, 300, 150);
+      const real = window.getComputedStyle.bind(window);
+      const style = vi.spyOn(window, "getComputedStyle").mockImplementation((el, p) => (el === panel ? ({ zoom: String(Z) } as CSSStyleDeclaration) : real(el, p)));
+      // The middle of the plot, in window pixels: the middle of the frame.
+      fireEvent(canvas, new MouseEvent("pointermove", { bubbles: true, clientX: 210, clientY: 195 }));
+      style.mockRestore();
+      unmount();
+      return read;
+    };
+    const read = readAt("window");
+    expect(read).toMatch(/50% across/);
+    expect(readAt("own")).toBe(read);
+  });
+
+  it("answers its keys once tabbed to, and leaves the keyboard alone on a click", () => {
+    const { container } = render(<div>{plot()}<input data-testid="typing" /></div>);
+    const canvas = container.querySelector<HTMLElement>("[data-testid=relief-canvas]")!;
+    const typing = screen.getByTestId("typing");
+    expect(canvas).toHaveAttribute("role", "application");
+    typing.focus();
+    // A default prevented is a click that does not move the focus.
+    expect(fireEvent.mouseDown(canvas)).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+
+    const outer: string[] = [];
+    const onKey = (e: KeyboardEvent) => outer.push(e.key);
+    window.addEventListener("keydown", onKey);
+    canvas.focus();
+    for (const key of ["ArrowDown", "ArrowLeft", "+", "Home"]) fireEvent.keyDown(canvas, { key });
+    expect(outer).toEqual([]);
+    // Clear Rating's key is not the plot's.
+    fireEvent.keyDown(canvas, { key: "0" });
+    expect(outer).toEqual(["0"]);
+    window.removeEventListener("keydown", onKey);
   });
 });
 
@@ -740,5 +824,50 @@ describe("in the Spectrums panel", () => {
     const switched = reduce(s0, { type: "select_image", id: other });
     expect(switched.relief.mark).toBeNull();
     expect(switched.relief.probe).toBeNull();
+  });
+
+  it("handles 0-dimension frames cleanly without NaN and couples Plane with Band", () => {
+    const empty = reliefField({ w: 0, h: 0, pixels: new Uint8ClampedArray(0) }, LUMA);
+    expect(empty.w).toBe(0);
+    expect(reliefAtFrame(empty, 1, 0.5, 0.5)).toBeNull();
+    // 0-dimension before frame falls back to neutral 0.5 change without NaN.
+    const ch = reliefField(
+      { w: 2, h: 2, pixels: new Uint8ClampedArray(16).fill(200) },
+      { ...LUMA, change: true },
+      { w: 0, h: 0, pixels: new Uint8ClampedArray(0) },
+    );
+    expect(Array.from(ch.axis).every((v) => Number.isFinite(v) && v === 0.5)).toBe(true);
+
+    localStorage.clear();
+    render(<Spectrums state={initialState()} dispatch={() => {}} frame={null} />);
+    fireEvent.click(screen.getByTestId("spectrum-relief"));
+    fireEvent.click(screen.getByTestId("relief-more"));
+    fireEvent.click(screen.getByTestId("relief-band"));
+    expect(screen.getByTestId("relief-band")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("relief-plane")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("relief-plane"));
+    expect(screen.getByTestId("relief-plane")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("relief-band")).toHaveAttribute("aria-pressed", "false");
+    localStorage.clear();
+  });
+
+  it("Hue range strip steps past the minimum-span dead zone on single-step arrows", () => {
+    localStorage.clear();
+    render(<Spectrums state={initialState()} dispatch={() => {}} frame={null} />);
+    fireEvent.click(screen.getByTestId("spectrum-relief"));
+    fireEvent.click(screen.getByTestId("relief-more"));
+    fireEvent.click(screen.getByTestId("relief-measure"));
+    fireEvent.click(screen.getByTestId("relief-measure-option-hue"));
+    // Put hi at 0.20 and lo at 0.18 (distance = RELIEF_MIN_SPAN = 0.02).
+    fireEvent.keyDown(screen.getByTestId("relief-hi"), { key: "Home" });
+    fireEvent.keyDown(screen.getByTestId("relief-hi"), { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(screen.getByTestId("relief-hi"), { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(screen.getByTestId("relief-lo"), { key: "ArrowRight", shiftKey: true });
+    for (let i = 0; i < 8; i++) fireEvent.keyDown(screen.getByTestId("relief-lo"), { key: "ArrowRight" });
+    expect(screen.getByTestId("relief-lo")).toHaveAttribute("aria-valuenow", "18");
+    // One more ArrowRight crosses hi instead of deadlocking at 18.
+    fireEvent.keyDown(screen.getByTestId("relief-lo"), { key: "ArrowRight" });
+    expect(Number(screen.getByTestId("relief-lo").getAttribute("aria-valuenow"))).toBeGreaterThan(20);
+    localStorage.clear();
   });
 });

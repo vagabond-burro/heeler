@@ -172,6 +172,16 @@ export function inScope(scope: Scope, mode: State["mode"]): boolean {
 
 /** Runs a command. Returns false when it did nothing, so the caller can
  * let the key through to whatever else might want it. */
+/** Brings the Adjustments tab up where it can be seen: the expanded
+ * catalog and Polish mode have no panel to show it in, so each is left
+ * first. Find a Control and Add a Section both land through here. */
+export function openAdjustments(state: State, dispatch: D) {
+  if (state.mode !== "simple") dispatch({ type: "set_mode", mode: "simple" });
+  if (state.ribbonExpanded) dispatch({ type: "toggle_ribbon_expanded" });
+  if (state.polishOpen) dispatch({ type: "set_polish_open", open: false });
+  dispatch({ type: "set_panel_tab", tab: "adjust" });
+}
+
 export function runCommand(
   id: string,
   state: State,
@@ -990,7 +1000,7 @@ export function runCommand(
       // The popup lives with the Adjustments tab, so the tab comes up
       // with it, in whichever pane of a split holds it (set_panel_tab
       // finds the pane).
-      dispatch({ type: "set_panel_tab", tab: "adjust" });
+      openAdjustments(state, dispatch);
       dispatch({ type: "open_section_add" });
       return true;
 

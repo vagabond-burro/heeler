@@ -131,6 +131,14 @@ describe("solving a white balance", () => {
     expect(wb.temperature).toBeGreaterThanOrEqual(2000);
     expect(Math.abs(wb.tint)).toBeLessThanOrEqual(150);
   });
+
+  it("reaches past 22750 K onto the clamped-blue branch up to 26000 K", () => {
+    // Ratio dR / dB = 42 lies past 39 (where gB clamps at 0.05 and gR continues
+    // from 1.95 to 2.2 at 26000 K).
+    const wb = neutralize({ r: 0.02, g: 0.5, b: 0.84 })!;
+    expect(wb.temperature).toBeGreaterThan(24000);
+    expect(wb.temperature).toBeLessThanOrEqual(26000);
+  });
 });
 
 /// Auto took the mean of the frame's display-encoded numbers and handed

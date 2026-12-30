@@ -350,20 +350,28 @@ impl Plan {
         if !matches!(opts.highlight, 0 | 2) {
             return Err(Error::Unsupported("a highlight rebuild"));
         }
-        if !matches!(dng.compression, 1 | 7) && !matches!(dng.coding, Coding::Pentax(_)) {
-            return Err(Error::Unsupported("a monochrome frame's compression not read here"));
+        match (dng.sample_format, dng.compression, dng.predictor) {
+            (1, 1 | 7, _) if (8..=16).contains(&dng.bits) => {}
+            (1, 65535, _) if matches!(dng.coding, Coding::Pentax(_)) && (12..=14).contains(&dng.bits) => {}
+            (3, 1, 1) | (3, 8, 3 | 34894 | 34895) if matches!(dng.bits, 16 | 24 | 32) && dng.linearization.is_none() => {}
+            _ => return Err(Error::Unsupported("a monochrome frame's sample format, depth or compression not read here")),
         }
         if dng.black_delta_h.iter().chain(&dng.black_delta_v).any(|&d| d != 0.0) || dng.linearization.is_some() {
             return Err(Error::Unsupported("black level deltas"));
         }
         let (t, l, b, r) = dng.active;
+        if t >= b || l >= r {
+            return Err(Error::Corrupt("ActiveArea"));
+        }
         let (br, bc) = dng.black_dim;
         if br == 0 || bc == 0 || dng.black.len() != br * bc {
             return Err(Error::Unsupported("a black level pattern not read here"));
         }
-        // The pattern from the image area's top left.
-        let black: Vec<u32> = (0..br * bc).map(|k| dng.black[((k / bc + t) % br) * bc + (k % bc + l) % bc].round() as u32).collect();
-        let white = white_level(&dng)?;
+        // The pattern from the image area's top left, on the samples' scale
+        // (float_scale for a float frame, 1 for integer).
+        let scale = float_scale(&dng);
+        let black: Vec<u32> = (0..br * bc).map(|k| (dng.black[((k / bc + t) % br) * bc + (k % bc + l) % bc] * scale).round().clamp(0.0, 65535.0) as u32).collect();
+        let white = if scale == 1.0 { white_level(&dng)? } else { 65535 };
         let identity = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         // OpcodeList3 on the one plane, as on a mosaic's three, and
         // OpcodeList2's GainMaps before the black comes off, as on a
@@ -2235,6 +2243,51 @@ mod tests {
         let odd = cfa_dng(&Spec { bits: 32, float: Some(-1.0), tile: None, white: 15488, pixel: &|_, _| 9000, ..Spec::default() });
         let p = Plan::new(&odd, &opts()).unwrap();
         assert!(super::unpack(&odd, &p, None).unwrap().iter().all(|&v| v == 0));
+    }
+
+    /// So does a monochrome frame in floats, its black level brought to
+    /// the samples' scale with them: left as the file states it, it was
+    /// nothing, and the black stayed in the picture.
+    #[test]
+    fn a_monochrome_float_frame_develops_as_its_integers_do() {
+        use crate::synthetic::{cfa_dng, Spec};
+        let px = |y: usize, x: usize| 1024 + (x * 700 + y * 311) as u16 % 60000;
+        let spec = || Spec { tile: None, linear: 1, black: ((1, 1), vec![1024 * 256]), white: 65535, pixel: &px, ..Spec::default() };
+        let (whole, _) = super::develop(&cfa_dng(&spec()), &opts(), None).unwrap();
+        // BlackLevel is over 256 in the file: 4 is 1024 in 65536.
+        let float = Spec { bits: 32, float: Some(65535.0), black: ((1, 1), vec![4]), white: 1, ..spec() };
+        let bytes = cfa_dng(&float);
+        let p = Plan::new(&bytes, &opts()).unwrap();
+        assert!(p.mono());
+        assert_eq!((p.black[0], p.white), (1024, 65535));
+        let (got, _) = super::develop(&bytes, &opts(), None).unwrap();
+        assert_eq!((got.width, got.height), (whole.width, whole.height));
+        let far = got.rgb.iter().zip(&whole.rgb).map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
+        assert!(far <= 8, "a sample {far} away");
+    }
+
+    /// A monochrome frame stored as this develop does not read it is
+    /// declined when it is planned, before any memory is asked for.
+    #[test]
+    fn a_monochrome_frame_not_read_here_is_declined() {
+        use crate::synthetic::{cfa_dng, Spec};
+        let bytes = cfa_dng(&Spec { tile: None, linear: 1, pixel: &|_, _| 3000, ..Spec::default() });
+        let with = |change: &dyn Fn(&mut crate::dng::Dng)| {
+            let mut dng = crate::dng::Dng::parse(&bytes).unwrap();
+            change(&mut dng);
+            Plan::monochrome(dng, &opts()).err().map(|e| e.to_string())
+        };
+        assert_eq!(with(&|_| ()), None);
+        for refused in [
+            with(&|d| d.sample_format = 2),
+            with(&|d| d.bits = 32),
+            with(&|d| (d.sample_format, d.bits, d.compression) = (3, 32, 7)),
+            with(&|d| (d.sample_format, d.bits, d.predictor) = (3, 32, 3)),
+        ] {
+            assert!(refused.as_deref().is_some_and(|e| e.contains("sample format, depth or compression")), "{refused:?}");
+        }
+        // An area with nothing in it is damage.
+        assert!(with(&|d| d.active = (10, 0, 10, 64)).is_some_and(|e| e.contains("ActiveArea")));
     }
 
     /// A linear DNG whose piece holds fewer rows than its place is

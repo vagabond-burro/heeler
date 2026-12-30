@@ -4921,7 +4921,13 @@ fn render_watched(
                 w.step(1 + i, w.ports.get(i).copied().unwrap_or("Rendering at full size"))?;
             }
             let value = if display {
-                exec.render_working(g, id, sources).map(|v| heeler_engine::Space::of_graph(g).leaving_value(v, true))
+                exec.render_working(g, id, sources).map(|v| {
+                    if heeler_engine::Space::holds_data(g, id) {
+                        v
+                    } else {
+                        heeler_engine::Space::of_graph(g).leaving_value(v, true)
+                    }
+                })
             } else {
                 exec.render(g, id, sources)
             };
@@ -10006,11 +10012,18 @@ fn downscale(src: &ImageBuf, max_edge: usize) -> ImageBuf {
 /// or every one where there is none of those: a Source left lying unwired
 /// once had the RAW developed wide under a graph the engine ran narrow.
 pub(crate) fn working_space_of(ui: &UiGraph) -> heeler_engine::Space {
-    let live = |n: &UiNode| n.node_type == "heeler.image_source" && n.enabled && ui.connections.iter().any(|c| c.from.0 == n.id);
-    let any_live = ui.nodes.iter().any(live);
+    let live_any = |n: &UiNode| {
+        matches!(n.node_type.as_str(), "heeler.image_source" | "heeler.group")
+            && n.enabled
+            && ui.connections.iter().any(|c| c.from.0 == n.id)
+    };
+    let live_source = |n: &UiNode| {
+        n.node_type == "heeler.image_source" && n.enabled && ui.connections.iter().any(|c| c.from.0 == n.id)
+    };
+    let any_live = ui.nodes.iter().any(live_any);
     ui.nodes
         .iter()
-        .filter(|n| if any_live { live(n) } else { n.node_type == "heeler.image_source" })
+        .filter(|n| if any_live { live_source(n) } else { n.node_type == "heeler.image_source" })
         .find_map(|n| {
             n.params
                 .get(heeler_engine::WORKING_SPACE_PARAM)
@@ -10025,9 +10038,13 @@ pub(crate) fn working_space_of(ui: &UiGraph) -> heeler_engine::Space {
 /// params mean camera defaults (both on).
 pub(crate) fn source_opts_of(ui: &UiGraph) -> heeler_io::RawSourceOpts {
     let wide = working_space_of(ui) != heeler_engine::Space::Rec709;
+    let live = |n: &UiNode| {
+        n.node_type == "heeler.image_source" && n.enabled && ui.connections.iter().any(|c| c.from.0 == n.id)
+    };
     ui.nodes
         .iter()
-        .find(|n| n.node_type == "heeler.image_source")
+        .find(|n| live(n))
+        .or_else(|| ui.nodes.iter().find(|n| n.node_type == "heeler.image_source"))
         .map(|n| {
             let flag = |key: &str| {
                 n.params.get(key).and_then(|v| v.as_f64()).map(|v| v != 0.0).unwrap_or(true)
@@ -12825,6 +12842,15 @@ pub(crate) fn gpu_tail_of(ui: &UiGraph) -> Option<(String, Vec<String>)> {
                 .and_then(|v| v.as_str())
                 .map(|s| !s.contains('['))
                 .unwrap_or(true),
+            // A neutral linear Tone Profile is the source itself: the
+            // chain runs no kernel for it (GpuEngine::passes_through).
+            "heeler.tone_profile" => {
+                let text = |k: &str| n.params.get(k).and_then(|v| v.as_str()).unwrap_or("");
+                text("film").is_empty()
+                    && text("mode") != "custom"
+                    && (text("mode") == "linear" || n.params.get("contrast").and_then(|v| v.as_f64()) == Some(0.0))
+                    && ["highlight_rolloff", "baseline_ev", "shadow_toe", "colorfulness"].iter().all(|k| num(k) == 0.0)
+            }
             _ => false,
         }
     };
@@ -14374,11 +14400,15 @@ pub(crate) fn sample_patch(img: &ImageBuf, x: f32, y: f32, radius: f32) -> Color
 
 /// sample_patch with `channels` in the given working space.
 pub(crate) fn sample_patch_in(img: &ImageBuf, x: f32, y: f32, radius: f32, space: heeler_engine::Space) -> ColorSample {
-    sample_patch_with_input_space(img, x, y, radius, heeler_engine::Space::Rec709, space)
+    sample_patch_with_input_space(img, x, y, radius, heeler_engine::Space::Rec709, space, false)
 }
 
 pub(crate) fn sample_patch_working(img: &ImageBuf, x: f32, y: f32, radius: f32, space: heeler_engine::Space) -> ColorSample {
-    sample_patch_with_input_space(img, x, y, radius, space, space)
+    sample_patch_with_input_space(img, x, y, radius, space, space, false)
+}
+
+pub(crate) fn sample_patch_working_display(img: &ImageBuf, x: f32, y: f32, radius: f32, space: heeler_engine::Space) -> ColorSample {
+    sample_patch_with_input_space(img, x, y, radius, space, space, true)
 }
 
 fn sample_patch_with_input_space(
@@ -14388,6 +14418,7 @@ fn sample_patch_with_input_space(
     radius: f32,
     img_space: heeler_engine::Space,
     working: heeler_engine::Space,
+    display: bool,
 ) -> ColorSample {
     let px = (x.clamp(0.0, 1.0) * img.width.saturating_sub(1) as f32) as i64;
     let py = (y.clamp(0.0, 1.0) * img.height.saturating_sub(1) as f32) as i64;
@@ -14420,9 +14451,21 @@ fn sample_patch_with_input_space(
         };
     }
     let avg = [sr / n, sg / n, sb / n];
-    let [r_, g_, b_] = img_space.to_rec709(avg);
-    let channels = (if img_space == working { avg } else { working.from_rec709([r_, g_, b_]) })
-        .map(|v| v.clamp(0.0, 1.0));
+    let [r_, g_, b_] = if display && img_space != heeler_engine::Space::Rec709 {
+        let linear = avg.map(|v| heeler_engine::ops::to_scene(v.clamp(0.0, 1.0)));
+        img_space.to_rec709(linear).map(|v| heeler_engine::ops::to_display(v.max(0.0)))
+    } else {
+        img_space.to_rec709(avg)
+    };
+    let channels = (if img_space == working {
+        avg
+    } else if display {
+        let linear = [r_, g_, b_].map(|v| heeler_engine::ops::to_scene(v.clamp(0.0, 1.0)));
+        working.from_rec709(linear).map(|v| heeler_engine::ops::to_display(v.max(0.0)))
+    } else {
+        working.from_rec709([r_, g_, b_])
+    })
+    .map(|v| v.clamp(0.0, 1.0));
     let lin = heeler_engine::buffers::luma(r_, g_, b_).max(0.0);
     // Match range_select: display-referred luma.
     let luma = if lin <= 0.0031308 { lin * 12.92 } else { 1.055 * lin.powf(1.0 / 2.4) - 0.055 };
@@ -15109,11 +15152,11 @@ fn sample_image_blocking(
             }
             if let Some(img) = value.as_image() {
                 // The working numbers are averaged and only the patch's
-                // color is converted. A picture held display-encoded
-                // leaves the graph first, through the display curve, as
-                // a render of it does.
-                let mut sample = if display && space != heeler_engine::Space::Rec709 {
-                    sample_patch_in(&space.leaving(img, true), x, y, radius, space)
+                // color is converted; a picture held display-encoded
+                // converts its patch average through the display curve
+                // without cloning the whole frame.
+                let mut sample = if display {
+                    sample_patch_working_display(img, x, y, radius, space)
                 } else {
                     sample_patch_working(img, x, y, radius, space)
                 };
@@ -15150,7 +15193,7 @@ fn render_curve_input(
 }
 
 /// render_curve_input, and whether the node that answered holds its
-/// picture display-encoded (Space::display_held): the working numbers of
+/// picture display-encoded (Space::holds_display): the working numbers of
 /// such a picture are not scene light, and a reader that takes them out
 /// of the working space must go the way Executor::render does.
 fn render_curve_input_held(
@@ -15199,7 +15242,7 @@ fn render_curve_input_held(
         s.executor = exec;
         Ok(())
     });
-    let display = g.node(&term).is_some_and(heeler_engine::Space::display_held);
+    let display = heeler_engine::Space::holds_display(&g, &term);
     Ok(Some((term, value.map_err(|e| e.to_string())?, display)))
 }
 
@@ -18487,12 +18530,7 @@ async fn save_ui_graph(
                 if !graphstore::is_latest(&dir, &image_id, revision) {
                     return Ok(false);
                 }
-                let cleared = c.unmark_edited(&image_id).unwrap_or(false);
-                if cleared {
-                    thumbgate::next(&image_id);
-                    let _ = c.clear_thumbnail(&image_id);
-                }
-                Ok(cleared)
+                Ok(thumbgate::undone(c, &image_id))
             })
             .unwrap_or(false));
         }
@@ -19770,7 +19808,13 @@ fn render_preview_attempt(
             }
         }
         let result = if raw_display {
-            exec.render_working(&g, &terminal, &sources).map(|v| working.leaving_value(v, true))
+            exec.render_working(&g, &terminal, &sources).map(|v| {
+                if heeler_engine::Space::holds_data(&g, &terminal) {
+                    v
+                } else {
+                    working.leaving_value(v, true)
+                }
+            })
         } else {
             exec.render(&g, &terminal, &sources)
         };
@@ -19885,7 +19929,7 @@ fn render_preview_attempt(
                             let tail_space = heeler_engine::Space::of_graph(&g);
                             let gpu_result = gpu.run_chain_keyed_in(src_key, &nodes, prefix_img, tail_space).map(|mut out| {
                                 if !heeler_engine::Space::holds_data(&g, &terminal) {
-                                    tail_space.leave(&mut out, false);
+                                    tail_space.leave(&mut out, heeler_engine::Space::holds_display(&g, &terminal));
                                 }
                                 out
                             });
@@ -19916,7 +19960,13 @@ fn render_preview_attempt(
         }
         let result = result.unwrap_or_else(|| {
             if raw_display {
-                exec.render_working(&g, &terminal, &sources).map(|v| working.leaving_value(v, true))
+                exec.render_working(&g, &terminal, &sources).map(|v| {
+                    if heeler_engine::Space::holds_data(&g, &terminal) {
+                        v
+                    } else {
+                        working.leaving_value(v, true)
+                    }
+                })
             } else {
                 exec.render(&g, &terminal, &sources)
             }
@@ -20060,13 +20110,14 @@ fn render_preview_attempt(
     // dragged layer preview brighter than the engine's own composite.
     // Every frame here is in linear Rec. 709 numbers, as it left the
     // graph, the views' own marks included, so one conversion shows
-    // them all as they were meant. The mask views are gray and stay sRGB PNGs.
+    // them all as they were meant. A mask view is a PNG in the frame's space
+    // too: gray looks the same in either, and a probed picture node has color.
     let frame_space = space;
     let (mime, bytes) = if mask_node.is_some() && !overlay {
         if raw_encode == Some(true) {
             ("image/png", heeler_io::encode_png_raw(image).map_err(|e| e.to_string())?)
         } else {
-            ("image/png", heeler_io::encode_png(image).map_err(|e| e.to_string())?)
+            ("image/png", heeler_io::encode_png_in(image, frame_space).map_err(|e| e.to_string())?)
         }
     } else {
         ("image/jpeg", encode_preview_jpeg(image, preview_jpeg_quality(settle, settle_quality), frame_space)?)
@@ -37472,6 +37523,30 @@ mod tests {
         assert_eq!(tail, vec!["l", "e"]);
     }
 
+    /// A neutral linear profile changes nothing and runs no kernel: it
+    /// rides the tail for free, and does not count toward the two
+    /// dispatches that make one worthwhile.
+    #[test]
+    fn gpu_tail_passes_a_neutral_linear_profile_for_free() {
+        let mut ui = chain_graph(
+            &[
+                ("src", "heeler.image_source", true),
+                ("l", "heeler.levels", true),
+                ("p", "heeler.tone_profile", true),
+                ("e", "heeler.exposure", true),
+            ],
+            &[("src", "l", "in"), ("l", "p", "in"), ("p", "e", "in")],
+        );
+        ui.nodes[2].params.insert("mode".into(), serde_json::json!("linear"));
+        let (prefix, tail) = gpu_tail_of(&ui).expect("tail found");
+        assert_eq!(prefix, "src");
+        assert_eq!(tail, vec!["l", "p", "e"]);
+        ui.nodes[1].enabled = false;
+        assert!(gpu_tail_of(&ui).is_none(), "one dispatch is no tail");
+        ui.nodes[2].params.insert("baseline_ev".into(), serde_json::json!(1.0));
+        assert!(gpu_tail_of(&ui).is_some(), "a profile that lifts is a dispatch");
+    }
+
     /// So is a custom Tone Profile: the kernel has no table for its curve.
     #[test]
     fn gpu_tail_stops_at_a_custom_profile() {
@@ -37666,26 +37741,40 @@ mod tests {
             nodes: vec![
                 UiNode { id: "src".into(), node_type: "heeler.image_source".into(), enabled: true, params: src_params },
                 UiNode { id: "td".into(), node_type: "heeler.to_display".into(), enabled: true, params: HashMap::new() },
+                UiNode { id: "exp".into(), node_type: "heeler.exposure".into(), enabled: true, params: HashMap::new() },
             ],
-            connections: vec![UiConnection { from: ("src".into(), "out".into()), to: ("td".into(), "in".into()) }],
+            connections: vec![
+                UiConnection { from: ("src".into(), "out".into()), to: ("td".into(), "in".into()) },
+                UiConnection { from: ("td".into(), "out".into()), to: ("exp".into(), "in".into()) },
+            ],
         };
         let g = build_graph(&ui, &Registry::builtin()).unwrap();
         let image = Arc::new(ImageBuf::filled(4, 4, [0.6, 0.2, 0.1, 1.0]));
         let sources = HashMap::from([("src".to_string(), SourceImage { image, version: 1, measured: false })]);
         let mut exec = Executor::new();
-        let held = exec.render_working(&g, "td", &sources).unwrap().as_image().unwrap().pixel(1, 1);
-        let ids = ["td".to_string()];
-        let back = |display: bool, exec: &mut Executor| {
-            let values = render_watched(exec, &g, &ids, &sources, None, display).unwrap();
+        let back = |id: &str, display: bool, exec: &mut Executor| {
+            let values = render_watched(exec, &g, &[id.to_string()], &sources, None, display).unwrap();
             let mut out = values[0].0.as_ref().unwrap().as_image().unwrap().as_ref().clone();
             Space::Rec2020.enter(&mut out, true);
             out.pixel(1, 1)
         };
-        let kept = back(true, &mut exec);
-        for c in 0..3 {
-            assert!((kept[c] - held[c]).abs() < 1e-5, "{kept:?} against {held:?}");
+        // To Display and what works on its picture both hold it
+        // display-encoded, so a plain render brings them back as well as
+        // a bake's does.
+        for id in ["td", "exp"] {
+            let held = exec.render_working(&g, id, &sources).unwrap().as_image().unwrap().pixel(1, 1);
+            for display in [true, false] {
+                let kept = back(id, display, &mut exec);
+                for c in 0..3 {
+                    assert!((kept[c] - held[c]).abs() < 1e-5, "{id} {display}: {kept:?} against {held:?}");
+                }
+            }
         }
-        let linear = back(false, &mut exec);
+        // The Source's picture is scene light. Read back through the
+        // display curve after a plain render it is another color, which
+        // is what the bake's own way out is for.
+        let held = exec.render_working(&g, "src", &sources).unwrap().as_image().unwrap().pixel(1, 1);
+        let linear = back("src", false, &mut exec);
         assert!((0..3).any(|c| (linear[c] - held[c]).abs() > 1e-3), "{linear:?} against {held:?}");
     }
 

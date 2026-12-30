@@ -835,6 +835,28 @@ describe("the Default Graph", () => {
     expect(defaultGraphRefresh(later, id, worked, saved.wires)).toBeNull();
   });
 
+  it("an unedited photograph saved before the Depth preferences changed still follows the list", () => {
+    const s0 = run(initialState(), { type: "toggle_default_section", title: "Fog" });
+    const id = s0.images.find((i) => !i.edited && i.id !== s0.activeImage)!.id;
+    const s = run(s0, { type: "select_image", id }, { type: "graph_settled", id });
+    const saved = { nodes: s.nodes, wires: s.wires };
+    const old = node(s, "depthmap")!;
+    expect(old.textParams?.model).toBe("v2_small");
+    // Another model, size, edges and flatten, then the list itself.
+    const prefs = { ...s.prefs, depthModel: "da3_mono_large" as const, depthSize: 1036, depthEdges: 10, depthFlatten: 0 };
+    const later = run({ ...s, prefs }, { type: "toggle_default_section", title: "Grain" });
+    expect(titles(later)).toContain("Grain");
+    const now = defaultGraphRefresh(later, id, saved.nodes, saved.wires)!;
+    const born = freshGraphFor(later, id).nodes.find((n) => n.id === "depthmap")!;
+    const map = now.nodes.find((n) => n.id === "depthmap")!;
+    expect(map.textParams?.model).toBe("da3_mono_large");
+    expect(map.params).toEqual(born.params);
+    expect(map.params).not.toEqual(old.params);
+    // A setting that is no preference's, moved, is work, and stays.
+    const worked = saved.nodes.map((n) => (n.id === "fog" ? { ...n, params: { ...n.params, density: 77 } } : n));
+    expect(defaultGraphRefresh(later, id, worked, saved.wires)).toBeNull();
+  });
+
   it("a section of the Default Graph starts expanded or collapsed as Preferences has it, while the photograph is unedited", () => {
     const s0 = initialState();
     const [id, other] = s0.images.filter((i) => !i.edited && i.id !== s0.activeImage).map((i) => i.id);
@@ -1371,5 +1393,66 @@ describe("a Develop layer starts with no sections", () => {
     const next = run(base, { type: "delete_section", title: "Exposure", ids: ["layer_99_adj"] });
     expect(next).toBe(base);
     expect(next.undoStack).toHaveLength(base.undoStack.length);
+  });
+
+  it("removing a collapsed Default Graph section prunes defaultSectionsFolded, and load_images applies default folds", () => {
+    const s0 = run(
+      fresh(),
+      { type: "toggle_default_section", title: "Curves" },
+      { type: "toggle_default_section_fold", title: "Curves" },
+    );
+    expect(s0.prefs.defaultSectionsFolded).toContain("Curves");
+    const removed = run(s0, { type: "toggle_default_section", title: "Curves" });
+    expect(removed.prefs.defaultSectionsFolded).not.toContain("Curves");
+
+    const foldedExposure = run(fresh(), { type: "toggle_default_section_fold", title: "Exposure" });
+    const loaded = run(foldedExposure, {
+      type: "load_images",
+      images: [{ ...fresh().images[0], id: "fresh1", name: "fresh1.raw", edited: false }],
+    });
+    expect(loaded.sectionsClosed).toContain("Exposure");
+  });
+
+  it("adding a second Color section titles it Color 2 rather than Standard Color 2", () => {
+    const next = run(fresh(), { type: "add_section_copy", of: "stdcolor" });
+    expect(next.nodes.some((n) => n.name === "Color 2")).toBe(true);
+    expect(next.nodes.some((n) => n.name === "Standard Color 2")).toBe(false);
+  });
+
+  it("Black & White on the photograph is not counted as a Color section", () => {
+    const s = fresh();
+    const color = s.nodes.find((n) => n.id === "stdcolor")!;
+    const bw = { ...color, id: "bw", type: "heeler.black_white", name: "Black & White" };
+    const held = { ...s, nodes: [...s.nodes.filter((n) => n.id !== "bw"), bw] };
+    const second = run(held, { type: "add_section_copy", of: "stdcolor" });
+    expect(second.nodes.some((n) => n.name === "Color 2")).toBe(true);
+    const third = run(second, { type: "add_section_copy", of: "stdcolor" });
+    expect(third.nodes.some((n) => n.name === "Color 3")).toBe(true);
+  });
+
+  it("dropping the Tone Profile on Not included leaves the Default Graph alone", () => {
+    const sent: Command[] = [];
+    render(<Preferences state={run(initialState(), { type: "open_prefs", landing: "default-graph" })} dispatch={(c) => sent.push(c)} />);
+    const grip = screen.getByTestId("prefs-default-handle-tone-profile");
+    // Nothing is laid out here, so every place is over the right column.
+    const at = (type: string) => new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 900, clientY: -5 });
+    sent.length = 0;
+    fireEvent(grip, at("pointerdown"));
+    fireEvent(grip, at("pointermove"));
+    fireEvent(grip, at("pointerup"));
+    expect(sent).toEqual([]);
+  });
+
+  it("Shift+Space leaves the expanded catalog or Polish, then opens Add", () => {
+    for (const cover of [{ type: "toggle_ribbon_expanded" }, { type: "set_polish_open", open: true }] as Command[]) {
+      let s = run(fresh(), cover);
+      expect(s.ribbonExpanded || s.polishOpen).toBe(true);
+      expect(runCommand("develop.add_section", s, (c) => (s = reduce(s, c)))).toBe(true);
+      expect(s.ribbonExpanded || s.polishOpen).toBe(false);
+      expect(s.sectionAdd).toBe(true);
+    }
+
+    const openThenExpand = run(fresh(), { type: "open_section_add" }, { type: "toggle_ribbon_expanded" });
+    expect(openThenExpand.sectionAdd).toBe(false);
   });
 });

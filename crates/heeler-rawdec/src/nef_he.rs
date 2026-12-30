@@ -658,6 +658,17 @@ mod sums {
     }
 }
 
+/// Check that `cs` is a supported Nikon High Efficiency codestream for a
+/// frame of `width` by `height` before `Plan::new` admits decode memory.
+pub fn check_header(cs: &[u8], width: usize, height: usize) -> Result<(), Error> {
+    let h = header(cs)?;
+    if (h.width, h.height) != (width, height) {
+        return Err(Error::Corrupt("the frame size disagrees with the codestream"));
+    }
+    let _ = layout(&h)?;
+    Ok(())
+}
+
 /// The frame's coded values before the table: for each row `r` of the
 /// planes, the sensor's rows 2r and 2r + 1 handed to `put`; rows from
 /// `rows` on are left out.
@@ -679,37 +690,38 @@ fn coded(cs: &[u8], h: &Header, rows: usize, stop: Option<&AtomicBool>, put: imp
         slice(cs, h, &layout, s, part)
     })?;
     stopped(stop)?;
+    // Allocate the four plane buffers on the calling thread so each whole-frame
+    // allocation is accounted against the active Job / thread-local budget.
+    let mut planes = Vec::with_capacity(4);
+    for _ in 0..4 {
+        planes.push(heeler_engine::memory::vector(wc * hc, 0i32, "Nikon High Efficiency plane")?);
+    }
     // The vertical level undone over each whole plane: a precinct's first
     // row of a component the low band's, its second the high's.
-    let planes: Vec<Vec<i32>> = (0..4)
-        .into_par_iter()
-        .map(|ci| -> Result<Vec<i32>, Error> {
-            let row = |k: usize, line: usize| &bands[(8 * k + 2 * ci + line) * wc..][..wc];
-            let mut out = heeler_engine::memory::vector(wc * hc, 0i32, "Nikon High Efficiency plane")?;
-            let n = hc / 2;
-            if h.levels[ci].1 == 0 {
-                for (r, o) in out.chunks_exact_mut(wc).enumerate() {
-                    o.copy_from_slice(row(r / 2, r % 2));
-                }
-                return Ok(out);
+    planes.par_iter_mut().enumerate().for_each(|(ci, out)| {
+        let row = |k: usize, line: usize| &bands[(8 * k + 2 * ci + line) * wc..][..wc];
+        let n = hc / 2;
+        if h.levels[ci].1 == 0 {
+            for (r, o) in out.chunks_exact_mut(wc).enumerate() {
+                o.copy_from_slice(row(r / 2, r % 2));
             }
-            for k in 0..n {
-                let (low, up, down) = (row(k, 0), row(k.saturating_sub(1), 1), row(k, 1));
-                for (x, o) in out[2 * k * wc..][..wc].iter_mut().enumerate() {
-                    *o = low[x].wrapping_sub(up[x].wrapping_add(down[x]).wrapping_add(2) >> 2);
-                }
+            return;
+        }
+        for k in 0..n {
+            let (low, up, down) = (row(k, 0), row(k.saturating_sub(1), 1), row(k, 1));
+            for (x, o) in out[2 * k * wc..][..wc].iter_mut().enumerate() {
+                *o = low[x].wrapping_sub(up[x].wrapping_add(down[x]).wrapping_add(2) >> 2);
             }
-            for k in 0..n {
-                let (above, rest) = out[2 * k * wc..].split_at_mut(wc);
-                let (odd, rest) = rest.split_at_mut(wc);
-                let below = if k + 1 < n { &rest[..wc] } else { &above[..] };
-                for (x, o) in odd.iter_mut().enumerate() {
-                    *o = row(k, 1)[x].wrapping_add(above[x].wrapping_add(below[x]) >> 1);
-                }
+        }
+        for k in 0..n {
+            let (above, rest) = out[2 * k * wc..].split_at_mut(wc);
+            let (odd, rest) = rest.split_at_mut(wc);
+            let below = if k + 1 < n { &rest[..wc] } else { &above[..] };
+            for (x, o) in odd.iter_mut().enumerate() {
+                *o = row(k, 1)[x].wrapping_add(above[x].wrapping_add(below[x]) >> 1);
             }
-            Ok(out)
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+        }
+    });
     drop(bands);
     stopped(stop)?;
     let [mut luma, red, mut green, blue]: [Vec<i32>; 4] = planes.try_into().map_err(|_| DECLINED)?;
@@ -1043,6 +1055,49 @@ mod tests {
         let mut other = cs.clone();
         other[8 + 4 + 21] = 0;
         assert!(matches!(run(&other), Err(Error::Unsupported(_))));
+    }
+
+    /// A NEF of two directories, the second its raw frame: `strip` under
+    /// Nikon's compression, as `width` by `height` samples of `bits`.
+    fn nef(strip: &[u8], width: u32, height: u32, bits: u32) -> Vec<u8> {
+        let (first, second) = (8usize, 8 + 2 + 12 + 4);
+        let at = second + 2 + 9 * 12 + 4;
+        let mut out = b"II*\0".to_vec();
+        out.extend((first as u32).to_le_bytes());
+        let mut directory = |entries: &[(u16, u32)], next: usize| {
+            out.extend((entries.len() as u16).to_le_bytes());
+            for &(tag, value) in entries {
+                out.extend(tag.to_le_bytes());
+                out.extend(4u16.to_le_bytes());
+                out.extend(1u32.to_le_bytes());
+                out.extend(value.to_le_bytes());
+            }
+            out.extend((next as u32).to_le_bytes());
+        };
+        directory(&[(274, 1)], second);
+        directory(&[(254, 0), (256, width), (257, height), (258, bits), (259, 34713), (262, 32803), (273, at as u32), (278, height), (279, strip.len() as u32)], 0);
+        assert_eq!(out.len(), at);
+        out.extend(strip);
+        out
+    }
+
+    /// A High Efficiency strip is held to its directory when the file is
+    /// read, before the develop asks for memory by the directory's size.
+    #[test]
+    fn a_nefs_codestream_is_checked_against_its_directory() {
+        let (width, height) = (40, 72);
+        let f = frame(width, height);
+        let cs = encode([&f[0], &f[1], &f[2], &f[3]], width, height);
+        assert!(check_header(&cs, width, height).is_ok());
+        let read = |cs: &[u8], w: u32, h: u32, bits: u32| crate::nef::parse(&nef(cs, w, h, bits)).unwrap_err().to_string();
+        // Its own size passes, and what stops this file is its camera.
+        assert!(read(&cs, 40, 72, 14).contains("geometry"), "{}", read(&cs, 40, 72, 14));
+        assert!(read(&cs, 8000, 5000, 14).contains("disagrees with the codestream"));
+        assert!(read(&cs, 40, 72, 12).contains("bit depth"));
+        // A progression not read here.
+        let mut other = cs.clone();
+        other[8 + 4 + 21] = 0;
+        assert!(read(&other, 40, 72, 14).contains("a layout not read here"));
     }
 
     #[test]

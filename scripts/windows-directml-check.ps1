@@ -23,6 +23,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Exe,
+    [ValidateRange(1, 300)]
     [int]$Seconds = 10
 )
 
@@ -64,13 +65,14 @@ Add-Type -Namespace HeelerCheck -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
 '@
 $SEM_FAILCRITICALERRORS = 0x0001
+$SEM_NOGPFAULTERRORBOX = 0x0002
 $ENTRYPOINT_NOT_FOUND = [int]0xC0000139
 
 $result = 2
 $process = $null
 try {
     Copy-Item -LiteralPath $built -Destination $stub
-    $previous = [HeelerCheck.Native]::SetErrorMode($SEM_FAILCRITICALERRORS)
+    $previous = [HeelerCheck.Native]::SetErrorMode($SEM_FAILCRITICALERRORS -bor $SEM_NOGPFAULTERRORBOX)
     try {
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $Exe

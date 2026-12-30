@@ -198,6 +198,12 @@ describe("a curve's points", () => {
     // A section with no curve drawn hands nothing over.
     focusCurvePoints("Detail", () => done++, 0);
     expect(done).toBe(1);
+    // Nor does a point that will not take the keys: that is a miss.
+    let missed = 0;
+    (document.activeElement as HTMLElement | SVGElement | null)?.blur();
+    host.querySelectorAll("circle").forEach((c) => c.removeAttribute("tabindex"));
+    focusCurvePoints("Curves", () => done++, 0, () => missed++);
+    expect([done, missed]).toEqual([1, 1]);
     host.remove();
   });
 });

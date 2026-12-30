@@ -1651,7 +1651,22 @@ export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[]
   // someone's work and stays. The photograph's frame (its source, tone
   // profile and output) is not compared: reading a saved graph brings
   // those up to date in ways a newly built one is not, which is no edit.
-  const born = freshGraphFor({ ...s, prefs: { ...s.prefs, defaultSections: order } }, imageId);
+  // Depth Map's four Preferences are not compared either: a graph saved
+  // before they changed was born with the old ones, and nothing in it
+  // says which those were. So a photograph the catalog calls unedited
+  // whose only change is one of those four takes the new default.
+  const savedDepth = nodes.find((n) => n.id === "depthmap");
+  const bornPrefs: Prefs = savedDepth
+    ? {
+        ...s.prefs,
+        defaultSections: order,
+        ...(isDepthModelId(savedDepth.textParams?.model) ? { depthModel: savedDepth.textParams!.model as DepthModelId } : {}),
+        ...(typeof savedDepth.params.size === "number" ? { depthSize: savedDepth.params.size } : {}),
+        ...(typeof savedDepth.params.edges === "number" ? { depthEdges: savedDepth.params.edges } : {}),
+        ...(typeof savedDepth.params.flatten === "number" ? { depthFlatten: savedDepth.params.flatten } : {}),
+      }
+    : { ...s.prefs, defaultSections: order };
+  const born = freshGraphFor({ ...s, prefs: bornPrefs }, imageId);
   const sections = (ns: NodeCard[]) => graphShape(migrateNodes(structuredClone(ns.filter((n) => sectionOfNode(n.id) !== null))), []);
   const ids = (ns: NodeCard[]) => ns.map((n) => n.id).sort().join("\n");
   if (ids(born.nodes) !== ids(nodes) || sections(born.nodes) !== sections(nodes)) return null;
@@ -1671,9 +1686,10 @@ export function defaultGraphRefresh(s: State, imageId: string, nodes: NodeCard[]
  * when they are next opened (select_image, and the read of a saved
  * graph). An edited photograph is never touched. */
 function followDefaultGraph(next: State): State {
-  if (next.graphLoading === next.activeImage || next.images.find((i) => i.id === next.activeImage)?.edited) return next;
-  const g = defaultGraphRefresh(next, next.activeImage, next.nodes, next.wires);
+  if (next.images.find((i) => i.id === next.activeImage)?.edited) return next;
   const folded = { ...next, sectionsClosed: defaultFolds(next) };
+  if (next.graphLoading === next.activeImage) return folded;
+  const g = defaultGraphRefresh(next, next.activeImage, next.nodes, next.wires);
   return g ? { ...folded, nodes: g.nodes, wires: g.wires, selection: [], activeLayer: null } : folded;
 }
 
@@ -13583,6 +13599,10 @@ type QuadOp =
  * would take a driver's first move from an unset 100 as a move from 0. */
 const UNSET_PARAM: Record<string, number> = { opacity: 100 };
 
+function isQuadAbsParam(nodeType: string, key: string): boolean {
+  return FLAG_PARAMS.includes(key) || (nodeType === "heeler.model_denoise" && key === "method");
+}
+
 function quadDiffNodes(
   prev: NodeCard[],
   next: NodeCard[],
@@ -13598,7 +13618,7 @@ function quadDiffNodes(
     if (old.params !== n.params) {
       for (const [key, value] of Object.entries(n.params)) {
         if (old.params[key] === value || value === undefined) continue;
-        if (typeof value !== "number" || FLAG_PARAMS.includes(key) || (n.type === "heeler.model_denoise" && key === "method")) {
+        if (typeof value !== "number" || isQuadAbsParam(n.type, key)) {
           ops.push({ op: "param", path, types, key, kind: "abs", value });
         } else {
           const from = old.params[key] ?? UNSET_PARAM[key] ?? 0;
@@ -13654,7 +13674,7 @@ function quadApplyToNode(node: NodeCard, op: QuadOp): NodeCard {
       const unset = UNSET_PARAM[op.key] ?? 0;
       const back = clampParam(op.key, current + unset - op.value, node.type);
       const { [op.key]: _, ...rest } = node.params;
-      const relative = typeof current === "number" && typeof op.value === "number" && !FLAG_PARAMS.includes(op.key);
+      const relative = typeof current === "number" && typeof op.value === "number" && !isQuadAbsParam(node.type, op.key);
       return { ...node, params: relative && Math.abs(back - unset) > 1e-9 ? { ...rest, [op.key]: back } : rest };
     }
     const value =
@@ -18176,6 +18196,7 @@ function reduceInner(s: State, cmd: Command): State {
         activeLayer: null,
         nodes: freshNodes(s, cmd.images[0]?.name ?? "", bornRendered(cmd.images[0])),
         wires: structuredClone(defaultGraphOf(s).wires),
+        sectionsClosed: cmd.images[0]?.edited ? s.sectionsClosed : defaultFolds(s),
         backdrops: [],
         undoStack: [],
         redoStack: [],
@@ -18412,11 +18433,14 @@ function reduceInner(s: State, cmd: Command): State {
       else delete photoLineWidth[id];
       return { ...s, photoLineWidth };
     }
-    case "graph_settled":
+    case "graph_settled": {
       // The read ended, with a graph (replace_graph already cleared
       // this) or without one; either way the pump may render what is
       // on hand. Another photo's settle is not this one's.
-      return s.graphLoading === cmd.id ? { ...s, graphLoading: null } : s;
+      if (s.graphLoading !== cmd.id) return s;
+      const settled: State = { ...s, graphLoading: null };
+      return followDefaultGraph(settled);
+    }
     case "add_backdrop":
       return withUndo({ backdrops: [...s.backdrops, cmd.backdrop] });
     case "move_backdrop": {
@@ -19196,7 +19220,7 @@ function reduceInner(s: State, cmd: Command): State {
     case "set_polish_open":
       // Polishing takes the viewer over, so it puts down whatever tool
       // was in hand: a crop rectangle over a matte would be nonsense.
-      return { ...s, polishOpen: cmd.open, tool: cmd.open ? "none" : s.tool };
+      return { ...s, polishOpen: cmd.open, tool: cmd.open ? "none" : s.tool, sectionAdd: cmd.open ? false : s.sectionAdd };
     case "set_polish_view":
       return { ...s, polishView: cmd.view };
     case "set_polish_radius":
@@ -20584,6 +20608,7 @@ function reduceInner(s: State, cmd: Command): State {
         ...s,
         ribbonExpanded: !s.ribbonExpanded,
         tool: s.ribbonExpanded ? s.tool : "none",
+        sectionAdd: s.ribbonExpanded ? s.sectionAdd : false,
         // Collapsing the panel ends any catalog compare session with it.
         catalogCompare: s.ribbonExpanded ? null : s.catalogCompare,
       };
@@ -20938,10 +20963,14 @@ function reduceInner(s: State, cmd: Command): State {
       const had = orderedDefaultSections(s.prefs.defaultSections);
       const profile = had.indexOf(TONE_PROFILE_ROW);
       const at = finishedSections().has(cmd.title) ? had.length : profile;
-      const list = had.includes(cmd.title)
+      const removing = had.includes(cmd.title);
+      const list = removing
         ? had.filter((t) => t !== cmd.title)
         : [...had.slice(0, at), cmd.title, ...had.slice(at)];
-      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: orderedDefaultSections(list) } });
+      const folded = removing
+        ? (s.prefs.defaultSectionsFolded ?? []).filter((t) => t !== cmd.title)
+        : (s.prefs.defaultSectionsFolded ?? []);
+      return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: orderedDefaultSections(list), defaultSectionsFolded: folded } });
     }
     case "reset_default_sections":
       return followDefaultGraph({ ...s, prefs: { ...s.prefs, defaultSections: [...SHIPPED_DEFAULT_SECTIONS], defaultSectionsFolded: [] } });
@@ -21028,10 +21057,12 @@ function reduceInner(s: State, cmd: Command): State {
       if (!of || !out || of.isGroup) return s;
       const id = freshNodeId(of.type);
       // Named for its number among the kind, so the two sections read
-      // "Curves" and "Curves 2" in the panel and on the cards. Skip past
-      // any auto-numbered slots already claimed by same-named nodes.
-      const stem = of.name.replace(/ \d+$/, "");
-      let count = Math.max(2, s.nodes.filter((n) => n.name === stem).length + 1);
+      // "Curves" and "Curves 2" (and "Color" / "Color 2") in the panel
+      // and on the cards. Only its own kind counts: Color hosts Black &
+      // White, which is no second Color. Skip past any auto-numbered
+      // slots already claimed.
+      const stem = (sectionOfNode(of.id) ?? of.name).replace(/ \d+$/, "");
+      let count = Math.max(2, s.nodes.filter((n) => n.type === of.type && (n.name === stem || sectionOfNode(n.id) === stem)).length + 1);
       while (s.nodes.some((n) => n.name === `${stem} ${count}`)) count++;
       const title = `${stem} ${count}`;
       const base: NodeCard = {
@@ -21524,9 +21555,18 @@ function reduceInner(s: State, cmd: Command): State {
         defaultSections: Array.isArray(merged.defaultSections)
           ? orderedDefaultSections(merged.defaultSections.map((t) => RENAMED_SECTIONS[t as string] ?? t))
           : [...DEFAULT_PREFS.defaultSections],
-        defaultSectionsFolded: Array.isArray(merged.defaultSectionsFolded)
-          ? merged.defaultSectionsFolded.filter((t, i, a): t is string => typeof t === "string" && a.indexOf(t) === i)
-          : [],
+        defaultSectionsFolded: (() => {
+          const valid = new Set(
+            Array.isArray(merged.defaultSections)
+              ? orderedDefaultSections(merged.defaultSections.map((t) => RENAMED_SECTIONS[t as string] ?? t))
+              : DEFAULT_PREFS.defaultSections,
+          );
+          return Array.isArray(merged.defaultSectionsFolded)
+            ? merged.defaultSectionsFolded
+                .map((t) => (typeof t === "string" ? (RENAMED_SECTIONS[t] ?? t) : t))
+                .filter((t, i, a): t is string => typeof t === "string" && valid.has(t) && a.indexOf(t) === i)
+            : [];
+        })(),
         cropRatios: savedCropRatios(merged.cropRatios),
         cropStayInside: typeof merged.cropStayInside === "boolean" ? merged.cropStayInside : true,
         navigatorOn: merged.navigatorOn === true,

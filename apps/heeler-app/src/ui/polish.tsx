@@ -15,7 +15,7 @@
 // take the photograph out of the room while you judge an edge against it.
 
 import { isPrimaryPress, primaryHeld } from "./pointerguard";
-import { shownContext } from "./picturecanvas";
+import { shownContext, shownSpace } from "./picturecanvas";
 import React, { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { panePropsEqual } from "./viewmemo";
 import { REFINE_EDGE_GLYPH } from "./paneliconsparts";
@@ -487,6 +487,7 @@ export function PolishOverlay({
   nodeId: string;
   view?: ViewTransform;
 }) {
+  const space = shownSpace();
   const root = useRef<HTMLDivElement | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState<[number, number]>([0, 0]);
@@ -548,7 +549,7 @@ export function PolishOverlay({
     return () => {
       live = false;
     };
-  }, [maskUrl, box, state.polishView]);
+  }, [maskUrl, box, state.polishView, space]);
 
   const commit = () => {
     if (!drawing.current) return;
@@ -620,6 +621,7 @@ export function PolishOverlay({
       onMouseLeave={() => setHover(null)}
     >
       <canvas
+        key={space}
         data-testid="polish-matte"
         ref={canvas}
         style={{

@@ -149,6 +149,7 @@ export function lineProfile(
   /** how far each side of the path the reading reaches, in the frame's
    * pixels: 0 reads the pixels under it, more averages across a band */
   radius = 0,
+  space: "srgb" | "p3" = "srgb",
 ): Profile {
   const n = Math.max(2, Math.round(samples));
   const out: Profile = { r: [], g: [], b: [], luma: [] };
@@ -159,6 +160,7 @@ export function lineProfile(
   // Across the band, a reading at least every pixel, the path's own one
   // among them.
   const across = r > 0 ? Math.ceil(r) : 0;
+  const [wr, wg, wb] = space === "p3" ? [0.2290, 0.6917, 0.0793] : [0.2126, 0.7152, 0.0722];
   const sum = [0, 0, 0];
   for (let i = 0; i < n; i++) {
     const { at: [px, py], dir } = alongAt(line, i / (n - 1), aspect);
@@ -198,7 +200,7 @@ export function lineProfile(
     out.r.push(rr);
     out.g.push(g);
     out.b.push(b);
-    out.luma.push(0.2126 * rr + 0.7152 * g + 0.0722 * b);
+    out.luma.push(wr * rr + wg * g + wb * b);
   }
   return out;
 }

@@ -459,15 +459,33 @@ fn toned(px: [f32; 3], curve: &[(f32, f32)]) -> [f32; 3] {
     [lo + (px[0] - least) * scale, lo + (px[1] - least) * scale, lo + (px[2] - least) * scale]
 }
 
-/// `toned` for a pixel that may hold a color outside Rec. 709, a channel
-/// below zero: there the curve is mirrored through its own black, as
-/// the Tone Profile's is, so it stays continuous and rising across zero
-/// and the channel keeps its sign. A pixel with no channel below zero
-/// comes out as `toned` gives it.
+/// `toned` for a pixel that may hold a color outside Rec. 709: in Rec. 709
+/// coordinates, in-gamut Rec. 2020 colors can have channels below zero and
+/// positive channels above one (up to ~1.66 for pure Rec. 2020 red). Values
+/// are clamped to the Rec. 2020 `[0, 1]^3` cube when outside Rec. 709,
+/// below zero the curve is mirrored through its own black, and above one it
+/// continues linearly past its white, so bright saturated Rec. 2020 colors
+/// are not clipped at `1.0` while any color inside Rec. 709 `[0, 1]^3` comes
+/// out bit-for-bit as `toned` gives it.
 fn toned_wide(px: [f32; 3], curve: &[(f32, f32)]) -> [f32; 3] {
-    let px = px.map(|c| if c.is_nan() { 0.0 } else { c.min(1.0) });
+    let px = px.map(|c| if c.is_nan() { 0.0 } else { c });
+    let px = if px.iter().any(|&c| !(0.0..=1.0).contains(&c)) {
+        let r2020 = heeler_engine::Space::Rec2020.from_rec709(px).map(|c| c.clamp(0.0, 1.0));
+        heeler_engine::Space::Rec2020.to_rec709(r2020)
+    } else {
+        px
+    };
     let black = curve_at(curve, 0.0);
-    let at = |v: f32| if v < 0.0 { 2.0 * black - curve_at(curve, (-v).min(1.0)) } else { curve_at(curve, v) };
+    let white = curve_at(curve, 1.0);
+    let at = |v: f32| {
+        if v < 0.0 {
+            2.0 * black - curve_at(curve, (-v).min(1.0))
+        } else if v > 1.0 {
+            white + (v - 1.0)
+        } else {
+            curve_at(curve, v)
+        }
+    };
     let greatest = px[0].max(px[1]).max(px[2]);
     let least = px[0].min(px[1]).min(px[2]);
     let (hi, lo) = (at(greatest), at(least));
@@ -858,6 +876,22 @@ mod tests {
         render_wide(&mut img_c, &r_curved);
         let pxc = img_c.pixel(0, 0);
         assert!(pxc[0] < -0.1 && pxc[1] > 0.5, "wide tone curve clipped green back to sRGB: {pxc:?}");
+
+        // A bright pure Rec. 2020 red has R_709 ~ 1.66 > 1.0: toned_wide must
+        // not clip it back to R_709 = 1.0 under an identity tone curve.
+        let bright_red_709 = heeler_engine::Space::Rec2020.to_rec709([0.95, 0.0, 0.0]);
+        assert!(bright_red_709[0] > 1.4, "expected R_709 > 1.4: {bright_red_709:?}");
+        let r_id = FileRendering {
+            map: GainTableMap::parse(&map_bytes(false, 1, 1, 2, LUMA, |_, _, _| 1.0), false).unwrap(),
+            baseline_exposure: 0.0,
+            tone_curve: vec![(0.0, 0.0), (1.0, 1.0)],
+            orientation: 1,
+        };
+        let mut img_r = ImageBuf::filled(2, 2, [bright_red_709[0], bright_red_709[1], bright_red_709[2], 1.0]);
+        render_wide(&mut img_r, &r_id);
+        for c in 0..3 {
+            assert!((img_r.pixel(0, 0)[c] - bright_red_709[c]).abs() < 1e-4, "channel {c}: {:?}", img_r.pixel(0, 0));
+        }
 
         // A color inside Rec. 709 renders the same with and without `wide`.
         let inside = [0.3, 0.12, 0.05, 1.0];

@@ -1969,15 +1969,18 @@ pub(crate) fn color_bend(node: &Node, inputs: &[(String, Value)]) -> Result<Valu
         let [r709, g709, b709] = space.to_rec709([r, g, b]);
         // Hue and saturation as the disc the control draws has them, in
         // Rec. 709. A color Rec. 709 cannot hold measures past the disc's
-        // rim, and is left there: nothing is clamped on the way in.
+        // rim: measure hit-test distance from the rim (s.min(1.0)) so
+        // vivid Rec. 2020 colors remain reachable by placing a handle on
+        // the disc's edge, while preserving their extra saturation past 1.
         let (h, s) = hue_sat(r709, g709, b709);
         let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
-        let (px_, py_) = polar(h, s);
-        let d = ((px_ - sx).powi(2) + (py_ - sy).powi(2)).sqrt();
+        let (hx, hy) = polar(h, s.min(1.0));
+        let d = ((hx - sx).powi(2) + (hy - sy).powi(2)).sqrt();
         let w = 1.0 - smoothstep(0.0, falloff, d);
         if w <= 0.0 {
             return;
         }
+        let (px_, py_) = polar(h, s);
         let k = w * strength;
         let (nx, ny) = (px_ + k * mx, py_ + k * my);
         // To the rim, or as far past it as the color already stood: a
@@ -4239,12 +4242,17 @@ mod pixel_mask_base {
     #[test]
     fn a_frozen_selection_reads_the_picture_in_its_working_space() {
         let mut sel = make_node("heeler.selection_mask");
-        set_text(&mut sel, "regions", r#"[{"kind":"range","op":"replace","channel":"luma","lo":0.4,"hi":1.0,"soft":0.02}]"#);
+        set_text(&mut sel, "regions", r#"[{"kind":"range","op":"replace","channel":"luma","lo":0.25,"hi":1.0,"soft":0.02}]"#);
         set_text(&mut sel, crate::WORKING_SPACE_PARAM, "rec2020");
         let red = crate::Space::Rec2020.from_rec709([0.8, 0.02, 0.02]);
         let img = ImageBuf::filled(9, 9, [red[0], red[1], red[2], 1.0]);
         let want = run_on(&sel, img.clone()).unwrap().as_mask().unwrap().data[40];
         assert!(want > 0.9, "the selection holds the red: {want}");
+        // Same color in Rec. 709 selects to the same coverage.
+        let mut sel_709 = make_node("heeler.selection_mask");
+        set_text(&mut sel_709, "regions", r#"[{"kind":"range","op":"replace","channel":"luma","lo":0.25,"hi":1.0,"soft":0.02}]"#);
+        let got_709 = run_on(&sel_709, ImageBuf::filled(9, 9, [0.8, 0.02, 0.02, 1.0])).unwrap().as_mask().unwrap().data[40];
+        assert!((got_709 - want).abs() < 1e-4, "Rec. 2020 ({want}) disagrees with Rec. 709 ({got_709})");
         let mut node = make_node("heeler.brush_mask");
         for (k, v) in sel.params.iter().filter(|(k, _)| *k != crate::WORKING_SPACE_PARAM) {
             node.params.insert(format!("{BASE_SELECTION_PREFIX}{k}"), v.clone());

@@ -663,6 +663,9 @@ pub fn convert(px: [u16; 3], oc: &[[f32; 4]; 3], fused: bool) -> [u16; 3] {
 /// to Rust, heeler-rawdec's reading of the file's own tags (rust_facts).
 /// The last value says which.
 fn read_facts(bytes: &[u8], opts: DevelopOpts) -> Result<Option<(Facts, Box<[u16]>, Box<[u16]>, bool)>, RawError> {
+    if opts.wide {
+        return Ok(None);
+    }
     #[cfg(feature = "rust-decoder")]
     let rust = || {
         Ok(rust_facts(bytes, opts)
@@ -839,6 +842,9 @@ pub fn libraw_tables(bytes: &[u8], opts: DevelopOpts) -> Result<(Box<[u16]>, Box
 #[doc(hidden)]
 #[cfg(feature = "libraw")]
 pub fn declined_because(bytes: &[u8], opts: DevelopOpts) -> Result<Option<&'static str>, RawError> {
+    if opts.wide {
+        return Ok(Some("a wide-gamut develop"));
+    }
     let handle: Handle = configured(opts)?;
     check(unsafe { crate::open_buffer(handle.0, bytes) })?;
     let mut facts = std::mem::MaybeUninit::<Facts>::zeroed();

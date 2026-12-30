@@ -70,6 +70,17 @@ fn a_file_outside_the_module_is_declined() {
     assert_eq!(heeler_raw::linear_dng::declined_because(&dng, DevelopOpts { highlight: 5, ..DevelopOpts::default() }).unwrap(), Some("a highlight rebuild"));
 }
 
+/// The module writes sRGB primaries alone, so a develop asked for Rec.
+/// 2020 is not its: taken, its colors were read as a space they are not in.
+#[test]
+fn a_wide_develop_is_declined() {
+    let dng = synthetic_dng(64, 48, 32, 24, 1, pixel);
+    assert!(LinearDng::open(dng.clone(), DevelopOpts::default()).unwrap().is_some());
+    let wide = DevelopOpts { wide: true, ..DevelopOpts::default() };
+    assert!(LinearDng::open(dng.clone(), wide).unwrap().is_none());
+    assert_eq!(heeler_raw::linear_dng::declined_because(&dng, wide).unwrap(), Some("a wide-gamut develop"));
+}
+
 /// Appends an OpcodeList2 tag (51009) to a little-endian single-IFD TIFF.
 fn with_opcode_list2(mut bytes: Vec<u8>, list: &[u8]) -> Vec<u8> {
     let root = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;

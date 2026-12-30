@@ -15,7 +15,7 @@
 //! way to OkLab and to XYZ. Both spaces sit at a D65 white, so nothing
 //! here adapts one.
 
-use heeler_graph::{Graph, Node, ParamValue};
+use heeler_graph::{Graph, Node, ParamValue, PortKind};
 use std::sync::OnceLock;
 
 /// The Source node's param, and the internal one an operator reads.
@@ -227,7 +227,7 @@ impl Space {
         if Space::holds_data(graph, node_id) {
             return v;
         }
-        let display = graph.node(node_id).is_some_and(Space::display_held);
+        let display = Space::holds_display(graph, node_id);
         Space::of_graph(graph).leaving_value(v, display)
     }
 
@@ -252,8 +252,43 @@ impl Space {
         false
     }
 
-    /// Whether a node holds its picture display-encoded (a display-space
-    /// source/art-stack node or a layer-life inpaint fill).
+    /// Whether what `node_id` answers is a picture held display-encoded:
+    /// one that To Display made, or that came in that way, and that no To
+    /// Scene has taken back since. The nodes between work on a picture
+    /// without changing how it is held, so the answer is their input's;
+    /// so it is for a node switched off, which hands its input on
+    /// (Executor::passthrough). A Fill, a Gradient or a Gradient Map at
+    /// full strength keeps nothing of its input: its picture is swatches,
+    /// which are display-encoded (`named_display`) wherever the node sits.
+    pub fn holds_display(graph: &Graph, node_id: &str) -> bool {
+        let mut id = node_id;
+        // A graph has no loops; the count only bounds a broken one.
+        for _ in 0..=graph.nodes().count() {
+            let Some(n) = graph.node(id) else { return false };
+            // A source has nothing to hand on: off, it is the same picture.
+            if crate::executor::is_source(&n.node_type) {
+                return Space::display_held(n);
+            }
+            if n.enabled {
+                match n.node_type.as_str() {
+                    "heeler.to_display" | "heeler.fill" | "heeler.gradient" => return true,
+                    "heeler.gradient_map" if n.params.get("amount").and_then(|v| v.as_f64()).unwrap_or(100.0) >= 100.0 => return true,
+                    "heeler.to_scene" => return false,
+                    _ if Space::display_held(n) => return true,
+                    _ => {}
+                }
+            }
+            let feed = n.inputs.iter().filter(|p| p.kind == PortKind::Image).find_map(|p| graph.incoming(id, &p.name));
+            let Some(feed) = feed else { return false };
+            id = &feed.from.0;
+        }
+        false
+    }
+
+    /// Whether a node makes its picture display-encoded by its own
+    /// settings: a File or Catalog picture placed as an art layer, or an
+    /// inpaint fill that lives on one. What a node answers in a graph is
+    /// `holds_display`'s.
     pub fn display_held(node: &Node) -> bool {
         matches!(node.params.get("space"), Some(ParamValue::Text(s)) if s == "display")
             || (node.node_type == "heeler.inpaint"

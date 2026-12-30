@@ -434,7 +434,14 @@ export function reliefProject(m: Float32Array, p: Vec3, w: number, h: number): [
 /** Where the lines of the scale fall, as places on it: every tenth in
  * levels, every stop in stops. */
 export function reliefScaleLines(shape: ReliefShape): number[] {
-  if (shapeInStops(shape) && !shape.change) {
+  if (shapeInStops(shape)) {
+    const span = RELIEF_EV_HI - RELIEF_EV_LO;
+    if (shape.change) {
+      // The scale is of change, so its stops run both ways from none.
+      const out: number[] = [];
+      for (let ev = -Math.floor(span); ev <= Math.floor(span); ev++) out.push(0.5 + ev / (2 * span));
+      return out;
+    }
     const out: number[] = [];
     for (let ev = Math.ceil(RELIEF_EV_LO); ev <= Math.floor(RELIEF_EV_HI); ev++) out.push(axisOfEv(ev));
     return out;
@@ -623,9 +630,11 @@ export function reliefField(
   space: "srgb" | "p3" = "srgb",
 ): ReliefField {
   const { w, h, pixels } = frame;
+  if (w <= 0 || h <= 0) return { w: 0, h: 0, axis: new Float32Array(0), pixels, lo: shape.lo, hi: shape.hi };
+  const validBefore = before && before.w > 0 && before.h > 0 ? before : null;
   const axis = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
-    const by = before ? Math.min(before.h - 1, Math.floor(((y + 0.5) / h) * before.h)) : 0;
+    const by = validBefore ? Math.min(validBefore.h - 1, Math.floor(((y + 0.5) / h) * validBefore.h)) : 0;
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
       const i = p * 4;
@@ -638,12 +647,12 @@ export function reliefField(
         axis[p] = a;
         continue;
       }
-      if (!before) {
+      if (!validBefore) {
         axis[p] = 0.5;
         continue;
       }
-      const bx = Math.min(before.w - 1, Math.floor(((x + 0.5) / w) * before.w));
-      const beforeA = axisAt(before.pixels, (by * before.w + bx) * 4, shape, space);
+      const bx = Math.min(validBefore.w - 1, Math.floor(((x + 0.5) / w) * validBefore.w));
+      const beforeA = axisAt(validBefore.pixels, (by * validBefore.w + bx) * 4, shape, space);
       if (shape.measure === "hue") {
         // Shortest signed arc round the 0°/360° seam, mapped onto 0..1.
         let d = a - beforeA;
@@ -674,11 +683,11 @@ export interface ReliefSample {
  * the photograph or on a pixel that is not part of the picture
  * (transparent: outside a scoped selection, a panorama's corner). */
 export function reliefAtFrame(field: ReliefField, scale: number, u: number, v: number): ReliefSample | null {
-  if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null;
+  if (field.w <= 0 || field.h <= 0 || !(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null;
   const px = Math.min(field.w - 1, Math.floor(u * field.w));
   const py = Math.min(field.h - 1, Math.floor(v * field.h));
   const axis = field.axis[py * field.w + px];
-  if (axis < 0) return null;
+  if (!(axis >= 0)) return null;
   const i = (py * field.w + px) * 4;
   const rgb: Vec3 = [field.pixels[i] / 255, field.pixels[i + 1] / 255, field.pixels[i + 2] / 255];
   const depth = reliefDepth(field);
@@ -703,7 +712,7 @@ export function reliefHit(field: ReliefField, scale: number, origin: Vec3, dir: 
     [-halfD, halfD],
   ];
   let tMin = 0.02;
-  let tMax = 64;
+  let tMax = Infinity;
   for (let i = 0; i < 3; i++) {
     const d = dir[i];
     const [lo, hi] = bounds[i];

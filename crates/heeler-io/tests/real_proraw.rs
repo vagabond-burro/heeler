@@ -135,6 +135,7 @@ fn real_phone_full_half_and_thumbnail_paths_follow_all_eight_orientations() {
     }
 }
 
+#[cfg(feature = "raw")]
 #[test]
 #[ignore]
 fn phone_rendering_reaches_nondefault_raw_options() {

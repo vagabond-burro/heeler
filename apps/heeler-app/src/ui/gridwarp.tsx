@@ -1,5 +1,5 @@
 import { isPrimaryPress } from "./pointerguard";
-import { shownContext } from "./picturecanvas";
+import { shownContext, shownSpace } from "./picturecanvas";
 import { modLabel } from "../platform";
 // Grid Warp's tool: the handles over the frame, the heat of a drag's
 // reach, the drag itself, and the picture bending under the pointer.
@@ -564,6 +564,7 @@ export function GridWarpPreview({
   /** bumped by the overlay's every setLiveMesh, so this redraws */
   version: number;
 }) {
+  const space = shownSpace();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [ready, setReady] = useState(false);
@@ -630,11 +631,12 @@ export function GridWarpPreview({
         drawTriangle(ctx, img, [s[0], s[2], s[3]], [d[0], d[2], d[3]]);
       }
     }
-  }, [version, ready, live]);
+  }, [version, ready, live, space]);
 
   const showing = ready && live.current !== null;
   return (
     <canvas
+      key={space}
       ref={canvasRef}
       data-testid="gridwarp-preview"
       style={{

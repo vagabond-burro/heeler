@@ -452,6 +452,9 @@ export function navSections(state: State): SectionTargets[] {
             nodeId: profile.id,
           });
         }
+        if (profile.textParams?.mode === "custom") {
+          targets.push({ section: sec.title, label: "Curve points", param: NAV_POINTS, kind: "points", nodeId: profile.id });
+        }
       }
     }
     // The wheels are not rows: they are two dimensional, which is the

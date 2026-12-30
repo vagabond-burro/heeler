@@ -139,6 +139,7 @@ function ABCompareView({
   base: { w: number; h: number } | null;
 }) {
   const ab = state.abCompare!;
+  const space = viewSpace(state);
   const split = usePressedHere();
   const [frames, setFrames] = useState<{ a: string | null; b: string | null }>({ a: null, b: null });
   useEffect(() => {
@@ -153,7 +154,7 @@ function ABCompareView({
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ab.a, ab.b, state.renderVersion, state.activeImage]);
+  }, [ab.a, ab.b, state.renderVersion, state.activeImage, space]);
   const name = (id: string) => state.nodes.find((n) => n.id === id)?.name ?? id;
   if (!frames.a || !frames.b) {
     return (
@@ -1633,7 +1634,11 @@ armed has settings to show.*/}
           {state.softProof && (
             <button
               data-testid="soft-proof-badge"
-              data-hint="The canvas is held in sRGB, as an sRGB export will look; click to return to the Preview color setting"
+              data-hint={
+                !state.screenWide || state.prefs.previewSpace === "srgb"
+                  ? "Soft Proof in sRGB is on (the canvas is already showing sRGB); click to turn off"
+                  : "The canvas is held in sRGB, as an sRGB export will look; click to return to the Preview color setting"
+              }
               data-hint-cmd="view.soft_proof"
               onClick={() => dispatch({ type: "toggle_soft_proof" })}
               style={{
@@ -1731,9 +1736,8 @@ existing stack").*/}
               if (s) {
                 try {
                   const px = s.ctx.getImageData(x, y, 1, 1).data;
-                  const luma = Math.round(
-                    ((0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]) / 255) * 100,
-                  );
+                  const [wr, wg, wb] = s.wide ? [0.2290, 0.6917, 0.0793] : [0.2126, 0.7152, 0.0722];
+                  const luma = Math.round(((wr * px[0] + wg * px[1] + wb * px[2]) / 255) * 100);
                   values.push(px[0], px[1], px[2], luma);
                   color = s.wide
                     ? `color(display-p3 ${px[0] / 255} ${px[1] / 255} ${px[2] / 255})`

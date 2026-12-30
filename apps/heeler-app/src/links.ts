@@ -64,7 +64,7 @@ async function dropOverrideFiles(state: State, ids: string[]): Promise<void> {
   if (!ids.length) return;
   await flushAutosave();
   for (const id of ids) {
-    const stash = state.graphs[id];
+    const stash = id === state.activeImage ? null : state.graphs[id];
     const undone = !!stash && !stash.preRead && !memberEdited(state, id, stash);
     const edited = !undone && ((state.images.find((i) => i.id === id)?.edited ?? false) || state.linkDirty.includes(id));
     armAutosave(id, 0, async (revision) => {

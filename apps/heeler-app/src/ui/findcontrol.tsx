@@ -9,7 +9,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { COMMANDS } from "../hotkeys";
-import { runCommand } from "../commands";
+import { openAdjustments, runCommand } from "../commands";
 import type { Command, State } from "../state";
 import { ROW_TIPS, SECTIONS, SECTION_BLURBS } from "./simpledata";
 
@@ -47,8 +47,8 @@ function buildIndex(): Hit[] {
       // landing adds the one it does not hold (flash_control), as Add
       // would.
       tip: SECTION_BLURBS[sec.title],
-      go: (d) => {
-        d({ type: "set_panel_tab", tab: "adjust" });
+      go: (d, state) => {
+        openAdjustments(state, d);
         d({ type: "flash_control", section: sec.title, param: null, ensure: true, layerTool: sec.layerTool });
         d({ type: "open_section", title: sec.title });
       },
@@ -58,14 +58,24 @@ function buildIndex(): Hit[] {
         name: row.label,
         place: `Adjustments · ${sec.title}`,
         tip: ROW_TIPS[`${sec.title}|${row.label}`],
-        go: (d) => {
-          d({ type: "set_panel_tab", tab: "adjust" });
+        go: (d, state) => {
+          openAdjustments(state, d);
           d({ type: "flash_control", section: sec.title, param: row.param, ensure: true, layerTool: sec.layerTool });
           d({ type: "open_section", title: sec.title });
         },
       });
     }
   }
+  hits.push({
+    name: "Color Sets",
+    place: "Adjustments",
+    tip: SECTION_BLURBS["Color Sets"],
+    go: (d, state) => {
+      openAdjustments(state, d);
+      d({ type: "flash_control", section: "Color Sets", param: null, ensure: true });
+      d({ type: "open_section", title: "Color Sets" });
+    },
+  });
   for (const [name, section] of [
     ["View depth", "Fog"],
     ["Position lights", "Depth Lighting"],
@@ -76,8 +86,8 @@ function buildIndex(): Hit[] {
     hits.push({
       name,
       place: `Adjustments · ${section}`,
-      go: (d) => {
-        d({ type: "set_panel_tab", tab: "adjust" });
+      go: (d, state) => {
+        openAdjustments(state, d);
         d({ type: "flash_control", section, param: null, ensure: true, layerTool: SECTIONS.find((sec) => sec.title === section)?.layerTool });
         d({ type: "open_section", title: section });
       },

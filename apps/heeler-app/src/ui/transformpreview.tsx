@@ -304,7 +304,7 @@ export function TransformPreview({
     );
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blendId, state.nodes, state.wires, state.activeImage, edge, gestureEdge, active, hold, showing]);
+  }, [blendId, state.nodes, state.wires, state.activeImage, edge, gestureEdge, space, active, hold, showing]);
 
   // The key the drag's halves must match, read once at gesture start:
   // the gesture's own dispatches change only the quad, which the key
@@ -312,7 +312,7 @@ export function TransformPreview({
   const startKey = useMemo(
     () => (active && transformPreviewPlan(state, blendId) ? transformSourcesKey(state, blendId) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [active, blendId, state.activeImage],
+    [active, blendId, state.activeImage, space],
   );
   const dragKey = useRef<string | null>(null);
   if (startKey) dragKey.current = startKey;

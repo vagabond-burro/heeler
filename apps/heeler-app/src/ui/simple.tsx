@@ -4656,7 +4656,15 @@ menu's search, one glass away from the list it searches.*/}
             </svg>
           </button>
         </div>
-        {addOpen && <AddSectionList choices={addChoices(real)} onLayer={!!real.activeLayer} dispatch={dispatch} onClose={() => dispatch({ type: "close_section_add" })} />}
+        {addOpen && (
+          <AddSectionList
+            choices={addChoices(real)}
+            onLayer={!!real.activeLayer}
+            layerName={real.activeLayer ? real.nodes.find((n) => n.id === real.activeLayer)?.name : undefined}
+            dispatch={dispatch}
+            onClose={() => dispatch({ type: "close_section_add" })}
+          />
+        )}
         {/* A layer starts with no sections of its own: say so, and where
             they come from, rather than show a list that looks like the
             photograph's. */}
@@ -4695,6 +4703,7 @@ menu's search, one glass away from the list it searches.*/}
         {entries.map((entry) => {
           if (entry.kind === "colorsets") return <ColorSetsBlock key={entry.title} state={state} dispatch={dispatch} width={width} />;
           if (entry.kind === "node") {
+            const plainClosed = state.sectionsClosed.includes(entry.title);
             return (
               <PlainSection
                 key={entry.node.id}
@@ -4705,6 +4714,18 @@ menu's search, one glass away from the list it searches.*/}
                 width={width}
                 frame={frame}
                 onMenu={(at) => setSectionMenu({ ...at, title: entry.title })}
+                onToggleAll={(shiftKey) => {
+                  const targetOn = entry.node.enabled;
+                  const titles = entries
+                    .filter((other) => {
+                      if (!shiftKey) return true;
+                      if (other.kind === "section") return sectionIsOn(state, other.sec) === targetOn;
+                      if (other.kind === "node") return other.node.enabled === targetOn;
+                      return state.nodes.some((n) => /^cset\d+_/.test(n.id) && n.enabled) === targetOn;
+                    })
+                    .map((other) => other.title);
+                  dispatch({ type: plainClosed ? "open_sections" : "close_sections", titles });
+                }}
               />
             );
           }

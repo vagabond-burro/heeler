@@ -2,7 +2,7 @@
 // spectrum.tsx exports components alone and Vite can refresh it in place as
 // it is edited instead of reloading the window.
 import type { ViewSpace } from "../state";
-import { pictureContext } from "./picturecanvas";
+import { contextIsWide, pictureContext } from "./picturecanvas";
 import { LEVELS, normalise, type HistChannel, type Histogram, type SpectrumKind, type Profile } from "../spectrums";
 
 export const CH_COLOR: Record<string, string> = {
@@ -24,6 +24,8 @@ export interface Frame {
   pixels: Uint8ClampedArray;
   w: number;
   h: number;
+  /** actual readback color space of the 2D context */
+  space?: ViewSpace;
 }
 
 /** Reads a frame into pixels at `sample` across, or null when it
@@ -49,7 +51,7 @@ export function framePixels(src: string, sample: number, space: ViewSpace = "srg
       if (!ctx) return resolve(null);
       ctx.drawImage(img, 0, 0, w, h);
       try {
-        resolve({ pixels: ctx.getImageData(0, 0, w, h).data, w, h });
+        resolve({ pixels: ctx.getImageData(0, 0, w, h).data, w, h, space: contextIsWide(ctx, space) ? "p3" : "srgb" });
       } catch {
         // A cross-origin frame taints the canvas and cannot be read.
         resolve(null);

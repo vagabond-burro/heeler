@@ -1,7 +1,7 @@
 // transformpreview.tsx's values and helpers that are not components, kept apart so
 // transformpreview.tsx exports components alone and Vite can refresh it in place as
 // it is edited instead of reloading the window.
-import { artLayers, flattenGroups, imageLayerWarp, isPlacedLayer, layerBox, previewEdgeFor, type Box, type State } from "../state";
+import { artLayers, flattenGroups, imageLayerWarp, isPlacedLayer, layerBox, previewEdgeFor, viewSpace, type Box, type State } from "../state";
 import { serializeGraph } from "../bridge";
 import { roomPx, unpaddedLen } from "../warpspace";
 
@@ -257,6 +257,7 @@ export function transformSourcesKey(s: State, blendId: string): string {
     s.activeImage,
     previewEdgeFor(s),
     s.prefs.gesturePreviewEdge ?? 1024,
+    viewSpace(s),
     serializeGraph({ ...s, nodes: strip(s.nodes) }),
   ]);
 }

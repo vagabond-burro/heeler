@@ -63,13 +63,13 @@ Photographs edited before this version open looking the same, with every section
 
 The new section goes into the graph at the place in the chain its kind belongs, switched on, opened, and scrolled into view. It is one undo step and marks the photograph edited.
 
-An entry for a section the photograph already has reads **Add another** when a second of the kind can be added (Exposure, Color, Levels, Curves, Tone Equalizer, Color Wheels, Color Tune, Color Bend, Recolor, Vignette and Grain); the second goes after the first and is listed as a section of its own. The other sections are one to a photograph and read **In the photograph**.
+An entry for a section the photograph already has reads **Add another** when a second of the kind can be added (Exposure, Color, Levels, Curves, Tone Equalizer, Color Wheels, Color Tune, Color Bend, Recolor, Color Sets, Vignette and Grain); the second goes after the first and is listed as a section of its own (or adds another set for Color Sets). The other sections are one to a photograph and read **In the photograph**.
 
 Anything that reaches for a section the photograph does not have adds it: a preset or node recipe that carries it, a paste of another photograph's settings, an edit arriving from a linked photograph, and [Find a Control](../menus.md) or the assistant pointing at one of its controls.
 
 ## The Default Graph
 
-What a photograph opened for the first time starts with is your **Default Graph**, set in **Preferences > Interface > Default Graph**. It has two columns. The left column, **In the Default Graph**, is what every new photograph starts with, switched on at neutral settings. The right column, **Not included**, is every other section, by name. Bring a section across with the arrow button on its row, or drag it by its handle; a section brought across by its button goes to its own side of the Tone Profile row: just above the row, after the sections already there, or, for Levels, Curves, Print and Sky Rescue, to the end of the column. Heeler's own Default Graph is Source, Exposure, Color and the Tone Profile; **Reset** below the columns puts it back. Source is always there, and always first.
+What a photograph opened for the first time starts with is your **Default Graph**, set in **Preferences > Interface > Default Graph**. It has two columns. The left column, **In the Default Graph**, is what every new photograph starts with, switched on at neutral settings. The right column, **Not included**, is every other section, by name. Bring a section across with the arrow button on its row, or drag it by its handle; a section brought across by its button goes to its own side of the Tone Profile row: just above the row, after the sections already there, or, for Levels, Curves, Print and Sky Rescue, to the end of the column. Heeler's own Default Graph is Source, Exposure, Color and the Tone Profile (note that this shipped default keeps Heeler's original Color-before-Exposure order, described below); **Reset** below the columns puts it back. Source is always there, and always first.
 
 The left column is also the order. Read top to bottom, it is the order a new photograph's graph runs its sections in and the order Adjustments lists them. Move a row with its up and down arrows, or drag it by its handle to another place. Three things hold wherever you put a row:
 
@@ -126,7 +126,7 @@ The row over the plot chooses what is drawn:
 - **Detail** (a mesh) steps through **Draft**, **Normal** and **Fine**: how many heights the mesh takes across the frame. Fine shows more in the pop-out window, where the scope has more of the photograph to read.
 - **More** opens the rest, and **Less** puts it away. The choice and every setting are remembered.
 
-Turn the view with a drag. **Shift-drag** or a right-drag slides it, and the wheel zooms. A double-click makes the point under the pointer the center the view turns around. Point at the relief and the status line at the bottom of the window gives that pixel's red, green and blue, its measure, and how far across and down the frame it is.
+Turn the view with a drag. **Shift-drag** or a right-drag slides it, and the wheel zooms. From the keyboard, Tab to the plot: the arrow keys turn it, **Shift+arrow keys** slide it, `+` and `-` zoom, and `Home` resets the view. A click on the plot leaves the keyboard with the app, so its shortcuts keep working. A double-click makes the point under the pointer the center the view turns around. Point at the relief and the status line at the bottom of the window gives that pixel's red, green and blue, its measure, and how far across and down the frame it is.
 
 Under **More**:
 
@@ -156,7 +156,7 @@ The scopes read the picture in the color space the canvas is showing ([Preview c
 
 An off switch bypasses the section while keeping its values, and the section stays in the list. With Heeler's own [Default Graph](#the-default-graph), Exposure and Color are in a fresh photograph and every other section is added with **+ Add**, so an untouched photograph's graph holds five nodes and nothing else. Adding a section, or switching one on or off, counts as an edit, marks the photograph edited, and can be undone. A section's switch reads on only when one of its nodes is in the graph and live.
 
-A small **Export** checkbox sits beside the switch of every section but Source, the same box a Finish layer's row has. Ticked, the picture as it leaves the section writes into every TIFF or EXR export as a layer of its own, named after the section; Depth Map's writes the depth map. The [export chapter](../export.md#export-layers) has the details.
+A small **Export** checkbox sits beside the switch of every standard Develop section but Source, the same box a Finish layer's row has (plain graph-node sections do not carry one; use an Export Layer node in the Graph workspace for those). Ticked, the picture as it leaves the section writes into every TIFF or EXR export as a layer of its own, named after the section; Depth Map's writes the depth map. The [export chapter](../export.md#export-layers) has the details.
 
 With an adjustment layer selected, the box on a section that edits the layer belongs to that layer: ticked, the export carries the picture as that section leaves it on that layer, with the layer's edit applied through its mask, named for both, such as `Sky Exposure`. Each layer has its own boxes, apart from the ones on Base; a renamed layer renames its exports, removing the layer removes them, and a duplicated layer starts with its boxes clear. To export the layer's mask itself, use **Export Mask as Layer** under its Depth mask.
 

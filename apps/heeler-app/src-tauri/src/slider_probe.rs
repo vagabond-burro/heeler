@@ -89,7 +89,7 @@ fn slider_probe_gesture_drag() {
                 let key = gpu_source_key(&g, prefix, &sources, prefix_img);
                 let space = heeler_engine::Space::of_graph(&g);
                 if let Ok(mut img) = gpu.run_chain_keyed_in(key, &nodes, prefix_img, space) {
-                    space.leave(&mut img, false);
+                    space.leave(&mut img, heeler_engine::Space::holds_display(&g, &terminal));
                     out = Some(Arc::new(img));
                 }
             }

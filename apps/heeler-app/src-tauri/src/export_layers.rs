@@ -356,11 +356,10 @@ fn render_export_layers_holding(
         });
         // A Finish layer's pixels are display-encoded, and are written
         // display-referred; nodes that exited the graph as scene light
-        // leave again through the display curve, while display-held
-        // source nodes (heeler.file/heeler.catalog with space="display")
-        // already exited through the display curve in Executor::render /
-        // render_banded.
-        let already_display = g.node(&conn.from.0).is_some_and(heeler_engine::Space::display_held)
+        // leave again through the display curve, while those the graph
+        // holds display-encoded (Space::holds_display) already exited
+        // through it in Executor::render / render_banded.
+        let already_display = heeler_engine::Space::holds_display(&g, &conn.from.0)
             || heeler_engine::Space::holds_data(&g, &conn.from.0);
         if finish.is_some() && !already_display {
             if let Value::Image(img) = &value {

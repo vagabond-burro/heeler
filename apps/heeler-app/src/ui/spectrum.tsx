@@ -838,7 +838,7 @@ export function Spectrums({
   const data = useMemo<Frame | null>(() => {
     if (!raw || !scoping || !selNode) return raw;
     if (engineMask) {
-      return { pixels: scopeToSelection(raw.pixels, raw.w, raw.h, engineMask), w: raw.w, h: raw.h };
+      return { pixels: scopeToSelection(raw.pixels, raw.w, raw.h, engineMask), w: raw.w, h: raw.h, space: raw.space };
     }
     const field = selectionField(
       selNode.regions ?? [],
@@ -849,18 +849,19 @@ export function Spectrums({
         invert: Number(selNode.params.invert ?? 0) !== 0,
       },
     );
-    return { pixels: scopeToSelection(raw.pixels, raw.w, raw.h, null, field, FIELD), w: raw.w, h: raw.h };
+    return { pixels: scopeToSelection(raw.pixels, raw.w, raw.h, null, field, FIELD), w: raw.w, h: raw.h, space: raw.space };
     // geomStamp stands in for the node's contents.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [raw, scoping, engineMask, geomStamp]);
+  const readSpace = data?.space ?? space;
   // Counted once per frame, not once per render. The panel re-renders
   // on every step of a slider drag while the frame changes only when a
   // render lands, and a fresh count also redrew the canvas each time: a
   // whole pass over the frame's pixels per pointer move (a tester,
   // 2026-09-30: "a bit of jitter/lag on the sliders").
   const hist = useMemo(
-    () => (data ? histogram(data.pixels, kind === "histogram" ? 1 : 4, space) : null),
-    [data, kind, space],
+    () => (data ? histogram(data.pixels, kind === "histogram" ? 1 : 4, readSpace) : null),
+    [data, kind, readSpace],
   );
 
   // The Line Profile's samples: one a pixel of the frame read along the
@@ -877,10 +878,10 @@ export function Spectrums({
       // path was drawn still counts. Unknown, the frame's own pixels.
       const across = state.profileRadius > 0 ? framePhotoSize(state)?.[0] : undefined;
       const radius = state.profileRadius * (raw.w / (across ?? raw.w));
-      return lineProfile(raw, state.profileLine, n, radius);
+      return lineProfile(raw, state.profileLine, n, radius, raw.space ?? space);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kind, raw, state.profileLine, state.profileRadius, state.nodes],
+    [kind, raw, state.profileLine, state.profileRadius, state.nodes, space],
   );
 
   useEffect(() => {
@@ -925,13 +926,13 @@ export function Spectrums({
         ctx.fillText("Draw a path on the photograph", w / 2, h / 2);
       }
     } else if (kind === "histogram") drawHistogram(ctx, w, h, hist, channel, dpr, histInk);
-    else if (kind === "parade") drawWaveform(ctx, w, h, data, ["r", "g", "b"], paradeInk, space);
-    else if (kind === "waveform") drawWaveform(ctx, w, h, data, ["luma"], false, space);
-    else if (kind === "chroma") drawChroma(ctx, w, h, data, dpr, space);
+    else if (kind === "parade") drawWaveform(ctx, w, h, data, ["r", "g", "b"], paradeInk, readSpace);
+    else if (kind === "waveform") drawWaveform(ctx, w, h, data, ["luma"], false, readSpace);
+    else if (kind === "chroma") drawChroma(ctx, w, h, data, dpr, readSpace);
     else if (kind === "harmony") drawHarmony(ctx, w, h, data, dpr, state.harmony);
     else drawVector(ctx, w, h, data, dpr);
     if (waveformish && evLines) drawEvScale(ctx, w, h, dpr, kind === "parade" && paradeInk);
-  }, [data, raw, hist, kind, channel, size, evLines, state.harmony, histInk, paradeInk, profile, state.profileHover, space]);
+  }, [data, raw, hist, kind, channel, size, evLines, state.harmony, histInk, paradeInk, profile, state.profileHover, readSpace]);
 
   const clip = hist ? clipping(hist) : null;
   const pct = clipPct;
@@ -1249,7 +1250,7 @@ the buttons got smaller.*/}
             onMark={(at) => dispatch?.({ type: "set_relief", patch: { mark: at } })}
             onTurned={() => relief.setLook("perspective")}
             numbered={fill}
-            space={space}
+            space={readSpace}
           />
         )}
       </div>

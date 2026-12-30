@@ -173,13 +173,17 @@ pub fn parse(bytes: &[u8]) -> Result<Dng, Error> {
         // is still recognized as High Efficiency.
         Some(34713)
             if offsets.len() == 1
-                && bits_tag == 14
                 && (offsets[0] as usize)
                     .checked_add(count)
                     .and_then(|end| bytes.get(offsets[0] as usize..end))
                     .is_some_and(crate::nef_he::is_stream) =>
         {
-            (Coding::NikonHe, 14, Pieces { width, height, spans: vec![(offsets[0] as usize, count)] })
+            if bits_tag != 14 {
+                return Err(Error::Unsupported("a Nikon High Efficiency NEF of this bit depth"));
+            }
+            let at = offsets[0] as usize;
+            crate::nef_he::check_header(&bytes[at..at + count], width, height)?;
+            (Coding::NikonHe, 14, Pieces { width, height, spans: vec![(at, count)] })
         }
         // Stored whole under Nikon's compression: one strip, each row's
         // samples least significant bits first, the row padded to 16
